@@ -378,5 +378,61 @@ public sealed record ProxyHealthResponse(
     [property: JsonPropertyName("transport_modes")] List<string>? TransportModes
 );
 
+// === In-Guest Agents (Windows VSS / Linux LVM) ===
+
+public sealed record GuestAgentVolume(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("label")] string? Label,
+    [property: JsonPropertyName("fs_type")] string? FsType,
+    [property: JsonPropertyName("total_bytes")] long TotalBytes,
+    [property: JsonPropertyName("free_bytes")] long FreeBytes
+);
+
+public sealed record GuestAgentHealth(
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("version")] string Version,
+    [property: JsonPropertyName("hostname")] string Hostname,
+    [property: JsonPropertyName("os")] string Os,
+    [property: JsonPropertyName("arch")] string Arch,
+    [property: JsonPropertyName("snapshot_tech")] string SnapshotTech,
+    [property: JsonPropertyName("volumes")] List<GuestAgentVolume>? Volumes
+);
+
+public sealed record GuestAgentCreateRequest(
+    string Name,
+    string BaseUrl,
+    string AuthToken,
+    bool InsecureTls = true
+);
+
+public sealed record GuestAgentDto(
+    string Id,
+    string Name,
+    string BaseUrl,
+    bool InsecureTls,
+    string Status,
+    string? Hostname,
+    string? OsArch,
+    string? Version,
+    string? SnapshotTech,
+    List<GuestAgentVolume> Volumes,
+    string? LastError,
+    string? LastCheckedUtc,
+    string CreatedUtc
+);
+
+public sealed record AgentBackupStartRequest(
+    string SourcePath,
+    string RepositoryId,
+    bool UseSnapshot = true
+);
+
+public sealed record AgentRestoreRequest(
+    string RepositoryId,
+    string BackupId,
+    string OutDir
+);
+
+
 
 

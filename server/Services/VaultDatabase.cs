@@ -23,6 +23,14 @@ public sealed record ProxySecretRecord(
     bool InsecureTls
 );
 
+public sealed record GuestAgentSecretRecord(
+    string Id,
+    string Name,
+    string BaseUrl,
+    string PlainToken,
+    bool InsecureTls
+);
+
 public sealed record RepositorySecretRecord(
     string Id,
     string Name,
@@ -185,6 +193,23 @@ public sealed class VaultDatabase
                 version TEXT,
                 vddk_available INTEGER NOT NULL DEFAULT 0,
                 transport_modes_json TEXT NOT NULL DEFAULT '[]',
+                last_error TEXT,
+                last_checked_utc TEXT,
+                created_utc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS guest_agents (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                protected_token TEXT NOT NULL,
+                insecure_tls INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'Pending',
+                hostname TEXT,
+                os_arch TEXT,
+                version TEXT,
+                snapshot_tech TEXT,
+                volumes_json TEXT NOT NULL DEFAULT '[]',
                 last_error TEXT,
                 last_checked_utc TEXT,
                 created_utc TEXT NOT NULL
@@ -1209,5 +1234,147 @@ public sealed class VaultDatabase
         LastRunUtc: r.IsDBNull(18) ? null : r.GetString(18),
         NextRunUtc: r.GetString(19),
         CreatedUtc: r.GetString(20)
+    );
+
+    // === In-Guest Agents ===
+
+    public GuestAgentDto CreateGuestAgent(GuestAgentCreateRequest req)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow.ToString("O");
+        var tok = _protector.Protect(req.AuthToken);
+        var url = req.BaseUrl.Trim().TrimEnd('/');
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO guest_agents (id, name, base_url, protected_token, insecure_tls, status, created_utc)
+            VALUES ($id, $name, $url, $tok, $ins, 'Pending', $created);
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$name", req.Name.Trim());
+        cmd.Parameters.AddWithValue("$url", url);
+        cmd.Parameters.AddWithValue("$tok", tok);
+        cmd.Parameters.AddWithValue("$ins", req.InsecureTls ? 1 : 0);
+        cmd.Parameters.AddWithValue("$created", now);
+        cmd.ExecuteNonQuery();
+        return GetGuestAgentById(id)!;
+    }
+
+    public List<GuestAgentDto> ListGuestAgents()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, base_url, insecure_tls, status, hostname, os_arch, version,
+                   snapshot_tech, volumes_json, last_error, last_checked_utc, created_utc
+            FROM guest_agents ORDER BY LOWER(name);
+            """;
+        using var r = cmd.ExecuteReader();
+        var list = new List<GuestAgentDto>();
+        while (r.Read()) list.Add(ReadGuestAgentDto(r));
+        return list;
+    }
+
+    public GuestAgentDto? GetGuestAgentById(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, base_url, insecure_tls, status, hostname, os_arch, version,
+                   snapshot_tech, volumes_json, last_error, last_checked_utc, created_utc
+            FROM guest_agents WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? ReadGuestAgentDto(r) : null;
+    }
+
+    public GuestAgentSecretRecord? GetGuestAgentSecret(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, name, base_url, protected_token, insecure_tls FROM guest_agents WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new GuestAgentSecretRecord(
+            Id: r.GetString(0),
+            Name: r.GetString(1),
+            BaseUrl: r.GetString(2),
+            PlainToken: _protector.Unprotect(r.GetString(3)),
+            InsecureTls: r.GetInt64(4) == 1
+        );
+    }
+
+    public void SaveGuestAgentHealth(string id, GuestAgentHealth h)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        var volsJson = JsonSerializer.Serialize(h.Volumes ?? []);
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE guest_agents
+            SET status = 'Online',
+                hostname = $host,
+                os_arch = $oa,
+                version = $ver,
+                snapshot_tech = $snap,
+                volumes_json = $vols,
+                last_error = NULL,
+                last_checked_utc = $chk
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$host", h.Hostname ?? "");
+        cmd.Parameters.AddWithValue("$oa", $"{h.Os}/{h.Arch}");
+        cmd.Parameters.AddWithValue("$ver", h.Version ?? "");
+        cmd.Parameters.AddWithValue("$snap", h.SnapshotTech ?? "Direct");
+        cmd.Parameters.AddWithValue("$vols", volsJson);
+        cmd.Parameters.AddWithValue("$chk", now);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void SaveGuestAgentError(string id, string error)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE guest_agents
+            SET status = 'Offline',
+                last_error = $err,
+                last_checked_utc = $chk
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$err", error);
+        cmd.Parameters.AddWithValue("$chk", now);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool DeleteGuestAgent(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM guest_agents WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    private static GuestAgentDto ReadGuestAgentDto(SqliteDataReader r) => new(
+        Id: r.GetString(0),
+        Name: r.GetString(1),
+        BaseUrl: r.GetString(2),
+        InsecureTls: r.GetInt64(3) == 1,
+        Status: r.GetString(4),
+        Hostname: r.IsDBNull(5) ? null : r.GetString(5),
+        OsArch: r.IsDBNull(6) ? null : r.GetString(6),
+        Version: r.IsDBNull(7) ? null : r.GetString(7),
+        SnapshotTech: r.IsDBNull(8) ? null : r.GetString(8),
+        Volumes: JsonSerializer.Deserialize<List<GuestAgentVolume>>(r.GetString(9)) ?? [],
+        LastError: r.IsDBNull(10) ? null : r.GetString(10),
+        LastCheckedUtc: r.IsDBNull(11) ? null : r.GetString(11),
+        CreatedUtc: r.GetString(12)
     );
 }

@@ -7,6 +7,7 @@ const state = {
   repoBackups: [],
   schedules: [],
   proxies: [],
+  agents: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -56,7 +57,7 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs, schedules, proxies] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
@@ -64,6 +65,7 @@ async function refreshAll() {
     api("/api/jobs"),
     api("/api/schedules"),
     api("/api/proxies"),
+    api("/api/agents"),
   ]);
   state.targets = targets;
   state.hosts = hosts;
@@ -71,6 +73,7 @@ async function refreshAll() {
   state.jobs = jobs;
   state.schedules = schedules;
   state.proxies = proxies;
+  state.agents = agents;
 
   renderSummary(summary);
   renderTargets();
@@ -79,6 +82,7 @@ async function refreshAll() {
   renderJobs();
   renderSchedules();
   renderProxies();
+  renderAgents();
   populateTargetFilter();
   populateRepoSelectors();
   populateProxySelector();
@@ -141,6 +145,7 @@ function renderSummary(s) {
   $("navJobsCount").textContent = state.jobs.length;
   $("navSchedulesCount").textContent = state.schedules.length;
   $("navProxiesCount").textContent = state.proxies.length + 1;
+  $("navAgentsCount").textContent = state.agents.length;
 }
 
 function renderTargets() {
@@ -322,6 +327,86 @@ window.deleteProxy = async (id, name) => {
   }
 };
 
+function renderAgents() {
+  const body = $("agentsBody");
+  $("agentsEmpty").classList.toggle("hidden", state.agents.length > 0);
+  body.innerHTML = state.agents.map((a, idx) => {
+    const st = a.status === "Online"
+      ? `<span class="badge badge-ok">Online</span>`
+      : a.status === "Offline"
+      ? `<span class="badge badge-err" title="${esc(a.lastError)}">Offline</span>`
+      : `<span class="badge badge-muted">Pending</span>`;
+    const vols = (a.volumes || []).map((v) => `${v.path} (${formatBytes(v.free_bytes)} boş)`).join(", ");
+    return `
+      <tr>
+        <td><strong>${esc(a.name)}</strong><div class="muted" style="font-size:12px;">${esc(a.hostname || "-")}</div></td>
+        <td><code>${esc(a.baseUrl)}</code>${a.lastError ? `<div class="muted" style="color:#fca5a5;font-size:12px;">${esc(a.lastError)}</div>` : ""}</td>
+        <td>${esc(a.osArch || "-")} <span class="badge badge-muted">${esc(a.snapshotTech || "Direct")}</span></td>
+        <td style="font-size:12px;">${esc(vols || "-")}</td>
+        <td>${st}</td>
+        <td class="right">
+          <button class="btn btn-primary btn-sm" onclick="openAgentBackupModal(${idx})">Backup Al</button>
+          <button class="btn btn-secondary btn-sm" onclick="testAgent('${a.id}')">Test</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteAgent('${a.id}', '${esc(a.name)}')">Sil</button>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+window.testAgent = async (id) => {
+  try {
+    showToast("Agent yoxlanılır...");
+    const res = await api(`/api/agents/${id}/test`, { method: "POST" });
+    await refreshAll();
+    showToast(`${res.name}: ${res.status}`, res.status === "Online" ? "ok" : "err");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.deleteAgent = async (id, name) => {
+  if (!confirm(`Agent "${name}" silinsin?`)) return;
+  try {
+    await api(`/api/agents/${id}`, { method: "DELETE" });
+    await refreshAll();
+    showToast(`Agent "${name}" silindi.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.openAgentBackupModal = (idx) => {
+  const a = state.agents[idx];
+  if (!a) return;
+  if (state.repos.length === 0) {
+    showToast("Əvvəlcə Repository yaradın.", "err");
+    $("repoModal").classList.remove("hidden");
+    return;
+  }
+  $("abTitle").textContent = `Backup: ${a.name}`;
+  $("abAgentId").value = a.id;
+  const defPath = (a.volumes && a.volumes.length > 0) ? a.volumes[0].path : "C:\\Data";
+  $("abSourcePath").value = defPath;
+  $("abSnapshot").checked = true;
+  $("agentBackupModal").classList.remove("hidden");
+};
+
+window.openAgentRestoreModal = (backupId, vmName) => {
+  if (state.agents.length === 0) {
+    showToast("Əvvəlcə In-Guest Agent əlavə edin.", "err");
+    return;
+  }
+  $("arRepoId").value = $("restoreRepoSelect").value;
+  $("arBackupId").value = backupId;
+  $("arInfo").textContent = `Agent: ${vmName} | Backup: ${backupId}`;
+  $("arAgentId").innerHTML = state.agents
+    .map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.baseUrl)})</option>`)
+    .join("");
+  $("arOutDir").value = `C:\\DXVaultRestore\\${backupId}`;
+  $("agentRestoreModal").classList.remove("hidden");
+};
+
 function renderSchedules() {
   const body = $("schedulesBody");
   $("schedulesEmpty").classList.toggle("hidden", state.schedules.length > 0);
@@ -461,6 +546,9 @@ function renderRepoBackups() {
     const kind = b.backup_type === "incremental"
       ? `<span class="badge badge-ok">Incremental</span>`
       : `<span class="badge badge-muted">Full</span>`;
+    const restoreAction = b.disk_format === "agent-tar"
+      ? `<button class="btn btn-primary btn-sm" onclick="openAgentRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Agent-ə Restore</button>`
+      : `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">ESXi-yə Restore</button>`;
     return `
       <tr>
         <td><code>${esc(b.backup_id)}</code> ${kind}</td>
@@ -469,7 +557,7 @@ function renderRepoBackups() {
         <td>${disks.length}</td>
         <td>${formatBytes(total)}</td>
         <td class="right">
-          <button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">ESXi-yə Restore</button>
+          ${restoreAction}
           <button class="btn btn-secondary btn-sm" onclick="openRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Lokal Restore</button>
           <button class="btn btn-danger btn-sm" onclick="deleteRepoBackup('${esc(b.backup_id)}')">Sil</button>
         </td>
@@ -490,6 +578,7 @@ function populateRepoSelectors() {
   const opts = state.repos.map((r) => `<option value="${r.id}">${esc(r.name)} (${esc(r.path)})</option>`).join("");
   $("bRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
   $("sRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
+  $("abRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
   const curRestore = $("restoreRepoSelect").value;
   $("restoreRepoSelect").innerHTML = opts || `<option value="">Repository yoxdur</option>`;
   if (curRestore && state.repos.some((r) => r.id === curRestore)) {
@@ -857,11 +946,85 @@ $("btnSyncAll").addEventListener("click", async () => {
 });
 
 function switchTab(tab) {
+  const panel = $(`tab-${tab}`);
+  if (!panel) tab = "targets";
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
+  localStorage.setItem("dxvault_tab", tab);
+  if (location.hash !== `#${tab}`) {
+    history.replaceState(null, "", `#${tab}`);
+  }
 }
 
 $("btnAddTarget").addEventListener("click", openAddTarget);
+$("btnAddAgent").addEventListener("click", () => $("agentModal").classList.remove("hidden"));
+$("agentForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnSaveAgent");
+  btn.disabled = true;
+  try {
+    const payload = {
+      name: $("aName").value.trim(),
+      baseUrl: $("aUrl").value.trim(),
+      authToken: $("aToken").value,
+      insecureTls: $("aInsecure").checked,
+    };
+    const res = await api("/api/agents", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("agentModal");
+    $("aName").value = "";
+    $("aUrl").value = "";
+    $("aToken").value = "";
+    await refreshAll();
+    showToast(`Agent "${res.name}" əlavə edildi (${res.status}).`, res.status === "Online" ? "ok" : "err");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("agentBackupForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnStartAgentBackup");
+  btn.disabled = true;
+  try {
+    const id = $("abAgentId").value;
+    const payload = {
+      sourcePath: $("abSourcePath").value.trim(),
+      repositoryId: $("abRepoId").value,
+      useSnapshot: $("abSnapshot").checked,
+    };
+    await api(`/api/agents/${id}/backup`, { method: "POST", body: JSON.stringify(payload) });
+    closeModal("agentBackupModal");
+    switchTab("jobs");
+    await refreshAll();
+    showToast("In-Guest Agent backup başladıldı!", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("agentRestoreForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnRunAgentRestore");
+  btn.disabled = true;
+  try {
+    const id = $("arAgentId").value;
+    const payload = {
+      repositoryId: $("arRepoId").value,
+      backupId: $("arBackupId").value,
+      outDir: $("arOutDir").value.trim(),
+    };
+    showToast("Agent-ə restore gedir...");
+    const res = await api(`/api/agents/${id}/restore`, { method: "POST", body: JSON.stringify(payload) });
+    closeModal("agentRestoreModal");
+    showToast(`Restore tamamlandı: ${res.outDir}`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
 $("btnAddProxy").addEventListener("click", () => $("proxyModal").classList.remove("hidden"));
 $("proxyForm").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -972,6 +1135,13 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 $("vmSearch").addEventListener("input", () => {
   clearTimeout(window._searchT);
   window._searchT = setTimeout(refreshVms, 200);
+});
+
+const initialTab = location.hash.replace("#", "") || localStorage.getItem("dxvault_tab") || "targets";
+switchTab(initialTab);
+window.addEventListener("hashchange", () => {
+  const h = location.hash.replace("#", "");
+  if (h) switchTab(h);
 });
 
 refreshAll().catch((e) => showToast(e.message, "err"));

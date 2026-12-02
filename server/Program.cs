@@ -21,6 +21,7 @@ builder.Services.AddSingleton<RemoteProxyClient>();
 builder.Services.AddSingleton<IProxyRunner, RoutingProxyRunner>();
 builder.Services.AddSingleton<InventorySyncService>();
 builder.Services.AddSingleton<BackupExecutionService>();
+builder.Services.AddSingleton<GuestAgentService>();
 builder.Services.AddSingleton<ScheduleBackgroundService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleBackgroundService>());
 
@@ -171,21 +172,21 @@ api.MapGet("/repositories/{id}/backups", async (string id, VaultDatabase db, IPr
 
 api.MapGet("/jobs", (VaultDatabase db) => Results.Ok(db.ListBackupJobs()));
 
-api.MapPost("/jobs/{id}/pause", async (string id, BackupExecutionService svc) =>
+api.MapPost("/jobs/{id}/pause", async (string id, BackupExecutionService svc, GuestAgentService agentSvc) =>
 {
-    var job = await svc.PauseJobAsync(id);
+    var job = await svc.PauseJobAsync(id) ?? await agentSvc.ControlJobAsync(id, "pause");
     return job is null ? Results.NotFound(new { error = "Aktiv job tapılmadı." }) : Results.Ok(job);
 });
 
-api.MapPost("/jobs/{id}/resume", async (string id, BackupExecutionService svc) =>
+api.MapPost("/jobs/{id}/resume", async (string id, BackupExecutionService svc, GuestAgentService agentSvc) =>
 {
-    var job = await svc.ResumeJobAsync(id);
+    var job = await svc.ResumeJobAsync(id) ?? await agentSvc.ControlJobAsync(id, "resume");
     return job is null ? Results.NotFound(new { error = "Aktiv job tapılmadı." }) : Results.Ok(job);
 });
 
-api.MapPost("/jobs/{id}/cancel", async (string id, BackupExecutionService svc) =>
+api.MapPost("/jobs/{id}/cancel", async (string id, BackupExecutionService svc, GuestAgentService agentSvc) =>
 {
-    var job = await svc.CancelJobAsync(id);
+    var job = await svc.CancelJobAsync(id) ?? await agentSvc.ControlJobAsync(id, "cancel");
     return job is null ? Results.NotFound(new { error = "Aktiv job tapılmadı." }) : Results.Ok(job);
 });
 
@@ -313,6 +314,78 @@ api.MapPost("/proxies/{id}/test", async (string id, VaultDatabase db, RemoteProx
 
 api.MapDelete("/proxies/{id}", (string id, VaultDatabase db) =>
     db.DeleteProxyServer(id) ? Results.NoContent() : Results.NotFound());
+
+// === In-Guest Agents ===
+
+api.MapGet("/agents", (VaultDatabase db) => Results.Ok(db.ListGuestAgents()));
+
+api.MapPost("/agents", async (GuestAgentCreateRequest req, VaultDatabase db, GuestAgentService agentSvc, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.BaseUrl) || string.IsNullOrWhiteSpace(req.AuthToken))
+        return Results.BadRequest(new { error = "Ad, URL və Token vacibdir." });
+
+    var created = db.CreateGuestAgent(req);
+    var secret = db.GetGuestAgentSecret(created.Id)!;
+    try
+    {
+        var health = await agentSvc.CheckHealthAsync(secret, ct);
+        db.SaveGuestAgentHealth(created.Id, health);
+    }
+    catch (Exception ex)
+    {
+        db.SaveGuestAgentError(created.Id, ex.Message);
+    }
+    return Results.Created($"/api/agents/{created.Id}", db.GetGuestAgentById(created.Id));
+});
+
+api.MapPost("/agents/{id}/test", async (string id, VaultDatabase db, GuestAgentService agentSvc, CancellationToken ct) =>
+{
+    var secret = db.GetGuestAgentSecret(id);
+    if (secret is null) return Results.NotFound();
+    try
+    {
+        var health = await agentSvc.CheckHealthAsync(secret, ct);
+        db.SaveGuestAgentHealth(id, health);
+    }
+    catch (Exception ex)
+    {
+        db.SaveGuestAgentError(id, ex.Message);
+    }
+    return Results.Ok(db.GetGuestAgentById(id));
+});
+
+api.MapDelete("/agents/{id}", (string id, VaultDatabase db) =>
+    db.DeleteGuestAgent(id) ? Results.NoContent() : Results.NotFound());
+
+api.MapPost("/agents/{id}/backup", async (string id, AgentBackupStartRequest req, GuestAgentService agentSvc, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.SourcePath) || string.IsNullOrWhiteSpace(req.RepositoryId))
+        return Results.BadRequest(new { error = "SourcePath və RepositoryId vacibdir." });
+    try
+    {
+        var job = await agentSvc.StartBackupAsync(id, req, ct);
+        return Results.Accepted($"/api/jobs/{job.Id}", job);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPost("/agents/{id}/restore", async (string id, AgentRestoreRequest req, GuestAgentService agentSvc, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.BackupId) || string.IsNullOrWhiteSpace(req.OutDir))
+        return Results.BadRequest(new { error = "RepositoryId, BackupId və OutDir vacibdir." });
+    try
+    {
+        var outDir = await agentSvc.RestoreToAgentAsync(id, req, ct);
+        return Results.Ok(new { status = "ok", outDir });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
 
 api.MapPost("/backups/start", (StartBackupRequest req, BackupExecutionService svc) =>
 {

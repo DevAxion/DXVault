@@ -1,0 +1,404 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/devaxion/dxvault/proxy/internal/agent"
+	"github.com/devaxion/dxvault/proxy/internal/repo"
+)
+
+const agentVersion = "0.1.0-agent"
+
+type agentJob struct {
+	ID           string              `json:"id"`
+	Status       string              `json:"status"`
+	SnapshotTech string              `json:"snapshot_tech,omitempty"`
+	Progress     agent.ProgressInfo  `json:"progress"`
+	Manifest     *repo.BackupManifest `json:"manifest,omitempty"`
+	Stats        *repo.BackupStats    `json:"stats,omitempty"`
+	ErrorMessage string              `json:"error_message,omitempty"`
+	StartedUTC   time.Time           `json:"started_utc"`
+	FinishedUTC  *time.Time          `json:"finished_utc,omitempty"`
+	ctrl         *agent.Controller   `json:"-"`
+	cancelReq    bool                `json:"-"`
+	mu           sync.Mutex          `json:"-"`
+}
+
+type agentDaemon struct {
+	token string
+	mu    sync.RWMutex
+	jobs  map[string]*agentJob
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(2)
+	}
+
+	var err error
+	switch os.Args[1] {
+	case "serve":
+		err = runServe(os.Args[2:])
+	case "backup":
+		err = runBackupCLI(os.Args[2:])
+	case "restore":
+		err = runRestoreCLI(os.Args[2:])
+	case "version":
+		fmt.Printf("dxvault-agent %s\n", agentVersion)
+		return
+	case "-h", "--help", "help":
+		printUsage()
+		return
+	default:
+		err = fmt.Errorf("unknown command: %s", os.Args[1])
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func printUsage() {
+	fmt.Fprintf(os.Stderr, `dxvault-agent %s
+
+Usage:
+  dxvault-agent serve   --listen :8444 --token <secret> [--tls-cert c --tls-key k]
+  dxvault-agent backup  --path <dir> --repo <dir> [--passphrase <p>] [--snapshot=true]
+  dxvault-agent restore --repo <dir> --backup-id <id> --out <dir> [--passphrase <p>]
+  dxvault-agent version
+`, agentVersion)
+}
+
+func runServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	listen := fs.String("listen", ":8444", "listen address")
+	token := fs.String("token", os.Getenv("DXVAULT_AGENT_TOKEN"), "bearer token")
+	tlsCert := fs.String("tls-cert", os.Getenv("DXVAULT_TLS_CERT"), "TLS cert path")
+	tlsKey := fs.String("tls-key", os.Getenv("DXVAULT_TLS_KEY"), "TLS key path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*token) == "" {
+		return errors.New("--token or DXVAULT_AGENT_TOKEN is required")
+	}
+
+	d := &agentDaemon{token: *token, jobs: make(map[string]*agentJob)}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/health", d.auth(d.handleHealth))
+	mux.HandleFunc("/v1/backup/start", d.auth(d.handleBackupStart))
+	mux.HandleFunc("/v1/jobs/", d.auth(d.handleJobAction))
+	mux.HandleFunc("/v1/restore", d.auth(d.handleRestore))
+
+	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 15 * time.Second}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(c)
+	}()
+
+	fmt.Fprintf(os.Stderr, "dxvault-agent %s listening on %s (%s/%s, snapshot=%s)\n",
+		agentVersion, *listen, runtime.GOOS, runtime.GOARCH, agent.SnapshotTechName())
+
+	if *tlsCert != "" && *tlsKey != "" {
+		if err := srv.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func (d *agentDaemon) auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if len(got) == 0 || subtle.ConstantTimeCompare([]byte(got), []byte(d.token)) != 1 {
+			writeJSONErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (d *agentDaemon) handleHealth(w http.ResponseWriter, r *http.Request) {
+	host, _ := os.Hostname()
+	vols := agent.DiscoverVolumes(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":        "ok",
+		"version":       agentVersion,
+		"hostname":      host,
+		"os":            runtime.GOOS,
+		"arch":          runtime.GOARCH,
+		"snapshot_tech": agent.SnapshotTechName(),
+		"volumes":       vols,
+	})
+}
+
+type backupStartReq struct {
+	SourcePath  string `json:"source_path"`
+	RepoPath    string `json:"repo_path"`
+	Passphrase  string `json:"passphrase"`
+	UseSnapshot bool   `json:"use_snapshot"`
+}
+
+func (d *agentDaemon) handleBackupStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req backupStartReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.SourcePath) == "" || strings.TrimSpace(req.RepoPath) == "" || strings.TrimSpace(req.Passphrase) == "" {
+		writeJSONErr(w, http.StatusBadRequest, "source_path, repo_path, passphrase are required")
+		return
+	}
+
+	rp, err := openOrInitRepo(req.RepoPath, req.Passphrase)
+	if err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	idBytes := make([]byte, 8)
+	_, _ = rand.Read(idBytes)
+	jobID := hex.EncodeToString(idBytes)
+
+	ctrl := agent.NewController(context.Background())
+	job := &agentJob{
+		ID:         jobID,
+		Status:     "Running",
+		StartedUTC: time.Now().UTC(),
+		ctrl:       ctrl,
+	}
+	d.mu.Lock()
+	d.jobs[jobID] = job
+	d.mu.Unlock()
+
+	go func() {
+		defer rp.Close()
+		defer ctrl.Cancel()
+
+		host, _ := os.Hostname()
+		if host == "" {
+			host = "guest"
+		}
+		man, stats, tech, bErr := agent.BackupPath(
+			context.Background(),
+			ctrl,
+			rp,
+			host,
+			req.SourcePath,
+			req.UseSnapshot,
+			func(p agent.ProgressInfo) {
+				job.mu.Lock()
+				job.Progress = p
+				job.mu.Unlock()
+			},
+		)
+
+		fin := time.Now().UTC()
+		job.mu.Lock()
+		defer job.mu.Unlock()
+		job.FinishedUTC = &fin
+		job.SnapshotTech = tech
+
+		if bErr != nil {
+			if job.cancelReq {
+				job.Status = "Cancelled"
+			} else {
+				job.Status = "Failed"
+				job.ErrorMessage = bErr.Error()
+			}
+			return
+		}
+
+		job.Status = "Succeeded"
+		job.Progress.Percent = 100
+		job.Manifest = &man
+		job.Stats = &stats
+	}()
+
+	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": jobID, "status": "Running"})
+}
+
+func (d *agentDaemon) handleJobAction(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/v1/jobs/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeJSONErr(w, http.StatusBadRequest, "job id required")
+		return
+	}
+	d.mu.RLock()
+	job, ok := d.jobs[parts[0]]
+	d.mu.RUnlock()
+	if !ok {
+		writeJSONErr(w, http.StatusNotFound, "job not found")
+		return
+	}
+
+	if len(parts) == 1 && r.Method == http.MethodGet {
+		job.mu.Lock()
+		defer job.mu.Unlock()
+		writeJSON(w, http.StatusOK, job)
+		return
+	}
+	if len(parts) == 2 && r.Method == http.MethodPost {
+		job.mu.Lock()
+		defer job.mu.Unlock()
+		if job.Status != "Running" && job.Status != "Paused" {
+			writeJSONErr(w, http.StatusBadRequest, "job is not active")
+			return
+		}
+		switch parts[1] {
+		case "pause":
+			job.ctrl.SetPaused(true)
+			job.Status = "Paused"
+		case "resume":
+			job.ctrl.SetPaused(false)
+			job.Status = "Running"
+		case "cancel":
+			job.cancelReq = true
+			job.Status = "Cancelling"
+			job.ctrl.Cancel()
+		default:
+			writeJSONErr(w, http.StatusBadRequest, "unknown action")
+			return
+		}
+		writeJSON(w, http.StatusOK, job)
+		return
+	}
+	writeJSONErr(w, http.StatusMethodNotAllowed, "invalid method")
+}
+
+type restoreReq struct {
+	RepoPath   string `json:"repo_path"`
+	Passphrase string `json:"passphrase"`
+	BackupID   string `json:"backup_id"`
+	OutDir     string `json:"out_dir"`
+}
+
+func (d *agentDaemon) handleRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req restoreReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rp, err := repo.Open(req.RepoPath, req.Passphrase)
+	if err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer rp.Close()
+
+	disk, err := agent.RestoreToDir(rp, req.BackupID, req.OutDir)
+	if err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":       "ok",
+		"out_dir":      req.OutDir,
+		"stream_bytes": disk.StreamBytes,
+	})
+}
+
+func runBackupCLI(args []string) error {
+	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
+	src := fs.String("path", "", "source directory/volume to backup")
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository path")
+	pass := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository passphrase")
+	snap := fs.Bool("snapshot", true, "use VSS (Windows) or LVM (Linux) snapshot")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *src == "" || *repoPath == "" || *pass == "" {
+		return errors.New("--path, --repo and --passphrase are required")
+	}
+
+	rp, err := openOrInitRepo(*repoPath, *pass)
+	if err != nil {
+		return err
+	}
+	defer rp.Close()
+
+	host, _ := os.Hostname()
+	man, stats, tech, err := agent.BackupPath(context.Background(), nil, rp, host, *src, *snap, nil)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Backup ID: %s | Snapshot: %s | Raw: %d B | Stored: %d B (dedup=%d/%d)\n",
+		man.BackupID, tech, stats.RawBytes, stats.StoredBytes, stats.DedupedChunks, stats.TotalChunks)
+	return nil
+}
+
+func runRestoreCLI(args []string) error {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository path")
+	pass := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository passphrase")
+	backupID := fs.String("backup-id", "", "backup ID")
+	outDir := fs.String("out", "", "output directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *repoPath == "" || *pass == "" || *backupID == "" || *outDir == "" {
+		return errors.New("--repo, --passphrase, --backup-id and --out are required")
+	}
+	rp, err := repo.Open(*repoPath, *pass)
+	if err != nil {
+		return err
+	}
+	defer rp.Close()
+
+	disk, err := agent.RestoreToDir(rp, *backupID, *outDir)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Restored %d bytes to %s\n", disk.StreamBytes, *outDir)
+	return nil
+}
+
+func openOrInitRepo(path, passphrase string) (*repo.Repo, error) {
+	if _, err := os.Stat(path + string(os.PathSeparator) + "repo.json"); os.IsNotExist(err) {
+		return repo.Init(path, passphrase)
+	}
+	return repo.Open(path, passphrase)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeJSONErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}

@@ -46,6 +46,10 @@
           <span>Proxy Serverlər</span>
           <span class="nav-pill" id="navProxiesCount">1</span>
         </button>
+        <button class="nav-item" data-tab="agents">
+          <span>In-Guest Agentlər</span>
+          <span class="nav-pill" id="navAgentsCount">0</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -316,6 +320,34 @@
               </thead>
               <tbody id="proxiesBody"></tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: IN-GUEST AGENTS -->
+      <section id="tab-agents" class="tab-panel">
+        <div class="toolbar" style="align-items: center;">
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">In-Guest Agentlər (Windows VSS / Linux LVM)</h3>
+          <button class="btn btn-primary btn-sm" id="btnAddAgent">+ Agent Əlavə Et</button>
+        </div>
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ad / Hostname</th>
+                  <th>URL</th>
+                  <th>OS / Snapshot</th>
+                  <th>Disk / Həcmlər</th>
+                  <th>Status</th>
+                  <th class="right">Əməliyyat</th>
+                </tr>
+              </thead>
+              <tbody id="agentsBody"></tbody>
+            </table>
+          </div>
+          <div id="agentsEmpty" class="empty hidden">
+            Hələ In-Guest Agent əlavə edilməyib. Maşında <code>dxvault-agent serve</code> işə salıb <strong>+ Agent Əlavə Et</strong> sıxın.
           </div>
         </div>
       </section>
@@ -659,6 +691,94 @@
     </div>
   </div>
 
-  <script src="/app.js?v=2"></script>
+  <!-- MODAL: ADD AGENT -->
+  <div id="agentModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>In-Guest Agent Əlavə Et</h2>
+        <button class="icon-btn" onclick="closeModal('agentModal')">&times;</button>
+      </div>
+      <form id="agentForm">
+        <label>
+          <span>Ad (məs. WinSrv-SQL01 və ya Linux-App01)</span>
+          <input type="text" id="aName" required placeholder="WinSrv-01" />
+        </label>
+        <label>
+          <span>Agent URL</span>
+          <input type="text" id="aUrl" required placeholder="http://10.30.11.60:8444" />
+        </label>
+        <label>
+          <span>Bearer Token (DXVAULT_AGENT_TOKEN)</span>
+          <input type="password" id="aToken" required placeholder="••••••••" />
+        </label>
+        <label class="checkbox">
+          <input type="checkbox" id="aInsecure" checked />
+          <span>Self-signed TLS sertifikatını qəbul et</span>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('agentModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveAgent">Yadda saxla və Yoxla</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: AGENT BACKUP -->
+  <div id="agentBackupModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="abTitle">In-Guest Agent Backup</h2>
+        <button class="icon-btn" onclick="closeModal('agentBackupModal')">&times;</button>
+      </div>
+      <form id="agentBackupForm">
+        <input type="hidden" id="abAgentId" />
+        <label>
+          <span>Yedəklənəcək Qovluq / Disk Yolu (məs. C:\Data və ya /var/www)</span>
+          <input type="text" id="abSourcePath" required placeholder="C:\Data" />
+        </label>
+        <label>
+          <span>Repository</span>
+          <select id="abRepoId" required></select>
+        </label>
+        <label class="checkbox">
+          <input type="checkbox" id="abSnapshot" checked />
+          <span>VSS (Windows) / LVM (Linux) snapshot istifadə et</span>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('agentBackupModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnStartAgentBackup">Backup Başlat</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: AGENT RESTORE -->
+  <div id="agentRestoreModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>In-Guest Agent-ə Restore Et</h2>
+        <button class="icon-btn" onclick="closeModal('agentRestoreModal')">&times;</button>
+      </div>
+      <form id="agentRestoreForm">
+        <input type="hidden" id="arRepoId" />
+        <input type="hidden" id="arBackupId" />
+        <div class="muted" id="arInfo"></div>
+        <label>
+          <span>Hədəf Agent</span>
+          <select id="arAgentId" required></select>
+        </label>
+        <label>
+          <span>Çıxarılacaq Qovluq (Agent maşınında)</span>
+          <input type="text" id="arOutDir" required placeholder="C:\DXVaultRestore" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('agentRestoreModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnRunAgentRestore">Agent-ə Restore Et</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js?v=3"></script>
 </body>
 </html>
