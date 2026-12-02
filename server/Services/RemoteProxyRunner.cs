@@ -244,6 +244,12 @@ public sealed class RoutingProxyRunner(
             ? remote.RestoreToEsxiAsync(p, target, repoPath, repoPassphrase, req, ct)
             : local.RestoreToEsxiAsync(target, repoPath, repoPassphrase, req, ct);
 
+    public Task<CloudSyncStatsDto> SyncCloudAsync(string repoPath, string cloudConfigJson, CancellationToken ct) =>
+        local.SyncCloudAsync(repoPath, cloudConfigJson, ct);
+
+    public Task<CloudSyncStatsDto> PullCloudAsync(string localDir, string cloudConfigJson, CancellationToken ct) =>
+        local.PullCloudAsync(localDir, cloudConfigJson, ct);
+
     // Repository-local operations stay on local CLI runner.
     public Task InitRepositoryAsync(string repoPath, string passphrase, CancellationToken ct) =>
         local.InitRepositoryAsync(repoPath, passphrase, ct);

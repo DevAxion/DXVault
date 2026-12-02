@@ -330,3 +330,23 @@ form label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
 }
 .prog-fill.paused { background: var(--warn); }
 .prog-meta { font-size: 11.5px; color: var(--muted); }
+
+.disk-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+.disk-chip {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.disk-chip:hover {
+  border-color: var(--primary);
+  background: rgba(59, 130, 246, 0.14);
+}

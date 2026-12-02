@@ -31,6 +31,15 @@ public sealed record GuestAgentSecretRecord(
     bool InsecureTls
 );
 
+public sealed record CloudTargetSecretRecord(
+    string Id,
+    string Name,
+    string RepositoryId,
+    string RepositoryPath,
+    string Provider,
+    string ConfigJson
+);
+
 public sealed record RepositorySecretRecord(
     string Id,
     string Name,
@@ -212,6 +221,21 @@ public sealed class VaultDatabase
                 volumes_json TEXT NOT NULL DEFAULT '[]',
                 last_error TEXT,
                 last_checked_utc TEXT,
+                created_utc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS cloud_targets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                repository_id TEXT NOT NULL,
+                repository_name TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                protected_config_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'Pending',
+                last_sync_utc TEXT,
+                last_stats_json TEXT,
+                last_error TEXT,
                 created_utc TEXT NOT NULL
             );
             """;
@@ -1376,5 +1400,140 @@ public sealed class VaultDatabase
         LastError: r.IsDBNull(10) ? null : r.GetString(10),
         LastCheckedUtc: r.IsDBNull(11) ? null : r.GetString(11),
         CreatedUtc: r.GetString(12)
+    );
+
+    // === Cloud / Offsite Copy Targets ===
+
+    public CloudTargetDto CreateCloudTarget(CloudTargetCreateRequest req, string summary, string configJson)
+    {
+        var repo = GetRepositorySecret(req.RepositoryId)
+            ?? throw new InvalidOperationException("Repository tapılmadı.");
+
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow.ToString("O");
+        var protectedCfg = _protector.Protect(configJson);
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO cloud_targets (id, name, repository_id, repository_name, provider, summary, protected_config_json, status, created_utc)
+            VALUES ($id, $name, $rid, $rname, $prov, $sum, $cfg, 'Pending', $created);
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$name", req.Name.Trim());
+        cmd.Parameters.AddWithValue("$rid", repo.Id);
+        cmd.Parameters.AddWithValue("$rname", repo.Name);
+        cmd.Parameters.AddWithValue("$prov", req.Provider.Trim().ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$sum", summary);
+        cmd.Parameters.AddWithValue("$cfg", protectedCfg);
+        cmd.Parameters.AddWithValue("$created", now);
+        cmd.ExecuteNonQuery();
+
+        return GetCloudTargetById(id)!;
+    }
+
+    public List<CloudTargetDto> ListCloudTargets()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, repository_id, repository_name, provider, summary,
+                   status, last_sync_utc, last_stats_json, last_error, created_utc
+            FROM cloud_targets ORDER BY LOWER(name);
+            """;
+        using var r = cmd.ExecuteReader();
+        var list = new List<CloudTargetDto>();
+        while (r.Read()) list.Add(ReadCloudTargetDto(r));
+        return list;
+    }
+
+    public CloudTargetDto? GetCloudTargetById(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, repository_id, repository_name, provider, summary,
+                   status, last_sync_utc, last_stats_json, last_error, created_utc
+            FROM cloud_targets WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? ReadCloudTargetDto(r) : null;
+    }
+
+    public CloudTargetSecretRecord? GetCloudTargetSecret(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT c.id, c.name, c.repository_id, r.path, c.provider, c.protected_config_json
+            FROM cloud_targets c
+            JOIN repositories r ON r.id = c.repository_id
+            WHERE c.id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new CloudTargetSecretRecord(
+            Id: r.GetString(0),
+            Name: r.GetString(1),
+            RepositoryId: r.GetString(2),
+            RepositoryPath: r.GetString(3),
+            Provider: r.GetString(4),
+            ConfigJson: _protector.Unprotect(r.GetString(5))
+        );
+    }
+
+    public void SaveCloudSyncSuccess(string id, CloudSyncStatsDto stats)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        var json = JsonSerializer.Serialize(stats);
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE cloud_targets
+            SET status = 'Synced',
+                last_sync_utc = $ts,
+                last_stats_json = $stats,
+                last_error = NULL
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$ts", now);
+        cmd.Parameters.AddWithValue("$stats", json);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void SaveCloudSyncError(string id, string error)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE cloud_targets SET status = 'Error', last_error = $err WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$err", error);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool DeleteCloudTarget(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM cloud_targets WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    private static CloudTargetDto ReadCloudTargetDto(SqliteDataReader r) => new(
+        Id: r.GetString(0),
+        Name: r.GetString(1),
+        RepositoryId: r.GetString(2),
+        RepositoryName: r.GetString(3),
+        Provider: r.GetString(4),
+        Summary: r.GetString(5),
+        Status: r.GetString(6),
+        LastSyncUtc: r.IsDBNull(7) ? null : r.GetString(7),
+        LastStats: r.IsDBNull(8) ? null : JsonSerializer.Deserialize<CloudSyncStatsDto>(r.GetString(8)),
+        LastError: r.IsDBNull(9) ? null : r.GetString(9),
+        CreatedUtc: r.GetString(10)
     );
 }

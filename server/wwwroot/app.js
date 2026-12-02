@@ -8,6 +8,7 @@ const state = {
   schedules: [],
   proxies: [],
   agents: [],
+  cloudTargets: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -57,7 +58,7 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
@@ -66,6 +67,7 @@ async function refreshAll() {
     api("/api/schedules"),
     api("/api/proxies"),
     api("/api/agents"),
+    api("/api/cloud-targets"),
   ]);
   state.targets = targets;
   state.hosts = hosts;
@@ -74,6 +76,7 @@ async function refreshAll() {
   state.schedules = schedules;
   state.proxies = proxies;
   state.agents = agents;
+  state.cloudTargets = cloudTargets;
 
   renderSummary(summary);
   renderTargets();
@@ -83,6 +86,7 @@ async function refreshAll() {
   renderSchedules();
   renderProxies();
   renderAgents();
+  renderCloudTargets();
   populateTargetFilter();
   populateRepoSelectors();
   populateProxySelector();
@@ -146,6 +150,7 @@ function renderSummary(s) {
   $("navSchedulesCount").textContent = state.schedules.length;
   $("navProxiesCount").textContent = state.proxies.length + 1;
   $("navAgentsCount").textContent = state.agents.length;
+  $("navCloudCount").textContent = state.cloudTargets.length;
 }
 
 function renderTargets() {
@@ -325,6 +330,88 @@ window.deleteProxy = async (id, name) => {
   } catch (err) {
     showToast(err.message, "err");
   }
+};
+
+function renderCloudTargets() {
+  const body = $("cloudBody");
+  $("cloudEmpty").classList.toggle("hidden", state.cloudTargets.length > 0);
+  body.innerHTML = state.cloudTargets.map((c) => {
+    const st = c.status === "Synced"
+      ? `<span class="badge badge-ok">Synced</span>`
+      : c.status === "Error"
+      ? `<span class="badge badge-err" title="${esc(c.lastError)}">Error</span>`
+      : `<span class="badge badge-muted">Pending</span>`;
+    const statsTxt = c.lastStats
+      ? `${c.lastStats.files_uploaded} yükləndi (${formatBytes(c.lastStats.bytes_uploaded)}) • ${c.lastStats.files_skipped} atlandı`
+      : (c.lastError ? `<span style="color:#fca5a5;font-size:12px;">${esc(c.lastError)}</span>` : "-");
+    return `
+      <tr>
+        <td><strong>${esc(c.name)}</strong></td>
+        <td>${esc(c.repositoryName)}</td>
+        <td><span class="badge badge-muted">${esc(c.provider)}</span> <code>${esc(c.summary)}</code></td>
+        <td style="font-size:12px;">${statsTxt}</td>
+        <td>${st}</td>
+        <td>${formatTime(c.lastSyncUtc)}</td>
+        <td class="right">
+          <button class="btn btn-primary btn-sm" onclick="syncCloudTarget('${c.id}')">İndi Kopyala</button>
+          <button class="btn btn-secondary btn-sm" onclick="openCloudPull('${c.id}')">Pull Et</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteCloudTarget('${c.id}', '${esc(c.name)}')">Sil</button>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+window.syncCloudTarget = async (id) => {
+  try {
+    showToast("Buluda / 2-ci diskə sinxronlaşdırılır...");
+    const updated = await api(`/api/cloud-targets/${id}/sync`, { method: "POST" });
+    await refreshAll();
+    const st = updated.lastStats;
+    showToast(`${updated.name}: ${st.files_uploaded} fayl (${formatBytes(st.bytes_uploaded)}) yükləndi, ${st.files_skipped} dəyişməz atlandı.`, "ok");
+  } catch (err) {
+    await refreshAll();
+    showToast(err.message, "err");
+  }
+};
+
+window.openCloudPull = (id) => {
+  $("cpTargetId").value = id;
+  $("cpLocalDir").value = "D:\\DXVaultPulledRepo";
+  $("cloudPullModal").classList.remove("hidden");
+};
+
+window.deleteCloudTarget = async (id, name) => {
+  if (!confirm(`"${name}" siyahıdan silinsin?`)) return;
+  try {
+    await api(`/api/cloud-targets/${id}`, { method: "DELETE" });
+    await refreshAll();
+    showToast(`"${name}" silindi.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+async function openRepoModalWithDisks() {
+  $("repoModal").classList.remove("hidden");
+  const chips = $("repoDiskChips");
+  chips.innerHTML = `<span class="muted">Disklər oxunur...</span>`;
+  try {
+    const disks = await api("/api/storage/disks");
+    chips.innerHTML = disks.map((d) => `
+      <button type="button" class="disk-chip" onclick="selectWorkingDisk('${esc(d.name)}', '${esc(d.suggestedRepoPath)}')">
+        <strong>${esc(d.name)}</strong> (${esc(d.label)}) • ${formatBytes(d.freeBytes)} boş
+      </button>
+    `).join("") || `<span class="muted">Disk tapılmadı</span>`;
+  } catch {
+    chips.innerHTML = "";
+  }
+}
+
+window.selectWorkingDisk = (driveName, suggestedPath) => {
+  const letter = driveName.replace(/[^A-Za-z0-9]/g, "") || "Disk";
+  if (!$("rName").value.trim()) $("rName").value = `Repo-${letter}`;
+  $("rPath").value = suggestedPath;
 };
 
 function renderAgents() {
@@ -582,6 +669,7 @@ function populateRepoSelectors() {
   $("bRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
   $("sRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
   $("abRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
+  $("cRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
   const curRestore = $("restoreRepoSelect").value;
   $("restoreRepoSelect").innerHTML = opts || `<option value="">Repository yoxdur</option>`;
   if (curRestore && state.repos.some((r) => r.id === curRestore)) {
@@ -1087,7 +1175,79 @@ $("restoreEsxiForm").addEventListener("submit", async (e) => {
     btn.disabled = false;
   }
 });
-$("btnAddRepo").addEventListener("click", () => $("repoModal").classList.remove("hidden"));
+$("btnAddRepo").addEventListener("click", openRepoModalWithDisks);
+$("btnAddCloud").addEventListener("click", () => {
+  if (state.repos.length === 0) {
+    showToast("Əvvəlcə Repository yaradın.", "err");
+    openRepoModalWithDisks();
+    return;
+  }
+  updateCloudProviderFields();
+  $("cloudModal").classList.remove("hidden");
+});
+function updateCloudProviderFields() {
+  const p = $("cProvider").value;
+  $("cFieldsLocal").classList.toggle("hidden", p !== "local-copy");
+  $("cFieldsS3").classList.toggle("hidden", p !== "s3");
+  $("cFieldsOAuth").classList.toggle("hidden", p !== "gdrive" && p !== "onedrive");
+  $("cTenantWrap").classList.toggle("hidden", p !== "onedrive");
+  $("cFolderLabel").textContent = p === "onedrive" ? "OneDrive Qovluq Yolu" : "Google Drive Folder ID (və ya root)";
+  if (!$("cFolderId").value) $("cFolderId").value = p === "onedrive" ? "DXVaultRepo" : "root";
+}
+$("cProvider").addEventListener("change", updateCloudProviderFields);
+$("cloudForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnSaveCloud");
+  btn.disabled = true;
+  try {
+    const prov = $("cProvider").value;
+    const payload = {
+      name: $("cName").value.trim(),
+      repositoryId: $("cRepoId").value,
+      provider: prov,
+      destPath: prov === "local-copy" ? $("cDestPath").value.trim() : null,
+      endpoint: prov === "s3" ? $("cEndpoint").value.trim() : null,
+      region: prov === "s3" ? $("cRegion").value.trim() : null,
+      bucket: prov === "s3" ? $("cBucket").value.trim() : null,
+      prefix: prov === "s3" ? $("cPrefix").value.trim() : null,
+      accessKey: prov === "s3" ? $("cAccessKey").value.trim() : null,
+      secretKey: prov === "s3" ? $("cSecretKey").value : null,
+      clientId: (prov === "gdrive" || prov === "onedrive") ? $("cClientId").value.trim() : null,
+      clientSecret: (prov === "gdrive" || prov === "onedrive") ? $("cClientSecret").value : null,
+      refreshToken: (prov === "gdrive" || prov === "onedrive") ? $("cRefreshToken").value : null,
+      tenantId: prov === "onedrive" ? $("cTenantId").value.trim() : null,
+      folderId: (prov === "gdrive" || prov === "onedrive") ? $("cFolderId").value.trim() : null,
+    };
+    await api("/api/cloud-targets", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("cloudModal");
+    $("cName").value = "";
+    await refreshAll();
+    showToast("Bulud / 2-ci Disk hədəfi əlavə edildi.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("cloudPullForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnRunCloudPull");
+  btn.disabled = true;
+  try {
+    showToast("Buluddan repository faylları endirilir...");
+    const id = $("cpTargetId").value;
+    const res = await api(`/api/cloud-targets/${id}/pull`, {
+      method: "POST",
+      body: JSON.stringify({ localDir: $("cpLocalDir").value.trim() }),
+    });
+    closeModal("cloudPullModal");
+    showToast(`Endirmə tamamlandı: ${res.stats.files_uploaded} fayl -> ${res.localDir}`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
 $("btnAddSchedule").addEventListener("click", openScheduleModal);
 $("btnAddSchedule2").addEventListener("click", openScheduleModal);
 $("sType").addEventListener("change", () => {

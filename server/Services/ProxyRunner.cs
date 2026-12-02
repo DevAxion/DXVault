@@ -32,6 +32,8 @@ public interface IProxyRunner
     Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct);
     Task<ProxyTargetResources> FetchTargetResourcesAsync(TargetSecretRecord target, CancellationToken ct);
     Task<DirectRestoreResult> RestoreToEsxiAsync(TargetSecretRecord target, string repoPath, string repoPassphrase, RestoreToEsxiRequest req, CancellationToken ct);
+    Task<CloudSyncStatsDto> SyncCloudAsync(string repoPath, string cloudConfigJson, CancellationToken ct);
+    Task<CloudSyncStatsDto> PullCloudAsync(string localDir, string cloudConfigJson, CancellationToken ct);
 }
 
 public sealed class LocalCliProxyRunner : IProxyRunner
@@ -291,6 +293,24 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(185), ct);
         return JsonSerializer.Deserialize<DirectRestoreResult>(stdout)
             ?? throw new InvalidOperationException("Proxy returned empty direct restore JSON.");
+    }
+
+    public async Task<CloudSyncStatsDto> SyncCloudAsync(string repoPath, string cloudConfigJson, CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_CLOUD_CONFIG"] = cloudConfigJson };
+        var args = new[] { "cloud-sync", "--repo", repoPath, "--json" };
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(180), ct);
+        return JsonSerializer.Deserialize<CloudSyncStatsDto>(stdout)
+            ?? new CloudSyncStatsDto(0, 0, 0, 0, 0);
+    }
+
+    public async Task<CloudSyncStatsDto> PullCloudAsync(string localDir, string cloudConfigJson, CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_CLOUD_CONFIG"] = cloudConfigJson };
+        var args = new[] { "cloud-pull", "--repo", localDir, "--json" };
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(180), ct);
+        return JsonSerializer.Deserialize<CloudSyncStatsDto>(stdout)
+            ?? new CloudSyncStatsDto(0, 0, 0, 0, 0);
     }
 
     private async Task<(string Stdout, string Stderr)> RunProxyAsync(

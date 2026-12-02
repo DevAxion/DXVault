@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DXVault.Server.Models;
 using DXVault.Server.Services;
 using Microsoft.AspNetCore.DataProtection;
@@ -387,6 +388,115 @@ api.MapPost("/agents/{id}/restore", async (string id, AgentRestoreRequest req, G
         return Results.BadRequest(new { error = ex.Message });
     }
 });
+
+// === Working Disks & Cloud Offload ===
+
+api.MapGet("/storage/disks", () =>
+{
+    var list = new List<StorageDiskDto>();
+    foreach (var d in DriveInfo.GetDrives())
+    {
+        try
+        {
+            if (!d.IsReady || d.DriveType is not (DriveType.Fixed or DriveType.Network))
+                continue;
+            var suggested = Path.Combine(d.RootDirectory.FullName, "DXVaultRepo");
+            list.Add(new StorageDiskDto(
+                Name: d.Name,
+                Label: string.IsNullOrWhiteSpace(d.VolumeLabel) ? d.DriveType.ToString() : d.VolumeLabel,
+                Format: d.DriveFormat,
+                DriveType: d.DriveType.ToString(),
+                TotalBytes: d.TotalSize,
+                FreeBytes: d.AvailableFreeSpace,
+                SuggestedRepoPath: suggested));
+        }
+        catch { /* skip inaccessible drive */ }
+    }
+    return Results.Ok(list);
+});
+
+api.MapGet("/cloud-targets", (VaultDatabase db) => Results.Ok(db.ListCloudTargets()));
+
+api.MapPost("/cloud-targets", (CloudTargetCreateRequest req, VaultDatabase db) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.Provider))
+        return Results.BadRequest(new { error = "Ad, Repository və Provider vacibdir." });
+
+    var prov = req.Provider.Trim().ToLowerInvariant();
+    var summary = prov switch
+    {
+        "local-copy" => req.DestPath?.Trim() ?? "",
+        "s3" => $"{req.Endpoint} / {req.Bucket}/{req.Prefix}".Trim('/'),
+        "gdrive" => $"Google Drive (folder={req.FolderId ?? "root"})",
+        "onedrive" => $"OneDrive ({req.FolderId ?? "DXVaultRepo"})",
+        _ => prov
+    };
+
+    var cfgJson = JsonSerializer.Serialize(new
+    {
+        provider = prov,
+        dest_path = req.DestPath?.Trim(),
+        endpoint = req.Endpoint?.Trim(),
+        region = req.Region?.Trim(),
+        bucket = req.Bucket?.Trim(),
+        prefix = req.Prefix?.Trim(),
+        access_key = req.AccessKey?.Trim(),
+        secret_key = req.SecretKey,
+        client_id = req.ClientId?.Trim(),
+        client_secret = req.ClientSecret,
+        refresh_token = req.RefreshToken,
+        tenant_id = req.TenantId?.Trim(),
+        folder_id = req.FolderId?.Trim()
+    });
+
+    try
+    {
+        var created = db.CreateCloudTarget(req, summary, cfgJson);
+        return Results.Created($"/api/cloud-targets/{created.Id}", created);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPost("/cloud-targets/{id}/sync", async (string id, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    var secret = db.GetCloudTargetSecret(id);
+    if (secret is null) return Results.NotFound();
+    try
+    {
+        var stats = await proxy.SyncCloudAsync(secret.RepositoryPath, secret.ConfigJson, ct);
+        db.SaveCloudSyncSuccess(id, stats);
+        return Results.Ok(db.GetCloudTargetById(id));
+    }
+    catch (Exception ex)
+    {
+        db.SaveCloudSyncError(id, ex.Message);
+        return Results.BadRequest(new { error = ex.Message, target = db.GetCloudTargetById(id) });
+    }
+});
+
+api.MapPost("/cloud-targets/{id}/pull", async (string id, CloudPullRequest req, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.LocalDir))
+        return Results.BadRequest(new { error = "LocalDir vacibdir." });
+    var secret = db.GetCloudTargetSecret(id);
+    if (secret is null) return Results.NotFound();
+    try
+    {
+        var fullDir = Path.GetFullPath(req.LocalDir.Trim());
+        var stats = await proxy.PullCloudAsync(fullDir, secret.ConfigJson, ct);
+        return Results.Ok(new { localDir = fullDir, stats });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapDelete("/cloud-targets/{id}", (string id, VaultDatabase db) =>
+    db.DeleteCloudTarget(id) ? Results.NoContent() : Results.NotFound());
 
 api.MapPost("/backups/start", (StartBackupRequest req, BackupExecutionService svc) =>
 {

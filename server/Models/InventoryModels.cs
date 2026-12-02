@@ -434,6 +434,61 @@ public sealed record AgentRestoreRequest(
     string OutDir
 );
 
+// === Working Disks & Cloud Offload ===
+
+public sealed record StorageDiskDto(
+    string Name,
+    string Label,
+    string Format,
+    string DriveType,
+    long TotalBytes,
+    long FreeBytes,
+    string SuggestedRepoPath
+);
+
+public sealed record CloudSyncStatsDto(
+    [property: JsonPropertyName("files_scanned")] int FilesScanned,
+    [property: JsonPropertyName("files_uploaded")] int FilesUploaded,
+    [property: JsonPropertyName("files_skipped")] int FilesSkipped,
+    [property: JsonPropertyName("bytes_uploaded")] long BytesUploaded,
+    [property: JsonPropertyName("bytes_skipped")] long BytesSkipped
+);
+
+public sealed record CloudTargetCreateRequest(
+    string Name,
+    string RepositoryId,
+    string Provider,
+    string? DestPath = null,
+    string? Endpoint = null,
+    string? Region = null,
+    string? Bucket = null,
+    string? Prefix = null,
+    string? AccessKey = null,
+    string? SecretKey = null,
+    string? ClientId = null,
+    string? ClientSecret = null,
+    string? RefreshToken = null,
+    string? TenantId = null,
+    string? FolderId = null
+);
+
+public sealed record CloudTargetDto(
+    string Id,
+    string Name,
+    string RepositoryId,
+    string RepositoryName,
+    string Provider,
+    string Summary,
+    string Status,
+    string? LastSyncUtc,
+    CloudSyncStatsDto? LastStats,
+    string? LastError,
+    string CreatedUtc
+);
+
+public sealed record CloudPullRequest(string LocalDir);
+
+
 
 
 

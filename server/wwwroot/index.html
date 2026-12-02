@@ -50,6 +50,10 @@
           <span>In-Guest Agentlər</span>
           <span class="nav-pill" id="navAgentsCount">0</span>
         </button>
+        <button class="nav-item" data-tab="cloud">
+          <span>Bulud &amp; Copy</span>
+          <span class="nav-pill" id="navCloudCount">0</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -351,6 +355,35 @@
           </div>
         </div>
       </section>
+
+      <!-- TAB: CLOUD & OFFSITE COPY -->
+      <section id="tab-cloud" class="tab-panel">
+        <div class="toolbar" style="align-items: center;">
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">Bulud &amp; 2-ci İşçi Disk Kopyalama (Google Drive / OneDrive / S3 / NAS)</h3>
+          <button class="btn btn-primary btn-sm" id="btnAddCloud">+ Bulud / Copy Hədəfi</button>
+        </div>
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ad</th>
+                  <th>Mənbə Repository</th>
+                  <th>Provider / Hədəf</th>
+                  <th>Statistika</th>
+                  <th>Status</th>
+                  <th>Son Sinxron</th>
+                  <th class="right">Əməliyyat</th>
+                </tr>
+              </thead>
+              <tbody id="cloudBody"></tbody>
+            </table>
+          </div>
+          <div id="cloudEmpty" class="empty hidden">
+            Hələ Bulud (Google Drive, OneDrive, S3) və ya 2-ci İşçi Disk kopyası əlavə edilməyib.
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -407,6 +440,10 @@
         <button class="icon-btn" onclick="closeModal('repoModal')">&times;</button>
       </div>
       <form id="repoForm">
+        <div>
+          <span class="muted" style="font-size:12px;">Mövcud İşçi Disklər (kliklə seç):</span>
+          <div id="repoDiskChips" class="disk-chips"></div>
+        </div>
         <label>
           <span>Ad</span>
           <input type="text" id="rName" required placeholder="Local-Repo-D" />
@@ -787,6 +824,130 @@
     </div>
   </div>
 
-  <script src="/app.js?v=3"></script>
+  <!-- MODAL: ADD CLOUD / COPY TARGET -->
+  <div id="cloudModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Bulud / 2-ci İşçi Disk Hədəfi Əlavə Et</h2>
+        <button class="icon-btn" onclick="closeModal('cloudModal')">&times;</button>
+      </div>
+      <form id="cloudForm">
+        <label>
+          <span>Ad</span>
+          <input type="text" id="cName" required placeholder="GDrive-Offsite və ya Disk-E-Copy" />
+        </label>
+        <div class="grid-2">
+          <label>
+            <span>Mənbə Repository</span>
+            <select id="cRepoId" required></select>
+          </label>
+          <label>
+            <span>Provider</span>
+            <select id="cProvider">
+              <option value="local-copy">2-ci İşçi Disk / NAS</option>
+              <option value="s3">S3 / MinIO / Wasabi / B2</option>
+              <option value="gdrive">Google Drive (OAuth2)</option>
+              <option value="onedrive">OneDrive (OAuth2)</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="cFieldsLocal">
+          <label>
+            <span>Hədəf Qovluq / Disk (məs. E:\DXVaultCopy və ya \\NAS\Vault)</span>
+            <input type="text" id="cDestPath" placeholder="E:\DXVaultCopy" />
+          </label>
+        </div>
+
+        <div id="cFieldsS3" class="hidden">
+          <div class="grid-2">
+            <label>
+              <span>S3 Endpoint</span>
+              <input type="text" id="cEndpoint" placeholder="https://s3.eu-central-1.wasabisys.com" />
+            </label>
+            <label>
+              <span>Region</span>
+              <input type="text" id="cRegion" value="us-east-1" />
+            </label>
+          </div>
+          <div class="grid-2">
+            <label>
+              <span>Bucket</span>
+              <input type="text" id="cBucket" placeholder="dxvault-backups" />
+            </label>
+            <label>
+              <span>Prefix (Qovluq)</span>
+              <input type="text" id="cPrefix" value="dxvault" />
+            </label>
+          </div>
+          <div class="grid-2">
+            <label>
+              <span>Access Key</span>
+              <input type="text" id="cAccessKey" />
+            </label>
+            <label>
+              <span>Secret Key</span>
+              <input type="password" id="cSecretKey" />
+            </label>
+          </div>
+        </div>
+
+        <div id="cFieldsOAuth" class="hidden">
+          <div class="grid-2">
+            <label>
+              <span>OAuth2 Client ID</span>
+              <input type="text" id="cClientId" />
+            </label>
+            <label>
+              <span>OAuth2 Client Secret</span>
+              <input type="password" id="cClientSecret" />
+            </label>
+          </div>
+          <label>
+            <span>OAuth2 Refresh Token</span>
+            <input type="password" id="cRefreshToken" placeholder="1//0g..." />
+          </label>
+          <div class="grid-2">
+            <label>
+              <span id="cFolderLabel">Google Drive Folder ID (və ya root)</span>
+              <input type="text" id="cFolderId" placeholder="root" />
+            </label>
+            <label id="cTenantWrap" class="hidden">
+              <span>Tenant ID (OneDrive)</span>
+              <input type="text" id="cTenantId" value="common" />
+            </label>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('cloudModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveCloud">Yadda saxla</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: CLOUD PULL -->
+  <div id="cloudPullModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Buluddan Repository Bərpa Et (Pull)</h2>
+        <button class="icon-btn" onclick="closeModal('cloudPullModal')">&times;</button>
+      </div>
+      <form id="cloudPullForm">
+        <input type="hidden" id="cpTargetId" />
+        <label>
+          <span>Hədəf Lokal Qovluq (buluddakı bütün şifrəli pack və manifestlər bura endiriləcək)</span>
+          <input type="text" id="cpLocalDir" required placeholder="D:\DXVaultPulledRepo" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('cloudPullModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnRunCloudPull">Endir (Pull)</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js?v=4"></script>
 </body>
 </html>
