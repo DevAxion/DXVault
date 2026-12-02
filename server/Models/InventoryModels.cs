@@ -73,7 +73,8 @@ public sealed record TargetCreateRequest(
     string Username,
     string Password,
     bool InsecureTls = true,
-    string? ProxyId = null
+    string? ProxyId = null,
+    string TargetType = "auto"
 );
 
 public sealed record TargetUpdateRequest(
@@ -82,7 +83,8 @@ public sealed record TargetUpdateRequest(
     string Username,
     string? Password,
     bool InsecureTls = true,
-    string? ProxyId = null
+    string? ProxyId = null,
+    string TargetType = "auto"
 );
 
 public sealed record TargetDto(
@@ -103,7 +105,8 @@ public sealed record TargetDto(
     string? LastSyncedUtc,
     string CreatedUtc,
     int HostCount,
-    int VmCount
+    int VmCount,
+    string TargetType = "auto"
 );
 
 public sealed record HostDto(

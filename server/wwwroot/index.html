@@ -493,17 +493,27 @@
       </div>
       <form id="targetForm">
         <input type="hidden" id="fId" />
+        <div class="grid-2">
+          <label>
+            <span>Ad (məs. Prod-vCenter / Proxmox-01)</span>
+            <input type="text" id="fName" required placeholder="ESXi-03 və ya PVE-01" />
+          </label>
+          <label>
+            <span>Hypervisor Növü</span>
+            <select id="fTargetType">
+              <option value="auto">Avtomatik (vCenter / ESXi / Proxmox :8006)</option>
+              <option value="vmware">VMware vCenter / ESXi</option>
+              <option value="proxmox">Proxmox VE (API + SSH)</option>
+            </select>
+          </label>
+        </div>
         <label>
-          <span>Ad (məs. Prod-vCenter və ya ESXi-03)</span>
-          <input type="text" id="fName" required placeholder="ESXi-03" />
-        </label>
-        <label>
-          <span>Endpoint (IP və ya URL)</span>
-          <input type="text" id="fEndpoint" required placeholder="10.30.11.12 və ya https://vcenter.local/sdk" />
+          <span>Endpoint (IP və ya URL — Proxmox üçün 10.x.x.x:8006)</span>
+          <input type="text" id="fEndpoint" required placeholder="10.30.11.12 və ya 10.30.11.50:8006" />
         </label>
         <div class="grid-2">
           <label>
-            <span>İstifadəçi adı</span>
+            <span>İstifadəçi adı (Proxmox: root@pam)</span>
             <input type="text" id="fUsername" required placeholder="root" />
           </label>
           <label>
@@ -578,7 +588,8 @@
         <label>
           <span>Backup Rejimi</span>
           <select id="bMode">
-            <option value="cbt">CBT Incremental (Avto — lisenziyasız ESXi-də SSH-a keçir)</option>
+            <option value="cbt">Avtomatik / CBT Incremental (VMware)</option>
+            <option value="snapshot">Snapshot Stream (Proxmox vzdump / Live)</option>
             <option value="full">Tam Stream Export (Full VMDK)</option>
             <option value="ssh">Free ESXi (SSH vim-cmd + Datastore)</option>
           </select>

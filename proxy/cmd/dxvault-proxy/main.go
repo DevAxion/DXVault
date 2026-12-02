@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/proxmox"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
 )
 
@@ -107,6 +108,7 @@ func runInventory(args []string) error {
 	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "vSphere password")
 	insecureDefault := strings.EqualFold(os.Getenv("DXVAULT_INSECURE"), "true") || os.Getenv("DXVAULT_INSECURE") == "1"
 	insecure := fs.Bool("insecure", insecureDefault, "skip TLS verification")
+	drvFlag := fs.String("driver", "auto", "driver type: auto, vmware, or proxmox")
 	asJSON := fs.Bool("json", false, "output JSON")
 	timeout := fs.Duration("timeout", 30*time.Second, "API timeout")
 
@@ -120,20 +122,12 @@ func runInventory(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
-	drv := vadp.New()
-	if err := drv.Connect(ctx, driver.ConnectionConfig{
+	report, err := fetchInventoryByDriver(ctx, *drvFlag, driver.ConnectionConfig{
 		Endpoint: *endpoint,
 		Username: *user,
 		Password: *password,
 		Insecure: *insecure,
-	}); err != nil {
-		return err
-	}
-	defer func() {
-		_ = drv.Close(context.Background())
-	}()
-
-	report, err := drv.Inventory(ctx)
+	})
 	if err != nil {
 		return err
 	}
@@ -200,6 +194,23 @@ func printReport(r driver.InventoryReport) {
 		}
 	}
 	_ = dw.Flush()
+}
+
+func fetchInventoryByDriver(ctx context.Context, drvFlag string, cfg driver.ConnectionConfig) (driver.InventoryReport, error) {
+	if proxmox.IsProxmoxConfig(drvFlag, cfg.Endpoint, cfg.Username) {
+		drv := proxmox.New()
+		if err := drv.Connect(ctx, cfg); err != nil {
+			return driver.InventoryReport{}, err
+		}
+		defer func() { _ = drv.Close(context.Background()) }()
+		return drv.Inventory(ctx)
+	}
+	drv := vadp.New()
+	if err := drv.Connect(ctx, cfg); err != nil {
+		return driver.InventoryReport{}, err
+	}
+	defer func() { _ = drv.Close(context.Background()) }()
+	return drv.Inventory(ctx)
 }
 
 func formatBytes(b int64) string {

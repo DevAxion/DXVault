@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/proxmox"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
 	"github.com/devaxion/dxvault/proxy/internal/repo"
 )
@@ -22,6 +23,7 @@ func runResources(args []string) error {
 	user := fs.String("user", os.Getenv("DXVAULT_USER"), "vSphere username")
 	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "vSphere password")
 	insecure := fs.Bool("insecure", envBool("DXVAULT_INSECURE"), "skip TLS verification")
+	drvFlag := fs.String("driver", "auto", "driver type: auto, vmware, or proxmox")
 	asJSON := fs.Bool("json", false, "output JSON")
 	timeout := fs.Duration("timeout", 30*time.Second, "API timeout")
 	if err := fs.Parse(args); err != nil {
@@ -34,18 +36,12 @@ func runResources(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
-	drv := vadp.New()
-	if err := drv.Connect(ctx, driver.ConnectionConfig{
+	res, err := fetchResourcesByDriver(ctx, *drvFlag, driver.ConnectionConfig{
 		Endpoint: *endpoint,
 		Username: *user,
 		Password: *password,
 		Insecure: *insecure,
-	}); err != nil {
-		return err
-	}
-	defer func() { _ = drv.Close(context.Background()) }()
-
-	res, err := drv.ListTargetResources(ctx)
+	})
 	if err != nil {
 		return err
 	}
@@ -71,6 +67,8 @@ func runRestoreESXi(args []string) error {
 	user := fs.String("user", os.Getenv("DXVAULT_USER"), "vSphere username")
 	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "vSphere password")
 	insecure := fs.Bool("insecure", envBool("DXVAULT_INSECURE"), "skip TLS verification")
+	drvFlag := fs.String("driver", "auto", "driver type: auto, vmware, or proxmox")
+	sshPort := fs.Int("ssh-port", 22, "SSH port for Proxmox restore")
 	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
 	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository passphrase")
 	backupID := fs.String("backup-id", "", "backup ID to restore")
@@ -107,18 +105,12 @@ func runRestoreESXi(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
-	drv := vadp.New()
-	if err := drv.Connect(ctx, driver.ConnectionConfig{
+	res, err := restoreHypervisorByDriver(ctx, *drvFlag, *sshPort, driver.ConnectionConfig{
 		Endpoint: *endpoint,
 		Username: *user,
 		Password: *password,
 		Insecure: *insecure,
-	}); err != nil {
-		return err
-	}
-	defer func() { _ = drv.Close(context.Background()) }()
-
-	res, err := drv.RestoreBackupToESXi(ctx, r, manifest, vadp.DirectRestoreSpec{
+	}, r, manifest, vadp.DirectRestoreSpec{
 		VMName:        *vmName,
 		DatastoreName: *datastore,
 		NetworkName:   *network,
@@ -139,4 +131,46 @@ func runRestoreESXi(args []string) error {
 	fmt.Printf("Restored VM %q (MoRef=%s) on datastore %q (%d disk(s), poweredOn=%v)\n",
 		res.VMName, res.VMMoRef, res.DatastoreName, res.DiskCount, res.PoweredOn)
 	return nil
+}
+
+func fetchResourcesByDriver(ctx context.Context, drvFlag string, cfg driver.ConnectionConfig) (vadp.TargetResources, error) {
+	if proxmox.IsProxmoxConfig(drvFlag, cfg.Endpoint, cfg.Username) {
+		drv := proxmox.New()
+		if err := drv.Connect(ctx, cfg); err != nil {
+			return vadp.TargetResources{}, err
+		}
+		defer func() { _ = drv.Close(context.Background()) }()
+		return drv.ListTargetResources(ctx)
+	}
+	drv := vadp.New()
+	if err := drv.Connect(ctx, cfg); err != nil {
+		return vadp.TargetResources{}, err
+	}
+	defer func() { _ = drv.Close(context.Background()) }()
+	return drv.ListTargetResources(ctx)
+}
+
+func restoreHypervisorByDriver(
+	ctx context.Context,
+	drvFlag string,
+	sshPort int,
+	cfg driver.ConnectionConfig,
+	r *repo.Repo,
+	manifest repo.BackupManifest,
+	spec vadp.DirectRestoreSpec,
+) (vadp.DirectRestoreResult, error) {
+	if proxmox.IsProxmoxConfig(drvFlag, cfg.Endpoint, cfg.Username) {
+		drv := proxmox.New()
+		if err := drv.Connect(ctx, cfg); err != nil {
+			return vadp.DirectRestoreResult{}, err
+		}
+		defer func() { _ = drv.Close(context.Background()) }()
+		return drv.RestoreBackupDirect(ctx, sshPort, r, manifest, spec)
+	}
+	drv := vadp.New()
+	if err := drv.Connect(ctx, cfg); err != nil {
+		return vadp.DirectRestoreResult{}, err
+	}
+	defer func() { _ = drv.Close(context.Background()) }()
+	return drv.RestoreBackupToESXi(ctx, r, manifest, spec)
 }

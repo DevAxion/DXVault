@@ -215,11 +215,13 @@ function renderTargets() {
 
     const apiBadge = t.status !== "Connected"
       ? `<span class="badge badge-muted">-</span>`
+      : t.apiType === "ProxmoxVE"
+      ? `<span class="badge badge-ok">PVE vzdump + API</span>`
       : t.apiReadOnly
       ? `<span class="badge badge-warn">Read-Only (SSH)</span>`
       : `<span class="badge badge-ok">VADP + CBT</span>`;
 
-    const kind = t.apiType === "VirtualCenter" ? "vCenter" : t.apiType === "HostAgent" ? "ESXi" : "Auto";
+    const kind = t.apiType === "VirtualCenter" ? "vCenter" : t.apiType === "HostAgent" ? "ESXi" : t.apiType === "ProxmoxVE" ? "Proxmox VE" : "Auto";
 
     return `
       <tr>
@@ -687,6 +689,7 @@ function renderRepoBackups() {
       ? `<span class="badge badge-ok">Incremental</span>`
       : `<span class="badge badge-muted">Full</span>`;
     const isAgentBackup = b.disk_format === "agent-tar" || b.disk_format === "agent-system" || b.disk_format === "agent-raw";
+    const isProxmoxBackup = b.disk_format === "proxmox-qemu" || b.disk_format === "proxmox-lxc";
     const isLocked = b.locked_until_utc && new Date(b.locked_until_utc) > new Date();
     const lockBadge = isLocked
       ? `<span class="badge badge-ok" title="Silinməyə qarşı kilidli: ${formatTime(b.locked_until_utc)}">Immutable</span>`
@@ -696,7 +699,9 @@ function renderRepoBackups() {
       : "";
     const restoreAction = isAgentBackup
       ? `<button class="btn btn-primary btn-sm" onclick="openAgentRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Agent-ə Restore</button>`
-      : `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">ESXi-yə Restore</button>`;
+      : isProxmoxBackup
+      ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'proxmox')">Proxmox-a Restore</button>`
+      : `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'vmware')">ESXi-yə Restore</button>`;
     return `
       <tr>
         <td><code>${esc(b.backup_id)}</code> ${kind} ${lockBadge} ${entropyBadge}</td>
@@ -877,6 +882,7 @@ window.openBackupModal = (idx) => {
   $("backupModalTitle").textContent = `Backup: ${vm.name}`;
   $("bTargetId").value = vm.targetId;
   $("bVmMoRef").value = vm.moRef;
+  $("bMode").value = vm.moRef.startsWith("pve:") ? "snapshot" : "cbt";
   $("bQuiesce").checked = false;
   $("backupModal").classList.remove("hidden");
 };
@@ -910,16 +916,21 @@ async function loadEsxiTargetResources() {
   }
 }
 
-window.openRestoreEsxiModal = async (backupId, vmName) => {
+window.openRestoreEsxiModal = async (backupId, vmName, driverKind = "vmware") => {
   if (state.targets.length === 0) {
-    showToast("Əvvəlcə vCenter / ESXi hədəfi əlavə edin.", "err");
+    showToast("Əvvəlcə Hypervisor (vCenter / ESXi / Proxmox) hədəfi əlavə edin.", "err");
     return;
   }
   $("reRepoId").value = $("restoreRepoSelect").value;
   $("reBackupId").value = backupId;
   $("reInfo").textContent = `Mənbə VM: ${vmName} | Backup: ${backupId}`;
   $("reVmName").value = `${vmName}-restored`;
-  $("reTargetId").innerHTML = state.targets
+  const sorted = [...state.targets].sort((a, b) => {
+    const aMatch = driverKind === "proxmox" ? a.apiType === "ProxmoxVE" : a.apiType !== "ProxmoxVE";
+    const bMatch = driverKind === "proxmox" ? b.apiType === "ProxmoxVE" : b.apiType !== "ProxmoxVE";
+    return Number(bMatch) - Number(aMatch);
+  });
+  $("reTargetId").innerHTML = sorted
     .map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.endpoint)})</option>`)
     .join("");
   $("restoreEsxiModal").classList.remove("hidden");
@@ -950,8 +961,9 @@ window.openVmDetails = (idx) => {
 };
 
 function openAddTarget() {
-  $("modalTitle").textContent = "Yeni vCenter / ESXi Əlavə Et";
+  $("modalTitle").textContent = "Yeni Hypervisor (vCenter / ESXi / Proxmox)";
   $("fId").value = "";
+  $("fTargetType").value = "auto";
   $("fName").value = "";
   $("fEndpoint").value = "";
   $("fUsername").value = "root";
@@ -968,6 +980,7 @@ window.openEditTarget = (id) => {
   if (!t) return;
   $("modalTitle").textContent = `Düzəliş: ${t.name}`;
   $("fId").value = t.id;
+  $("fTargetType").value = t.targetType || "auto";
   $("fName").value = t.name;
   $("fEndpoint").value = t.endpoint;
   $("fUsername").value = t.username;
@@ -1029,6 +1042,7 @@ $("targetForm").addEventListener("submit", async (e) => {
       password: $("fPassword").value || null,
       insecureTls: $("fInsecure").checked,
       proxyId: $("fProxyId").value || null,
+      targetType: $("fTargetType").value,
     };
     const target = id
       ? await api(`/api/targets/${id}`, { method: "PUT", body: JSON.stringify(payload) })

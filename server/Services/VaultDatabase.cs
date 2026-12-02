@@ -12,7 +12,8 @@ public sealed record TargetSecretRecord(
     string Username,
     string PlainPassword,
     bool InsecureTls,
-    string? ProxyId = null
+    string? ProxyId = null,
+    string TargetType = "auto"
 );
 
 public sealed record ProxySecretRecord(
@@ -271,6 +272,7 @@ public sealed class VaultDatabase
         cmd.ExecuteNonQuery();
 
         EnsureColumn(conn, "hypervisor_targets", "proxy_id", "TEXT");
+        EnsureColumn(conn, "hypervisor_targets", "target_type", "TEXT NOT NULL DEFAULT 'auto'");
 
         EnsureColumn(conn, "backup_jobs", "progress_percent", "REAL NOT NULL DEFAULT 0");
         EnsureColumn(conn, "backup_jobs", "bytes_processed", "INTEGER NOT NULL DEFAULT 0");
@@ -321,8 +323,8 @@ public sealed class VaultDatabase
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO hypervisor_targets (id, name, endpoint, username, protected_password, insecure_tls, proxy_id, status, created_utc)
-            VALUES ($id, $name, $endpoint, $username, $pwd, $insecure, $proxyId, 'Pending', $created);
+            INSERT INTO hypervisor_targets (id, name, endpoint, username, protected_password, insecure_tls, proxy_id, target_type, status, created_utc)
+            VALUES ($id, $name, $endpoint, $username, $pwd, $insecure, $proxyId, $ttype, 'Pending', $created);
             """;
         cmd.Parameters.AddWithValue("$id", id);
         cmd.Parameters.AddWithValue("$name", req.Name.Trim());
@@ -331,6 +333,7 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$pwd", protectedPwd);
         cmd.Parameters.AddWithValue("$insecure", req.InsecureTls ? 1 : 0);
         cmd.Parameters.AddWithValue("$proxyId", string.IsNullOrWhiteSpace(req.ProxyId) ? DBNull.Value : req.ProxyId.Trim());
+        cmd.Parameters.AddWithValue("$ttype", NormalizeTargetType(req.TargetType));
         cmd.Parameters.AddWithValue("$created", now);
         cmd.ExecuteNonQuery();
 
@@ -348,7 +351,7 @@ public sealed class VaultDatabase
             cmd.CommandText = """
                 UPDATE hypervisor_targets
                 SET name = $name, endpoint = $endpoint, username = $username,
-                    protected_password = $pwd, insecure_tls = $insecure, proxy_id = $proxyId
+                    protected_password = $pwd, insecure_tls = $insecure, proxy_id = $proxyId, target_type = $ttype
                 WHERE id = $id;
                 """;
             cmd.Parameters.AddWithValue("$pwd", protectedPwd);
@@ -358,7 +361,7 @@ public sealed class VaultDatabase
             cmd.CommandText = """
                 UPDATE hypervisor_targets
                 SET name = $name, endpoint = $endpoint, username = $username,
-                    insecure_tls = $insecure, proxy_id = $proxyId
+                    insecure_tls = $insecure, proxy_id = $proxyId, target_type = $ttype
                 WHERE id = $id;
                 """;
         }
@@ -369,6 +372,7 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$username", req.Username.Trim());
         cmd.Parameters.AddWithValue("$insecure", req.InsecureTls ? 1 : 0);
         cmd.Parameters.AddWithValue("$proxyId", string.IsNullOrWhiteSpace(req.ProxyId) ? DBNull.Value : req.ProxyId.Trim());
+        cmd.Parameters.AddWithValue("$ttype", NormalizeTargetType(req.TargetType));
 
         return cmd.ExecuteNonQuery() == 0 ? null : GetTargetById(id);
     }
@@ -387,7 +391,7 @@ public sealed class VaultDatabase
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, name, endpoint, username, protected_password, insecure_tls, proxy_id
+            SELECT id, name, endpoint, username, protected_password, insecure_tls, proxy_id, target_type
             FROM hypervisor_targets WHERE id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -404,9 +408,17 @@ public sealed class VaultDatabase
             Username: reader.GetString(3),
             PlainPassword: plainPwd,
             InsecureTls: reader.GetInt64(5) == 1,
-            ProxyId: reader.IsDBNull(6) ? null : reader.GetString(6)
+            ProxyId: reader.IsDBNull(6) ? null : reader.GetString(6),
+            TargetType: reader.IsDBNull(7) ? "auto" : reader.GetString(7)
         );
     }
+
+    private static string NormalizeTargetType(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
+    {
+        "proxmox" or "pve" => "proxmox",
+        "vmware" or "vadp" => "vmware",
+        _ => "auto"
+    };
 
     public List<TargetDto> ListTargets()
     {
@@ -418,7 +430,8 @@ public sealed class VaultDatabase
                    t.api_type, t.api_version, t.product_name, t.api_read_only,
                    t.supports_cbt, t.status, t.last_error, t.last_synced_utc, t.created_utc,
                    (SELECT COUNT(*) FROM hosts h WHERE h.target_id = t.id) AS host_count,
-                   (SELECT COUNT(*) FROM vms v WHERE v.target_id = t.id) AS vm_count
+                   (SELECT COUNT(*) FROM vms v WHERE v.target_id = t.id) AS vm_count,
+                   t.target_type
             FROM hypervisor_targets t
             LEFT JOIN proxy_servers p ON p.id = t.proxy_id
             ORDER BY LOWER(t.name);
@@ -442,7 +455,8 @@ public sealed class VaultDatabase
                    t.api_type, t.api_version, t.product_name, t.api_read_only,
                    t.supports_cbt, t.status, t.last_error, t.last_synced_utc, t.created_utc,
                    (SELECT COUNT(*) FROM hosts h WHERE h.target_id = t.id) AS host_count,
-                   (SELECT COUNT(*) FROM vms v WHERE v.target_id = t.id) AS vm_count
+                   (SELECT COUNT(*) FROM vms v WHERE v.target_id = t.id) AS vm_count,
+                   t.target_type
             FROM hypervisor_targets t
             LEFT JOIN proxy_servers p ON p.id = t.proxy_id
             WHERE t.id = $id;
@@ -704,7 +718,8 @@ public sealed class VaultDatabase
         LastSyncedUtc: r.IsDBNull(14) ? null : r.GetString(14),
         CreatedUtc: r.GetString(15),
         HostCount: r.GetInt32(16),
-        VmCount: r.GetInt32(17)
+        VmCount: r.GetInt32(17),
+        TargetType: r.IsDBNull(18) ? "auto" : r.GetString(18)
     );
 
     // === Remote Proxy Servers ===

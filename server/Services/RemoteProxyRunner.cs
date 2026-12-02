@@ -23,7 +23,8 @@ public sealed class RemoteProxyClient
             endpoint = target.Endpoint,
             username = target.Username,
             password = target.PlainPassword,
-            insecure = target.InsecureTls
+            insecure = target.InsecureTls,
+            driver = target.TargetType
         });
         using var res = await client.PostAsync($"{proxy.BaseUrl}/v1/inventory", body, ct);
         return await ReadJsonOrThrow<ProxyInventoryReport>(res, ct);
@@ -37,7 +38,8 @@ public sealed class RemoteProxyClient
             endpoint = target.Endpoint,
             username = target.Username,
             password = target.PlainPassword,
-            insecure = target.InsecureTls
+            insecure = target.InsecureTls,
+            driver = target.TargetType
         });
         using var res = await client.PostAsync($"{proxy.BaseUrl}/v1/resources", body, ct);
         return await ReadJsonOrThrow<ProxyTargetResources>(res, ct);
@@ -58,6 +60,7 @@ public sealed class RemoteProxyClient
             username = target.Username,
             password = target.PlainPassword,
             insecure = target.InsecureTls,
+            driver = target.TargetType,
             repo_path = repoPath,
             passphrase = repoPassphrase,
             backup_id = req.BackupId,
@@ -91,6 +94,7 @@ public sealed class RemoteProxyClient
             username = target.Username,
             password = target.PlainPassword,
             insecure = target.InsecureTls,
+            driver = target.TargetType,
             vm_moref = vmMoRef,
             repo_path = repoPath,
             passphrase = repoPassphrase,

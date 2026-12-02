@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/proxmox"
 	sshdriver "github.com/devaxion/dxvault/proxy/internal/driver/ssh"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vddk"
@@ -98,11 +99,12 @@ func runBackup(args []string) error {
 	user := fs.String("user", os.Getenv("DXVAULT_USER"), "vSphere username")
 	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "vSphere password")
 	insecure := fs.Bool("insecure", envBool("DXVAULT_INSECURE"), "skip TLS verification")
+	drvFlag := fs.String("driver", "auto", "driver type: auto, vmware, or proxmox")
 	vmIdent := fs.String("vm", "", "VM name or MoRef (e.g. 5 or \"My VM\")")
 	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
 	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
 	mode := fs.String("mode", "cbt", "backup mode: cbt, full, ssh, or auto")
-	sshPort := fs.Int("ssh-port", 22, "SSH port for Free ESXi (ssh/auto fallback)")
+	sshPort := fs.Int("ssh-port", 22, "SSH port for Free ESXi / Proxmox")
 	quiesce := fs.Bool("quiesce", false, "quiesce guest filesystem (requires VMware Tools)")
 	timeout := fs.Duration("timeout", 180*time.Minute, "backup timeout")
 	asJSON := fs.Bool("json", false, "output JSON")
@@ -130,6 +132,29 @@ func runBackup(args []string) error {
 	defer ctrl.cancel()
 	ctrl.startStdinListener()
 	ctx := ctrl.ctx
+
+	if proxmox.IsProxmoxConfig(*drvFlag, *endpoint, *user) {
+		pve := proxmox.New()
+		if err := pve.Connect(ctx, driver.ConnectionConfig{
+			Endpoint: *endpoint, Username: *user, Password: *password, Insecure: *insecure,
+		}); err != nil {
+			return err
+		}
+		defer func() { _ = pve.Close(context.Background()) }()
+
+		vmInfo, err := pve.ResolveVM(ctx, *vmIdent)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "[1/2] Streaming Proxmox %s (%s) via vzdump -> FastCDC -> Zstd -> AES-GCM...\n", vmInfo.Name, vmInfo.MoRef)
+		manifest, stats, err := pve.StreamVzdumpBackup(ctx, *sshPort, vmInfo, r, *mode, func(src io.Reader, label string, totalBytes int64) io.Reader {
+			return newControlledProgressReader(src, ctrl, 0, label, 0, totalBytes)
+		})
+		if err != nil {
+			return err
+		}
+		return printBackupOutput(manifest, stats, *asJSON)
+	}
 
 	drv := vadp.New()
 	if err := drv.Connect(ctx, driver.ConnectionConfig{
@@ -626,14 +651,7 @@ func runRestore(args []string) error {
 	}
 
 	for idx, d := range manifest.Disks {
-		outName := fmt.Sprintf("disk-%d.vmdk", idx)
-		if manifest.DiskFormat == "raw-cbt" || manifest.DiskFormat == "raw-ssh" {
-			outName = fmt.Sprintf("disk-%d-flat.vmdk", idx)
-		} else if manifest.DiskFormat == "agent-tar" || manifest.DiskFormat == "agent-system" {
-			outName = fmt.Sprintf("volume-%d.tar", idx)
-		} else if manifest.DiskFormat == "agent-raw" {
-			outName = fmt.Sprintf("volume-%d.img", idx)
-		}
+		outName := restoredFileName(manifest.DiskFormat, idx)
 		outPath := filepath.Join(*outDir, outName)
 
 		restored, err := r.RestoreDiskToFile(*backupID, idx, outPath)
@@ -644,6 +662,21 @@ func runRestore(args []string) error {
 			d.Label, outPath, manifest.DiskFormat, formatBytes(restored.StreamBytes), formatBytes(restored.CapacityBytes))
 	}
 	return nil
+}
+
+func restoredFileName(diskFormat string, idx int) string {
+	switch diskFormat {
+	case "raw-cbt", "raw-ssh":
+		return fmt.Sprintf("disk-%d-flat.vmdk", idx)
+	case "agent-tar", "agent-system", "proxmox-lxc":
+		return fmt.Sprintf("volume-%d.tar", idx)
+	case "agent-raw":
+		return fmt.Sprintf("volume-%d.img", idx)
+	case "proxmox-qemu":
+		return fmt.Sprintf("vm-%d.vma", idx)
+	default:
+		return fmt.Sprintf("disk-%d.vmdk", idx)
+	}
 }
 
 func envBool(key string) bool {

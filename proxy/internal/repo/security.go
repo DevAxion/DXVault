@@ -43,7 +43,7 @@ func evaluateRansomwareRisk(rawUniqueBytes, storedBytes int64, uniqueChunks int,
 	if storedBytes > 0 && rawUniqueBytes > 0 {
 		compRatio = float64(rawUniqueBytes) / float64(storedBytes)
 	}
-	if rawUniqueBytes >= 2*1024*1024 && uniqueChunks >= 2 && avgEntropy >= 7.90 && compRatio > 0 && compRatio <= 1.03 {
+	if rawUniqueBytes >= 2*1024*1024 && uniqueChunks >= 1 && avgEntropy >= 7.90 && compRatio > 0 && compRatio <= 1.03 {
 		alert = true
 		reason = fmt.Sprintf(
 			"Yüksək entropiya (%.3f bit/byte) və sıxılmayan yeni bloklar (ratio %.2fx) — mümkün ransomware şifrələnməsi!",

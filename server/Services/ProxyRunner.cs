@@ -59,6 +59,7 @@ public sealed class LocalCliProxyRunner : IProxyRunner
             "inventory",
             "--endpoint", target.Endpoint,
             "--user", target.Username,
+            "--driver", target.TargetType,
             "--timeout", $"{_syncTimeoutSeconds}s"
         };
         if (target.InsecureTls) args.Add("--insecure");
@@ -120,6 +121,8 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         psi.ArgumentList.Add(target.Endpoint);
         psi.ArgumentList.Add("--user");
         psi.ArgumentList.Add(target.Username);
+        psi.ArgumentList.Add("--driver");
+        psi.ArgumentList.Add(target.TargetType);
         psi.ArgumentList.Add("--vm");
         psi.ArgumentList.Add(vmMoRef);
         psi.ArgumentList.Add("--repo");
@@ -247,6 +250,7 @@ public sealed class LocalCliProxyRunner : IProxyRunner
             "resources",
             "--endpoint", target.Endpoint,
             "--user", target.Username,
+            "--driver", target.TargetType,
             "--timeout", $"{_syncTimeoutSeconds}s"
         };
         if (target.InsecureTls) args.Add("--insecure");
@@ -274,6 +278,7 @@ public sealed class LocalCliProxyRunner : IProxyRunner
             "restore-esxi",
             "--endpoint", target.Endpoint,
             "--user", target.Username,
+            "--driver", target.TargetType,
             "--repo", repoPath,
             "--backup-id", req.BackupId,
             "--vm-name", req.VmName,

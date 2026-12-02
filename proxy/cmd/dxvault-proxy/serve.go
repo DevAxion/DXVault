@@ -148,6 +148,7 @@ type targetReq struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Insecure bool   `json:"insecure"`
+	Driver   string `json:"driver,omitempty"`
 }
 
 func (d *proxyDaemon) handleInventory(w http.ResponseWriter, r *http.Request) {
@@ -164,16 +165,9 @@ func (d *proxyDaemon) handleInventory(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
-	drv := vadp.New()
-	if err := drv.Connect(ctx, driver.ConnectionConfig{
+	report, err := fetchInventoryByDriver(ctx, req.Driver, driver.ConnectionConfig{
 		Endpoint: req.Endpoint, Username: req.Username, Password: req.Password, Insecure: req.Insecure,
-	}); err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	defer func() { _ = drv.Close(context.Background()) }()
-
-	report, err := drv.Inventory(ctx)
+	})
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
@@ -195,16 +189,9 @@ func (d *proxyDaemon) handleResources(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
-	drv := vadp.New()
-	if err := drv.Connect(ctx, driver.ConnectionConfig{
+	res, err := fetchResourcesByDriver(ctx, req.Driver, driver.ConnectionConfig{
 		Endpoint: req.Endpoint, Username: req.Username, Password: req.Password, Insecure: req.Insecure,
-	}); err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	defer func() { _ = drv.Close(context.Background()) }()
-
-	res, err := drv.ListTargetResources(ctx)
+	})
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
@@ -356,10 +343,7 @@ func (d *proxyDaemon) handleRestoreLocal(w http.ResponseWriter, r *http.Request)
 	}
 	var lines []string
 	for idx, disk := range man.Disks {
-		name := fmt.Sprintf("disk-%d.vmdk", idx)
-		if man.DiskFormat == "raw-cbt" || man.DiskFormat == "raw-ssh" {
-			name = fmt.Sprintf("disk-%d-flat.vmdk", idx)
-		}
+		name := restoredFileName(man.DiskFormat, idx)
 		outPath := req.OutDir + string(os.PathSeparator) + name
 		restored, err := rp.RestoreDiskToFile(req.BackupID, idx, outPath)
 		if err != nil {
@@ -376,6 +360,7 @@ type restoreEsxiReq struct {
 	Username      string `json:"username"`
 	Password      string `json:"password"`
 	Insecure      bool   `json:"insecure"`
+	Driver        string `json:"driver,omitempty"`
 	RepoPath      string `json:"repo_path"`
 	Passphrase    string `json:"passphrase"`
 	BackupID      string `json:"backup_id"`
@@ -409,16 +394,9 @@ func (d *proxyDaemon) handleRestoreESXi(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Minute)
 	defer cancel()
 
-	drv := vadp.New()
-	if err := drv.Connect(ctx, driver.ConnectionConfig{
+	res, err := restoreHypervisorByDriver(ctx, req.Driver, 22, driver.ConnectionConfig{
 		Endpoint: req.Endpoint, Username: req.Username, Password: req.Password, Insecure: req.Insecure,
-	}); err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	defer func() { _ = drv.Close(context.Background()) }()
-
-	res, err := drv.RestoreBackupToESXi(ctx, rp, man, vadp.DirectRestoreSpec{
+	}, rp, man, vadp.DirectRestoreSpec{
 		VMName: req.VMName, DatastoreName: req.DatastoreName, NetworkName: req.NetworkName,
 		NumCPUs: req.NumCPUs, MemoryMB: req.MemoryMB, PowerOn: req.PowerOn,
 	})
@@ -434,6 +412,7 @@ type startBackupReq struct {
 	Username   string `json:"username"`
 	Password   string `json:"password"`
 	Insecure   bool   `json:"insecure"`
+	Driver     string `json:"driver,omitempty"`
 	VMMoRef    string `json:"vm_moref"`
 	RepoPath   string `json:"repo_path"`
 	Passphrase string `json:"passphrase"`
@@ -472,6 +451,9 @@ func (d *proxyDaemon) handleBackupStart(w http.ResponseWriter, r *http.Request) 
 	}
 	if req.Quiesce {
 		args = append(args, "--quiesce")
+	}
+	if strings.TrimSpace(req.Driver) != "" {
+		args = append(args, "--driver", req.Driver)
 	}
 
 	cmd := exec.Command(exe, args...)
