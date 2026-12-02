@@ -1,0 +1,486 @@
+package vadp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/devaxion/dxvault/proxy/internal/repo"
+	"github.com/vmware/govmomi/find"
+	"github.com/vmware/govmomi/nfc"
+	"github.com/vmware/govmomi/object"
+	"github.com/vmware/govmomi/view"
+	"github.com/vmware/govmomi/vim25/mo"
+	"github.com/vmware/govmomi/vim25/soap"
+	"github.com/vmware/govmomi/vim25/types"
+)
+
+// TargetDatastore describes an accessible datastore on the target ESXi/vCenter.
+type TargetDatastore struct {
+	Name          string `json:"name"`
+	Type          string `json:"type"`
+	CapacityBytes int64  `json:"capacity_bytes"`
+	FreeBytes     int64  `json:"free_bytes"`
+}
+
+// TargetResources aggregates datastores and networks available for direct restore.
+type TargetResources struct {
+	Datastores []TargetDatastore `json:"datastores"`
+	Networks   []string          `json:"networks"`
+}
+
+// DirectRestoreSpec configures creating and restoring a VM directly onto ESXi/vCenter.
+type DirectRestoreSpec struct {
+	VMName        string
+	DatastoreName string
+	NetworkName   string
+	NumCPUs       int32
+	MemoryMB      int64
+	GuestID       string
+	PowerOn       bool
+}
+
+// DirectRestoreResult reports the created VM MoRef and restored disks.
+type DirectRestoreResult struct {
+	VMMoRef       string `json:"vm_moref"`
+	VMName        string `json:"vm_name"`
+	DatastoreName string `json:"datastore_name"`
+	DiskCount     int    `json:"disk_count"`
+	PoweredOn     bool   `json:"powered_on"`
+}
+
+// ListTargetResources returns accessible datastores and networks on the connected target.
+func (d *Driver) ListTargetResources(ctx context.Context) (TargetResources, error) {
+	if err := d.ensureConnected(); err != nil {
+		return TargetResources{}, err
+	}
+
+	m := view.NewManager(d.client.Client)
+
+	dsView, err := m.CreateContainerView(ctx, d.client.ServiceContent.RootFolder, []string{"Datastore"}, true)
+	if err != nil {
+		return TargetResources{}, fmt.Errorf("create Datastore view: %w", err)
+	}
+	defer dsView.Destroy(ctx)
+
+	var dsMOs []mo.Datastore
+	if err := dsView.Retrieve(ctx, []string{"Datastore"}, []string{"name", "summary"}, &dsMOs); err != nil {
+		return TargetResources{}, fmt.Errorf("retrieve datastores: %w", err)
+	}
+
+	var datastores []TargetDatastore
+	for _, ds := range dsMOs {
+		if !ds.Summary.Accessible {
+			continue
+		}
+		datastores = append(datastores, TargetDatastore{
+			Name:          ds.Name,
+			Type:          ds.Summary.Type,
+			CapacityBytes: ds.Summary.Capacity,
+			FreeBytes:     ds.Summary.FreeSpace,
+		})
+	}
+	sort.Slice(datastores, func(i, j int) bool {
+		return strings.ToLower(datastores[i].Name) < strings.ToLower(datastores[j].Name)
+	})
+
+	netView, err := m.CreateContainerView(ctx, d.client.ServiceContent.RootFolder, []string{"Network"}, true)
+	if err != nil {
+		return TargetResources{}, fmt.Errorf("create Network view: %w", err)
+	}
+	defer netView.Destroy(ctx)
+
+	var netMOs []mo.Network
+	if err := netView.Retrieve(ctx, []string{"Network"}, []string{"name"}, &netMOs); err != nil {
+		return TargetResources{}, fmt.Errorf("retrieve networks: %w", err)
+	}
+
+	seenNet := make(map[string]bool)
+	var networks []string
+	for _, n := range netMOs {
+		if n.Name != "" && !seenNet[n.Name] {
+			seenNet[n.Name] = true
+			networks = append(networks, n.Name)
+		}
+	}
+	sort.Strings(networks)
+
+	return TargetResources{
+		Datastores: datastores,
+		Networks:   networks,
+	}, nil
+}
+
+// RestoreBackupToESXi creates a new VM on ESXi/vCenter and uploads all disks from the repository backup.
+func (d *Driver) RestoreBackupToESXi(
+	ctx context.Context,
+	r *repo.Repo,
+	manifest repo.BackupManifest,
+	spec DirectRestoreSpec,
+) (DirectRestoreResult, error) {
+	if err := d.ensureConnected(); err != nil {
+		return DirectRestoreResult{}, err
+	}
+	if strings.TrimSpace(spec.VMName) == "" || strings.TrimSpace(spec.DatastoreName) == "" {
+		return DirectRestoreResult{}, errors.New("VMName and DatastoreName are required")
+	}
+	if len(manifest.Disks) == 0 {
+		return DirectRestoreResult{}, errors.New("backup manifest contains no disks")
+	}
+	if spec.NumCPUs <= 0 {
+		spec.NumCPUs = 2
+	}
+	if spec.MemoryMB <= 0 {
+		spec.MemoryMB = 4096
+	}
+	if strings.TrimSpace(spec.GuestID) == "" {
+		spec.GuestID = "otherGuest64"
+	}
+
+	finder := find.NewFinder(d.client.Client, true)
+	dc, err := finder.DefaultDatacenter(ctx)
+	if err != nil {
+		return DirectRestoreResult{}, fmt.Errorf("find default datacenter: %w", err)
+	}
+	finder.SetDatacenter(dc)
+
+	folders, err := dc.Folders(ctx)
+	if err != nil {
+		return DirectRestoreResult{}, fmt.Errorf("get datacenter folders: %w", err)
+	}
+	rp, err := finder.DefaultResourcePool(ctx)
+	if err != nil {
+		return DirectRestoreResult{}, fmt.Errorf("find default resource pool: %w", err)
+	}
+	ds, err := finder.Datastore(ctx, spec.DatastoreName)
+	if err != nil {
+		return DirectRestoreResult{}, fmt.Errorf("find datastore %q: %w", spec.DatastoreName, err)
+	}
+	host, _ := finder.DefaultHostSystem(ctx)
+
+	var netObj object.NetworkReference
+	if strings.TrimSpace(spec.NetworkName) != "" {
+		netObj, err = finder.Network(ctx, spec.NetworkName)
+		if err != nil {
+			return DirectRestoreResult{}, fmt.Errorf("find network %q: %w", spec.NetworkName, err)
+		}
+	}
+
+	if manifest.DiskFormat == "" || manifest.DiskFormat == "stream-vmdk" {
+		return d.restoreStreamVMDKViaImport(ctx, r, manifest, spec, folders.VmFolder, rp, ds, host, netObj)
+	}
+	return d.restoreRawDisksViaCreateVM(ctx, r, manifest, spec, folders.VmFolder, rp, ds, host, netObj)
+}
+
+func (d *Driver) restoreStreamVMDKViaImport(
+	ctx context.Context,
+	r *repo.Repo,
+	manifest repo.BackupManifest,
+	spec DirectRestoreSpec,
+	vmFolder *object.Folder,
+	rp *object.ResourcePool,
+	ds *object.Datastore,
+	host *object.HostSystem,
+	netObj object.NetworkReference,
+) (DirectRestoreResult, error) {
+	cfgSpec, ovfItems := buildVMConfigSpec(ctx, manifest, spec, ds.Reference(), netObj)
+	importSpec := &types.VirtualMachineImportSpec{
+		ConfigSpec: cfgSpec,
+	}
+
+	lease, err := rp.ImportVApp(ctx, importSpec, vmFolder, host)
+	if err != nil {
+		return DirectRestoreResult{}, fmt.Errorf("ImportVApp: %w", err)
+	}
+
+	info, err := lease.Wait(ctx, ovfItems)
+	if err != nil {
+		_ = lease.Abort(context.Background(), nil)
+		return DirectRestoreResult{}, fmt.Errorf("wait ImportVApp HttpNfcLease: %w", err)
+	}
+
+	items := info.Items
+	if len(items) == 0 && len(info.DeviceUrl) > 0 {
+		for i, devURL := range info.DeviceUrl {
+			if i >= len(ovfItems) {
+				break
+			}
+			u, parseErr := d.client.Client.ParseURL(devURL.Url)
+			if parseErr != nil {
+				_ = lease.Abort(context.Background(), nil)
+				return DirectRestoreResult{}, parseErr
+			}
+			if devURL.SslThumbprint != "" {
+				d.client.Client.SetThumbprint(u.Host, devURL.SslThumbprint)
+			}
+			items = append(items, nfc.NewFileItem(u, ovfItems[i]))
+		}
+	}
+	if len(items) != len(manifest.Disks) {
+		_ = lease.Abort(context.Background(), nil)
+		return DirectRestoreResult{}, fmt.Errorf("HttpNfcLease returned %d upload target(s) for %d disk(s)", len(items), len(manifest.Disks))
+	}
+
+	updater := lease.StartUpdater(ctx, info)
+	defer updater.Done()
+
+	for i, dsk := range manifest.Disks {
+		fmt.Fprintf(os.Stderr, "  -> Uploading %s (%s) via HttpNfcLease...\n", dsk.Label, formatBytesSimple(dsk.StreamBytes))
+		pr, pw := io.Pipe()
+		restoreErrCh := make(chan error, 1)
+		go func(idx int) {
+			_, wErr := r.RestoreDisk(manifest.BackupID, idx, pw)
+			_ = pw.CloseWithError(wErr)
+			restoreErrCh <- wErr
+		}(i)
+
+		upErr := lease.Upload(ctx, items[i], pr, soap.Upload{
+			ContentLength: dsk.StreamBytes,
+		})
+		_ = pr.Close()
+		rErr := <-restoreErrCh
+		if upErr != nil {
+			_ = lease.Abort(context.Background(), nil)
+			return DirectRestoreResult{}, fmt.Errorf("upload %s: %w", dsk.Label, upErr)
+		}
+		if rErr != nil {
+			_ = lease.Abort(context.Background(), nil)
+			return DirectRestoreResult{}, fmt.Errorf("read backup %s: %w", dsk.Label, rErr)
+		}
+	}
+
+	var leaseMO mo.HttpNfcLease
+	_ = d.client.RetrieveOne(ctx, lease.Reference(), []string{"info"}, &leaseMO)
+
+	if err := lease.Complete(ctx); err != nil {
+		return DirectRestoreResult{}, fmt.Errorf("complete ImportVApp lease: %w", err)
+	}
+
+	vmMoRef := ""
+	if leaseMO.Info != nil {
+		vmMoRef = leaseMO.Info.Entity.Value
+	}
+
+	poweredOn := false
+	if spec.PowerOn && vmMoRef != "" {
+		vm := object.NewVirtualMachine(d.client.Client, types.ManagedObjectReference{Type: "VirtualMachine", Value: vmMoRef})
+		task, pErr := vm.PowerOn(ctx)
+		if pErr != nil {
+			return DirectRestoreResult{}, fmt.Errorf("VM created (%s) but PowerOn failed: %w", vmMoRef, pErr)
+		}
+		if err := task.Wait(ctx); err != nil {
+			return DirectRestoreResult{}, fmt.Errorf("VM created (%s) but PowerOn wait failed: %w", vmMoRef, err)
+		}
+		poweredOn = true
+	}
+
+	return DirectRestoreResult{
+		VMMoRef:       vmMoRef,
+		VMName:        spec.VMName,
+		DatastoreName: spec.DatastoreName,
+		DiskCount:     len(manifest.Disks),
+		PoweredOn:     poweredOn,
+	}, nil
+}
+
+func (d *Driver) restoreRawDisksViaCreateVM(
+	ctx context.Context,
+	r *repo.Repo,
+	manifest repo.BackupManifest,
+	spec DirectRestoreSpec,
+	vmFolder *object.Folder,
+	rp *object.ResourcePool,
+	ds *object.Datastore,
+	host *object.HostSystem,
+	netObj object.NetworkReference,
+) (DirectRestoreResult, error) {
+	cfgSpec, _ := buildVMConfigSpec(ctx, manifest, spec, ds.Reference(), netObj)
+
+	fmt.Fprintf(os.Stderr, "[1/3] Creating VM %q on datastore %q...\n", spec.VMName, spec.DatastoreName)
+	task, err := vmFolder.CreateVM(ctx, cfgSpec, rp, host)
+	if err != nil {
+		return DirectRestoreResult{}, fmt.Errorf("start CreateVM: %w", err)
+	}
+	taskInfo, err := task.WaitForResult(ctx, nil)
+	if err != nil {
+		return DirectRestoreResult{}, fmt.Errorf("CreateVM failed: %w", err)
+	}
+	vmRef, ok := taskInfo.Result.(types.ManagedObjectReference)
+	if !ok {
+		return DirectRestoreResult{}, errors.New("CreateVM did not return ManagedObjectReference")
+	}
+
+	var vmMO mo.VirtualMachine
+	if err := d.client.RetrieveOne(ctx, vmRef, []string{"config.hardware.device"}, &vmMO); err != nil {
+		return DirectRestoreResult{}, fmt.Errorf("retrieve created VM devices: %w", err)
+	}
+
+	var createdFlatPaths []string
+	for _, dev := range vmMO.Config.Hardware.Device {
+		vd, ok := dev.(*types.VirtualDisk)
+		if !ok {
+			continue
+		}
+		info := extractDiskInfo(vd)
+		_, relDesc, ok := parseDatastoreFilePath(info.FileName)
+		if !ok {
+			return DirectRestoreResult{}, fmt.Errorf("unexpected created disk path %q", info.FileName)
+		}
+		createdFlatPaths = append(createdFlatPaths, strings.TrimSuffix(relDesc, ".vmdk")+"-flat.vmdk")
+	}
+	if len(createdFlatPaths) != len(manifest.Disks) {
+		return DirectRestoreResult{}, fmt.Errorf("created VM has %d disk(s), expected %d", len(createdFlatPaths), len(manifest.Disks))
+	}
+
+	tmpDir, err := os.MkdirTemp("", "dxvault-esxi-restore-*")
+	if err != nil {
+		return DirectRestoreResult{}, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	fmt.Fprintf(os.Stderr, "[2/3] Reconstructing & uploading %d disk(s) to datastore...\n", len(manifest.Disks))
+	for i, dsk := range manifest.Disks {
+		tmpFlat := filepath.Join(tmpDir, fmt.Sprintf("disk-%d-flat.vmdk", i))
+		fmt.Fprintf(os.Stderr, "  -> Restoring %s locally for upload...\n", dsk.Label)
+		if _, err := r.RestoreDiskToFile(manifest.BackupID, i, tmpFlat); err != nil {
+			return DirectRestoreResult{}, err
+		}
+
+		fmt.Fprintf(os.Stderr, "  -> Uploading %s -> [%s] %s...\n", dsk.Label, spec.DatastoreName, createdFlatPaths[i])
+		upErr := ds.UploadFile(ctx, tmpFlat, createdFlatPaths[i], &soap.Upload{
+			Method: http.MethodPut,
+			Headers: map[string]string{
+				"Overwrite": "t",
+			},
+		})
+		_ = os.Remove(tmpFlat)
+		if upErr != nil {
+			return DirectRestoreResult{}, fmt.Errorf("upload %s to datastore: %w", createdFlatPaths[i], upErr)
+		}
+	}
+
+	poweredOn := false
+	if spec.PowerOn {
+		fmt.Fprintf(os.Stderr, "[3/3] Powering on %s...\n", spec.VMName)
+		vm := object.NewVirtualMachine(d.client.Client, vmRef)
+		pTask, pErr := vm.PowerOn(ctx)
+		if pErr != nil {
+			return DirectRestoreResult{}, fmt.Errorf("VM restored (%s) but PowerOn failed: %w", vmRef.Value, pErr)
+		}
+		if err := pTask.Wait(ctx); err != nil {
+			return DirectRestoreResult{}, fmt.Errorf("VM restored (%s) but PowerOn wait failed: %w", vmRef.Value, err)
+		}
+		poweredOn = true
+	}
+
+	return DirectRestoreResult{
+		VMMoRef:       vmRef.Value,
+		VMName:        spec.VMName,
+		DatastoreName: spec.DatastoreName,
+		DiskCount:     len(manifest.Disks),
+		PoweredOn:     poweredOn,
+	}, nil
+}
+
+func buildVMConfigSpec(
+	ctx context.Context,
+	manifest repo.BackupManifest,
+	spec DirectRestoreSpec,
+	dsRef types.ManagedObjectReference,
+	netObj object.NetworkReference,
+) (types.VirtualMachineConfigSpec, []types.OvfFileItem) {
+	const scsiKey int32 = 1000
+
+	devices := []types.BaseVirtualDeviceConfigSpec{
+		&types.VirtualDeviceConfigSpec{
+			Operation: types.VirtualDeviceConfigSpecOperationAdd,
+			Device: &types.VirtualLsiLogicController{
+				VirtualSCSIController: types.VirtualSCSIController{
+					VirtualController: types.VirtualController{
+						VirtualDevice: types.VirtualDevice{
+							Key: scsiKey,
+						},
+						BusNumber: 0,
+					},
+					SharedBus: types.VirtualSCSISharingNoSharing,
+				},
+			},
+		},
+	}
+
+	ovfItems := make([]types.OvfFileItem, 0, len(manifest.Disks))
+	for i, dsk := range manifest.Disks {
+		diskKey := int32(2000 + i)
+		capKB := max(dsk.CapacityBytes/1024, 1024)
+		backing := &types.VirtualDiskFlatVer2BackingInfo{
+			DiskMode:        "persistent",
+			ThinProvisioned: types.NewBool(true),
+		}
+		backing.Datastore = &dsRef
+
+		devices = append(devices, &types.VirtualDeviceConfigSpec{
+			Operation:     types.VirtualDeviceConfigSpecOperationAdd,
+			FileOperation: types.VirtualDeviceConfigSpecFileOperationCreate,
+			Device: &types.VirtualDisk{
+				VirtualDevice: types.VirtualDevice{
+					Key:           diskKey,
+					ControllerKey: scsiKey,
+					UnitNumber:    types.NewInt32(int32(i)),
+					Backing:       backing,
+				},
+				CapacityInKB: capKB,
+			},
+		})
+
+		ovfItems = append(ovfItems, types.OvfFileItem{
+			DeviceId: strconv.Itoa(int(diskKey)),
+			Path:     fmt.Sprintf("disk-%d.vmdk", i),
+			Size:     dsk.StreamBytes,
+		})
+	}
+
+	if netObj != nil {
+		if backing, err := netObj.EthernetCardBackingInfo(ctx); err == nil {
+			nic := &types.VirtualVmxnet3{}
+			nic.Key = 4000
+			nic.Backing = backing
+			nic.AddressType = "generated"
+			devices = append(devices, &types.VirtualDeviceConfigSpec{
+				Operation: types.VirtualDeviceConfigSpecOperationAdd,
+				Device:    nic,
+			})
+		}
+	}
+
+	cfg := types.VirtualMachineConfigSpec{
+		Name:     spec.VMName,
+		GuestId:  spec.GuestID,
+		NumCPUs:  spec.NumCPUs,
+		MemoryMB: spec.MemoryMB,
+		Files: &types.VirtualMachineFileInfo{
+			VmPathName: fmt.Sprintf("[%s]", spec.DatastoreName),
+		},
+		DeviceChange: devices,
+	}
+	return cfg, ovfItems
+}
+
+func formatBytesSimple(b int64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := int64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.2f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
+}

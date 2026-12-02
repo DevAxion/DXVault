@@ -1,10 +1,12 @@
 package vadp
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/repo"
 	"github.com/vmware/govmomi/vim25/types"
 )
 
@@ -136,5 +138,29 @@ func TestCoalesceAndSplitExtents(t *testing.T) {
 	}
 	if got[1].Length != 8*1024*1024 || got[2].Length != 8*1024*1024 || got[3].Length != 20000000-16*1024*1024 {
 		t.Fatalf("unexpected split extents: %+v", got[1:])
+	}
+}
+
+func TestBuildVMConfigSpec(t *testing.T) {
+	man := repo.BackupManifest{
+		BackupID: "b1",
+		Disks: []repo.ManifestDisk{
+			{Key: 2000, Label: "Hard disk 1", CapacityBytes: 40 * 1024 * 1024 * 1024, StreamBytes: 5 * 1024 * 1024 * 1024},
+		},
+	}
+	dsRef := types.ManagedObjectReference{Type: "Datastore", Value: "ds-1"}
+	cfg, items := buildVMConfigSpec(context.Background(), man, DirectRestoreSpec{
+		VMName:        "RestoredVM",
+		DatastoreName: "esxi03_datastore",
+		NumCPUs:       4,
+		MemoryMB:      8192,
+		GuestID:       "windows9_64Guest",
+	}, dsRef, nil)
+
+	if cfg.Name != "RestoredVM" || cfg.NumCPUs != 4 || cfg.MemoryMB != 8192 {
+		t.Fatalf("unexpected VM config spec: %+v", cfg)
+	}
+	if len(cfg.DeviceChange) != 2 || len(items) != 1 || items[0].DeviceId != "2000" {
+		t.Fatalf("unexpected devices/items: devs=%d items=%+v", len(cfg.DeviceChange), items)
 	}
 }

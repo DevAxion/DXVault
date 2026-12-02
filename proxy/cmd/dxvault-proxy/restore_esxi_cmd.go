@@ -1,0 +1,142 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
+	"github.com/devaxion/dxvault/proxy/internal/repo"
+)
+
+func runResources(args []string) error {
+	fs := flag.NewFlagSet("resources", flag.ContinueOnError)
+	endpoint := fs.String("endpoint", os.Getenv("DXVAULT_ENDPOINT"), "vCenter/ESXi endpoint")
+	user := fs.String("user", os.Getenv("DXVAULT_USER"), "vSphere username")
+	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "vSphere password")
+	insecure := fs.Bool("insecure", envBool("DXVAULT_INSECURE"), "skip TLS verification")
+	asJSON := fs.Bool("json", false, "output JSON")
+	timeout := fs.Duration("timeout", 30*time.Second, "API timeout")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*endpoint) == "" || strings.TrimSpace(*user) == "" {
+		return errors.New("--endpoint and --user are required")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	drv := vadp.New()
+	if err := drv.Connect(ctx, driver.ConnectionConfig{
+		Endpoint: *endpoint,
+		Username: *user,
+		Password: *password,
+		Insecure: *insecure,
+	}); err != nil {
+		return err
+	}
+	defer func() { _ = drv.Close(context.Background()) }()
+
+	res, err := drv.ListTargetResources(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "DATASTORE\tTYPE\tCAPACITY\tFREE")
+	for _, ds := range res.Datastores {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", ds.Name, ds.Type, formatBytes(ds.CapacityBytes), formatBytes(ds.FreeBytes))
+	}
+	_ = w.Flush()
+	fmt.Printf("\nNetworks: %v\n", res.Networks)
+	return nil
+}
+
+func runRestoreESXi(args []string) error {
+	fs := flag.NewFlagSet("restore-esxi", flag.ContinueOnError)
+	endpoint := fs.String("endpoint", os.Getenv("DXVAULT_ENDPOINT"), "target vCenter/ESXi endpoint")
+	user := fs.String("user", os.Getenv("DXVAULT_USER"), "vSphere username")
+	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "vSphere password")
+	insecure := fs.Bool("insecure", envBool("DXVAULT_INSECURE"), "skip TLS verification")
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
+	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository passphrase")
+	backupID := fs.String("backup-id", "", "backup ID to restore")
+	vmName := fs.String("vm-name", "", "new VM name on ESXi")
+	datastore := fs.String("datastore", "", "target ESXi datastore name")
+	network := fs.String("network", "", "optional target network name")
+	cpus := fs.Int("cpus", 2, "vCPU count")
+	memMB := fs.Int64("memory-mb", 4096, "memory in MiB")
+	guestID := fs.String("guest-id", "otherGuest64", "VMware guestId")
+	powerOn := fs.Bool("power-on", false, "power on VM after restore")
+	timeout := fs.Duration("timeout", 180*time.Minute, "restore timeout")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*endpoint) == "" || strings.TrimSpace(*user) == "" ||
+		strings.TrimSpace(*repoPath) == "" || strings.TrimSpace(*passphrase) == "" ||
+		strings.TrimSpace(*backupID) == "" || strings.TrimSpace(*vmName) == "" ||
+		strings.TrimSpace(*datastore) == "" {
+		return errors.New("--endpoint, --user, --repo, --passphrase, --backup-id, --vm-name and --datastore are required")
+	}
+
+	r, err := repo.Open(*repoPath, *passphrase)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	manifest, err := r.FindBackup(*backupID)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	drv := vadp.New()
+	if err := drv.Connect(ctx, driver.ConnectionConfig{
+		Endpoint: *endpoint,
+		Username: *user,
+		Password: *password,
+		Insecure: *insecure,
+	}); err != nil {
+		return err
+	}
+	defer func() { _ = drv.Close(context.Background()) }()
+
+	res, err := drv.RestoreBackupToESXi(ctx, r, manifest, vadp.DirectRestoreSpec{
+		VMName:        *vmName,
+		DatastoreName: *datastore,
+		NetworkName:   *network,
+		NumCPUs:       int32(*cpus),
+		MemoryMB:      *memMB,
+		GuestID:       *guestID,
+		PowerOn:       *powerOn,
+	})
+	if err != nil {
+		return err
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	fmt.Printf("Restored VM %q (MoRef=%s) on datastore %q (%d disk(s), poweredOn=%v)\n",
+		res.VMName, res.VMMoRef, res.DatastoreName, res.DiskCount, res.PoweredOn)
+	return nil
+}

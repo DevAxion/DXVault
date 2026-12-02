@@ -529,6 +529,57 @@
     </div>
   </div>
 
+  <!-- MODAL: DIRECT RESTORE TO ESXI -->
+  <div id="restoreEsxiModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Birbaşa ESXi-yə VM Restore Et</h2>
+        <button class="icon-btn" onclick="closeModal('restoreEsxiModal')">&times;</button>
+      </div>
+      <form id="restoreEsxiForm">
+        <input type="hidden" id="reRepoId" />
+        <input type="hidden" id="reBackupId" />
+        <div class="muted" id="reInfo"></div>
+        <label>
+          <span>Hədəf vCenter / ESXi</span>
+          <select id="reTargetId" required></select>
+        </label>
+        <label>
+          <span>Yeni VM Adı</span>
+          <input type="text" id="reVmName" required placeholder="Win10-Restored" />
+        </label>
+        <div class="grid-2">
+          <label>
+            <span>Datastore</span>
+            <select id="reDatastore" required></select>
+          </label>
+          <label>
+            <span>Şəbəkə (Network)</span>
+            <select id="reNetwork"></select>
+          </label>
+        </div>
+        <div class="grid-2">
+          <label>
+            <span>vCPU</span>
+            <input type="text" id="reCpus" value="2" />
+          </label>
+          <label>
+            <span>RAM (MiB)</span>
+            <input type="text" id="reMem" value="4096" />
+          </label>
+        </div>
+        <label class="checkbox">
+          <input type="checkbox" id="rePowerOn" />
+          <span>Restore bitdikdən sonra VM-i işə sal (Power On)</span>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('restoreEsxiModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnRunRestoreEsxi">ESXi-yə Restore Başlat</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script src="/app.js"></script>
 </body>
 </html>

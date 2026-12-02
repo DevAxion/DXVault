@@ -395,7 +395,8 @@ function renderRepoBackups() {
         <td>${disks.length}</td>
         <td>${formatBytes(total)}</td>
         <td class="right">
-          <button class="btn btn-primary btn-sm" onclick="openRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Restore Et</button>
+          <button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">ESXi-yə Restore</button>
+          <button class="btn btn-secondary btn-sm" onclick="openRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Lokal Restore</button>
           <button class="btn btn-danger btn-sm" onclick="deleteRepoBackup('${esc(b.backup_id)}')">Sil</button>
         </td>
       </tr>
@@ -541,6 +542,42 @@ window.openRestoreModal = (backupId, vmName) => {
   $("resInfo").textContent = `VM: ${vmName} | Backup: ${backupId}`;
   $("resOutDir").value = `D:\\DXVaultRestore\\${backupId}`;
   $("restoreModal").classList.remove("hidden");
+};
+
+async function loadEsxiTargetResources() {
+  const targetId = $("reTargetId").value;
+  if (!targetId) return;
+  $("reDatastore").innerHTML = `<option value="">Yüklənir...</option>`;
+  $("reNetwork").innerHTML = `<option value="">Yüklənir...</option>`;
+  try {
+    const res = await api(`/api/targets/${targetId}/resources`);
+    const dsList = res.datastores || [];
+    const netList = res.networks || [];
+    $("reDatastore").innerHTML = dsList.length > 0
+      ? dsList.map((d) => `<option value="${esc(d.name)}">${esc(d.name)} (${formatBytes(d.free_bytes)} boş)</option>`).join("")
+      : `<option value="">Datastore tapılmadı</option>`;
+    $("reNetwork").innerHTML = `<option value="">(Şəbəkə əlavə etmə)</option>` +
+      netList.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  } catch (err) {
+    $("reDatastore").innerHTML = `<option value="">Xəta</option>`;
+    showToast(err.message, "err");
+  }
+}
+
+window.openRestoreEsxiModal = async (backupId, vmName) => {
+  if (state.targets.length === 0) {
+    showToast("Əvvəlcə vCenter / ESXi hədəfi əlavə edin.", "err");
+    return;
+  }
+  $("reRepoId").value = $("restoreRepoSelect").value;
+  $("reBackupId").value = backupId;
+  $("reInfo").textContent = `Mənbə VM: ${vmName} | Backup: ${backupId}`;
+  $("reVmName").value = `${vmName}-restored`;
+  $("reTargetId").innerHTML = state.targets
+    .map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.endpoint)})</option>`)
+    .join("");
+  $("restoreEsxiModal").classList.remove("hidden");
+  await loadEsxiTargetResources();
 };
 
 window.openVmDetails = (idx) => {
@@ -748,6 +785,33 @@ function switchTab(tab) {
 }
 
 $("btnAddTarget").addEventListener("click", openAddTarget);
+$("reTargetId").addEventListener("change", loadEsxiTargetResources);
+$("restoreEsxiForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnRunRestoreEsxi");
+  btn.disabled = true;
+  try {
+    showToast("VM ESXi-yə yaradılır və disklər yüklənir (bu bir az vaxt apara bilər)...");
+    const payload = {
+      repositoryId: $("reRepoId").value,
+      backupId: $("reBackupId").value,
+      targetId: $("reTargetId").value,
+      vmName: $("reVmName").value.trim(),
+      datastoreName: $("reDatastore").value,
+      networkName: $("reNetwork").value || null,
+      numCpus: parseInt($("reCpus").value, 10) || 2,
+      memoryMb: parseInt($("reMem").value, 10) || 4096,
+      powerOn: $("rePowerOn").checked,
+    };
+    const res = await api("/api/restore-esxi", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("restoreEsxiModal");
+    showToast(`VM "${res.vm_name}" (${res.vm_moref}) ESXi datastore "${res.datastore_name}" üzərinə bərpa olundu!`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
 $("btnAddRepo").addEventListener("click", () => $("repoModal").classList.remove("hidden"));
 $("btnAddSchedule").addEventListener("click", openScheduleModal);
 $("btnAddSchedule2").addEventListener("click", openScheduleModal);

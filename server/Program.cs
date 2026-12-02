@@ -70,6 +70,46 @@ api.MapPost("/targets/sync-all", async (InventorySyncService sync, CancellationT
     return Results.Ok(results);
 });
 
+api.MapGet("/targets/{id}/resources", async (string id, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    var secret = db.GetTargetSecret(id);
+    if (secret is null) return Results.NotFound(new { error = "Target tapılmadı." });
+    try
+    {
+        var res = await proxy.FetchTargetResourcesAsync(secret, ct);
+        return Results.Ok(res);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPost("/restore-esxi", async (RestoreToEsxiRequest req, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.BackupId) ||
+        string.IsNullOrWhiteSpace(req.TargetId) || string.IsNullOrWhiteSpace(req.VmName) ||
+        string.IsNullOrWhiteSpace(req.DatastoreName))
+    {
+        return Results.BadRequest(new { error = "Repository, BackupId, Target, VM adı və Datastore vacibdir." });
+    }
+
+    var repo = db.GetRepositorySecret(req.RepositoryId);
+    if (repo is null) return Results.NotFound(new { error = "Repository tapılmadı." });
+    var target = db.GetTargetSecret(req.TargetId);
+    if (target is null) return Results.NotFound(new { error = "Target tapılmadı." });
+
+    try
+    {
+        var res = await proxy.RestoreToEsxiAsync(target, repo.Path, repo.PlainPassphrase, req, ct);
+        return Results.Ok(res);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
 api.MapGet("/hosts", (string? targetId, VaultDatabase db) => Results.Ok(db.ListHosts(targetId)));
 
 api.MapGet("/vms", (string? targetId, string? search, string? powerState, bool? cbtOnly, VaultDatabase db) =>

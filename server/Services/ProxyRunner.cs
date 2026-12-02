@@ -30,6 +30,8 @@ public interface IProxyRunner
     Task DeleteBackupAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct);
     Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct);
     Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct);
+    Task<ProxyTargetResources> FetchTargetResourcesAsync(TargetSecretRecord target, CancellationToken ct);
+    Task<DirectRestoreResult> RestoreToEsxiAsync(TargetSecretRecord target, string repoPath, string repoPassphrase, RestoreToEsxiRequest req, CancellationToken ct);
 }
 
 public sealed class LocalCliProxyRunner : IProxyRunner
@@ -232,6 +234,63 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(15), ct);
         return JsonSerializer.Deserialize<ProxyGcStats>(stdout)
             ?? new ProxyGcStats(0, 0, 0, 0, 0, 0);
+    }
+
+    public async Task<ProxyTargetResources> FetchTargetResourcesAsync(TargetSecretRecord target, CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_PASSWORD"] = target.PlainPassword };
+        var args = new List<string>
+        {
+            "resources",
+            "--endpoint", target.Endpoint,
+            "--user", target.Username,
+            "--timeout", $"{_syncTimeoutSeconds}s"
+        };
+        if (target.InsecureTls) args.Add("--insecure");
+        args.Add("--json");
+
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromSeconds(_syncTimeoutSeconds + 10), ct);
+        return JsonSerializer.Deserialize<ProxyTargetResources>(stdout)
+            ?? new ProxyTargetResources([], []);
+    }
+
+    public async Task<DirectRestoreResult> RestoreToEsxiAsync(
+        TargetSecretRecord target,
+        string repoPath,
+        string repoPassphrase,
+        RestoreToEsxiRequest req,
+        CancellationToken ct)
+    {
+        var env = new Dictionary<string, string>
+        {
+            ["DXVAULT_PASSWORD"] = target.PlainPassword,
+            ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase
+        };
+        var args = new List<string>
+        {
+            "restore-esxi",
+            "--endpoint", target.Endpoint,
+            "--user", target.Username,
+            "--repo", repoPath,
+            "--backup-id", req.BackupId,
+            "--vm-name", req.VmName,
+            "--datastore", req.DatastoreName,
+            "--cpus", Math.Max(1, req.NumCpus).ToString(),
+            "--memory-mb", Math.Max(256, req.MemoryMb).ToString(),
+            "--timeout", "180m"
+        };
+        if (!string.IsNullOrWhiteSpace(req.NetworkName))
+        {
+            args.Add("--network");
+            args.Add(req.NetworkName);
+        }
+        if (target.InsecureTls) args.Add("--insecure");
+        if (req.PowerOn) args.Add("--power-on");
+        args.Add("--json");
+
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(185), ct);
+        return JsonSerializer.Deserialize<DirectRestoreResult>(stdout)
+            ?? throw new InvalidOperationException("Proxy returned empty direct restore JSON.");
     }
 
     private async Task<(string Stdout, string Stderr)> RunProxyAsync(

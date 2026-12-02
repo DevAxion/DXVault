@@ -307,4 +307,39 @@ public sealed record ScheduleDto(
     string CreatedUtc
 );
 
+// === Direct ESXi Restore ===
+
+public sealed record ProxyTargetDatastore(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("type")] string Type,
+    [property: JsonPropertyName("capacity_bytes")] long CapacityBytes,
+    [property: JsonPropertyName("free_bytes")] long FreeBytes
+);
+
+public sealed record ProxyTargetResources(
+    [property: JsonPropertyName("datastores")] List<ProxyTargetDatastore>? Datastores,
+    [property: JsonPropertyName("networks")] List<string>? Networks
+);
+
+public sealed record RestoreToEsxiRequest(
+    string RepositoryId,
+    string BackupId,
+    string TargetId,
+    string VmName,
+    string DatastoreName,
+    string? NetworkName = null,
+    int NumCpus = 2,
+    long MemoryMb = 4096,
+    bool PowerOn = false
+);
+
+public sealed record DirectRestoreResult(
+    [property: JsonPropertyName("vm_moref")] string VmMoRef,
+    [property: JsonPropertyName("vm_name")] string VmName,
+    [property: JsonPropertyName("datastore_name")] string DatastoreName,
+    [property: JsonPropertyName("disk_count")] int DiskCount,
+    [property: JsonPropertyName("powered_on")] bool PoweredOn
+);
+
+
 
