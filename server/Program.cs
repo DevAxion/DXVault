@@ -18,6 +18,7 @@ builder.Services.AddDataProtection()
 builder.Services.AddSingleton<VaultDatabase>();
 builder.Services.AddSingleton<IProxyRunner, LocalCliProxyRunner>();
 builder.Services.AddSingleton<InventorySyncService>();
+builder.Services.AddSingleton<BackupExecutionService>();
 
 var app = builder.Build();
 
@@ -71,5 +72,97 @@ api.MapGet("/hosts", (string? targetId, VaultDatabase db) => Results.Ok(db.ListH
 
 api.MapGet("/vms", (string? targetId, string? search, string? powerState, bool? cbtOnly, VaultDatabase db) =>
     Results.Ok(db.ListVms(targetId, search, powerState, cbtOnly)));
+
+// === Repositories, Backups & Restore ===
+
+api.MapGet("/repositories", (VaultDatabase db) => Results.Ok(db.ListRepositories()));
+
+api.MapPost("/repositories", async (RepositoryCreateRequest req, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.Path) || string.IsNullOrWhiteSpace(req.Passphrase))
+    {
+        return Results.BadRequest(new { error = "Ad, qovluq yolu və şifrə vacibdir." });
+    }
+
+    var fullPath = Path.GetFullPath(req.Path.Trim());
+    var repoJson = Path.Combine(fullPath, "repo.json");
+    try
+    {
+        if (File.Exists(repoJson))
+        {
+            // Verify passphrase against existing repository before registering.
+            await proxy.ListBackupsAsync(fullPath, req.Passphrase, ct);
+        }
+        else
+        {
+            await proxy.InitRepositoryAsync(fullPath, req.Passphrase, ct);
+        }
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+
+    var created = db.CreateRepository(req.Name, fullPath, req.Passphrase);
+    return Results.Created($"/api/repositories/{created.Id}", created);
+});
+
+api.MapDelete("/repositories/{id}", (string id, VaultDatabase db) =>
+    db.DeleteRepository(id) ? Results.NoContent() : Results.NotFound());
+
+api.MapGet("/repositories/{id}/backups", async (string id, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    var secret = db.GetRepositorySecret(id);
+    if (secret is null) return Results.NotFound();
+    try
+    {
+        var list = await proxy.ListBackupsAsync(secret.Path, secret.PlainPassphrase, ct);
+        return Results.Ok(list);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapGet("/jobs", (VaultDatabase db) => Results.Ok(db.ListBackupJobs()));
+
+api.MapPost("/backups/start", (StartBackupRequest req, BackupExecutionService svc) =>
+{
+    if (string.IsNullOrWhiteSpace(req.TargetId) || string.IsNullOrWhiteSpace(req.VmMoRef) || string.IsNullOrWhiteSpace(req.RepositoryId))
+    {
+        return Results.BadRequest(new { error = "TargetId, VmMoRef və RepositoryId vacibdir." });
+    }
+    try
+    {
+        var job = svc.StartBackup(req);
+        return Results.Accepted($"/api/jobs/{job.Id}", job);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPost("/restore", async (RestoreRequest req, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.BackupId) || string.IsNullOrWhiteSpace(req.OutDir))
+    {
+        return Results.BadRequest(new { error = "RepositoryId, BackupId və OutDir vacibdir." });
+    }
+    var secret = db.GetRepositorySecret(req.RepositoryId);
+    if (secret is null) return Results.NotFound(new { error = "Repository tapılmadı." });
+
+    try
+    {
+        var fullOut = Path.GetFullPath(req.OutDir.Trim());
+        var output = await proxy.RestoreBackupAsync(secret.Path, secret.PlainPassphrase, req.BackupId, fullOut, ct);
+        return Results.Ok(new { message = output, outDir = fullOut });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
 
 app.Run();

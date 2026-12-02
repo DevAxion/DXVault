@@ -30,6 +30,14 @@
           <span>Hostlar &amp; Lisenziya</span>
           <span class="nav-pill" id="navHostsCount">0</span>
         </button>
+        <button class="nav-item" data-tab="repos">
+          <span>Repository-lər</span>
+          <span class="nav-pill" id="navReposCount">0</span>
+        </button>
+        <button class="nav-item" data-tab="jobs">
+          <span>Backup &amp; Restore</span>
+          <span class="nav-pill" id="navJobsCount">0</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -41,11 +49,12 @@
     <main class="main">
       <header class="topbar">
         <div>
-          <h1 id="pageTitle">vCenter / ESXi Bağlantıları</h1>
-          <p class="muted" id="pageSub">İstədiyiniz qədər vCenter və standalone ESXi əlavə edib sinxronlaşdırın</p>
+          <h1 id="pageTitle">DXVault Konsol</h1>
+          <p class="muted" id="pageSub">vCenter / ESXi bağlantıları, VM inventory, Şifrəli Repository, Backup və Restore</p>
         </div>
         <div class="topbar-actions">
           <button class="btn btn-secondary" id="btnSyncAll">Hamısını Sinxronlaşdır</button>
+          <button class="btn btn-secondary" id="btnAddRepo">+ Repository</button>
           <button class="btn btn-primary" id="btnAddTarget">+ vCenter / ESXi Əlavə Et</button>
         </div>
       </header>
@@ -134,6 +143,7 @@
                   <th>Disklər</th>
                   <th>Provisioned</th>
                   <th>Committed</th>
+                  <th class="right">Backup</th>
                 </tr>
               </thead>
               <tbody id="vmsBody"></tbody>
@@ -165,6 +175,80 @@
           </div>
           <div id="hostsEmpty" class="empty hidden">
             Host tapılmadı. Əvvəlcə target əlavə edib sinxronlaşdırın.
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: REPOSITORIES -->
+      <section id="tab-repos" class="tab-panel">
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ad</th>
+                  <th>Qovluq Yolu</th>
+                  <th>Yaradılıb</th>
+                  <th class="right">Əməliyyat</th>
+                </tr>
+              </thead>
+              <tbody id="reposBody"></tbody>
+            </table>
+          </div>
+          <div id="reposEmpty" class="empty hidden">
+            Hələ repository yaradılmayıb. <strong>+ Repository</strong> düyməsi ilə (məs. <code>D:\DXVaultRepo</code>) yaradın.
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: BACKUP JOBS & RESTORE -->
+      <section id="tab-jobs" class="tab-panel">
+        <h3 class="section-title">Backup Tapşırıqları (Jobs)</h3>
+        <div class="card" style="margin-bottom: 20px;">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>VM</th>
+                  <th>Target &rarr; Repository</th>
+                  <th>Status</th>
+                  <th>Raw / Stored (Dedup)</th>
+                  <th>Backup ID</th>
+                  <th>Tarix</th>
+                  <th class="right">Log</th>
+                </tr>
+              </thead>
+              <tbody id="jobsBody"></tbody>
+            </table>
+          </div>
+          <div id="jobsEmpty" class="empty hidden">
+            Hələ backup işə salınmayıb. <strong>VM Inventory</strong> bölməsindən istənilən VM qarşısında <strong>Backup Al</strong> düyməsini sıxın.
+          </div>
+        </div>
+
+        <div class="toolbar" style="align-items: center;">
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">Repository-dəki Mövcud Backuplar (Restore)</h3>
+          <select id="restoreRepoSelect"></select>
+          <button class="btn btn-secondary btn-sm" id="btnLoadRepoBackups">Yenilə</button>
+        </div>
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Backup ID</th>
+                  <th>VM</th>
+                  <th>Tarix</th>
+                  <th>Disklər</th>
+                  <th>Ölçü</th>
+                  <th class="right">Əməliyyat</th>
+                </tr>
+              </thead>
+              <tbody id="repoBackupsBody"></tbody>
+            </table>
+          </div>
+          <div id="repoBackupsEmpty" class="empty hidden">
+            Seçilmiş repository-də backup tapılmadı.
           </div>
         </div>
       </section>
@@ -210,6 +294,83 @@
     </div>
   </div>
 
+  <!-- MODAL: ADD REPOSITORY -->
+  <div id="repoModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Yeni Repository Yarat / Qoş</h2>
+        <button class="icon-btn" onclick="closeModal('repoModal')">&times;</button>
+      </div>
+      <form id="repoForm">
+        <label>
+          <span>Ad</span>
+          <input type="text" id="rName" required placeholder="Local-Repo-D" />
+        </label>
+        <label>
+          <span>Qovluq Yolu (serverdə yaradılacaq və ya mövcud repo açılacaq)</span>
+          <input type="text" id="rPath" required placeholder="D:\DXVaultRepo" />
+        </label>
+        <label>
+          <span>Şifrələmə Parolu (AES-256-GCM / Argon2id)</span>
+          <input type="password" id="rPass" required placeholder="Güclü parol daxil edin" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('repoModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveRepo">Yarat / Qoş</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: START BACKUP -->
+  <div id="backupModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="backupModalTitle">VM Backup Başlat</h2>
+        <button class="icon-btn" onclick="closeModal('backupModal')">&times;</button>
+      </div>
+      <form id="backupForm">
+        <input type="hidden" id="bTargetId" />
+        <input type="hidden" id="bVmMoRef" />
+        <label>
+          <span>Repository seçin</span>
+          <select id="bRepoId" required></select>
+        </label>
+        <label class="checkbox">
+          <input type="checkbox" id="bQuiesce" />
+          <span>Guest filesystem quiesce (VMware Tools tələb edir)</span>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('backupModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnStartBackup">Backup Başlat</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: RESTORE -->
+  <div id="restoreModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Backup Restore Et</h2>
+        <button class="icon-btn" onclick="closeModal('restoreModal')">&times;</button>
+      </div>
+      <form id="restoreForm">
+        <input type="hidden" id="resRepoId" />
+        <input type="hidden" id="resBackupId" />
+        <div class="muted" id="resInfo"></div>
+        <label>
+          <span>Çıxarılacaq qovluq (VMDK faylları bura yazılacaq + SHA-256 yoxlanacaq)</span>
+          <input type="text" id="resOutDir" required placeholder="D:\DXVaultRestore" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('restoreModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnRunRestore">Restore Başlat</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- MODAL: VM DISK DETAILS -->
   <div id="vmModal" class="modal-backdrop hidden">
     <div class="modal modal-wide">
@@ -233,6 +394,17 @@
           <tbody id="vmDisksBody"></tbody>
         </table>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL: JOB LOG -->
+  <div id="logModal" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <h2>Job Log Çıxışı</h2>
+        <button class="icon-btn" onclick="closeModal('logModal')">&times;</button>
+      </div>
+      <pre id="logModalPre" class="log-pre"></pre>
     </div>
   </div>
 

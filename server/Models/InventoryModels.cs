@@ -146,3 +146,87 @@ public sealed record DashboardSummaryDto(
     long TotalProvisionedBytes,
     long TotalCommittedBytes
 );
+
+// === Repositories, Backup Jobs & Restore DTOs ===
+
+public sealed record RepositoryCreateRequest(
+    string Name,
+    string Path,
+    string Passphrase
+);
+
+public sealed record RepositoryDto(
+    string Id,
+    string Name,
+    string Path,
+    string CreatedUtc
+);
+
+public sealed record StartBackupRequest(
+    string TargetId,
+    string VmMoRef,
+    string RepositoryId,
+    bool Quiesce = false
+);
+
+public sealed record RestoreRequest(
+    string RepositoryId,
+    string BackupId,
+    string OutDir
+);
+
+public sealed record BackupJobDto(
+    string Id,
+    string TargetId,
+    string TargetName,
+    string VmMoRef,
+    string VmName,
+    string RepositoryId,
+    string RepositoryName,
+    string Status,
+    string? BackupId,
+    long RawBytes,
+    long StoredBytes,
+    int TotalChunks,
+    int UniqueChunks,
+    int DedupedChunks,
+    string? ErrorMessage,
+    string? LogOutput,
+    string StartedUtc,
+    string? FinishedUtc
+);
+
+public sealed record ProxyManifestDisk(
+    [property: JsonPropertyName("key")] int Key,
+    [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("file_name")] string FileName,
+    [property: JsonPropertyName("capacity_bytes")] long CapacityBytes,
+    [property: JsonPropertyName("stream_bytes")] long StreamBytes,
+    [property: JsonPropertyName("stream_sha256")] string StreamSha256
+);
+
+public sealed record ProxyBackupManifest(
+    [property: JsonPropertyName("backup_id")] string BackupId,
+    [property: JsonPropertyName("created_utc")] string CreatedUtc,
+    [property: JsonPropertyName("target_endpoint")] string TargetEndpoint,
+    [property: JsonPropertyName("vm_name")] string VmName,
+    [property: JsonPropertyName("vm_moref")] string VmMoRef,
+    [property: JsonPropertyName("snapshot_name")] string SnapshotName,
+    [property: JsonPropertyName("disks")] List<ProxyManifestDisk>? Disks
+);
+
+public sealed record ProxyBackupStats(
+    [property: JsonPropertyName("backup_id")] string BackupId,
+    [property: JsonPropertyName("raw_bytes")] long RawBytes,
+    [property: JsonPropertyName("stored_bytes")] long StoredBytes,
+    [property: JsonPropertyName("total_chunks")] int TotalChunks,
+    [property: JsonPropertyName("unique_chunks")] int UniqueChunks,
+    [property: JsonPropertyName("deduped_chunks")] int DedupedChunks
+);
+
+public sealed record ProxyBackupResult(
+    [property: JsonPropertyName("manifest")] ProxyBackupManifest Manifest,
+    [property: JsonPropertyName("stats")] ProxyBackupStats Stats,
+    [property: JsonIgnore] string? LogOutput = null
+);
+

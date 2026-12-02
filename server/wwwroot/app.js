@@ -2,10 +2,14 @@ const state = {
   targets: [],
   hosts: [],
   vms: [],
-  activeTab: "targets",
+  repos: [],
+  jobs: [],
+  repoBackups: [],
 };
 
 const $ = (id) => document.getElementById(id);
+
+window.closeModal = (id) => $(id).classList.add("hidden");
 
 function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return "0 B";
@@ -33,7 +37,7 @@ function showToast(msg, type = "ok") {
   el.textContent = msg;
   el.className = `toast ${type}`;
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.add("hidden"), 5000);
+  showToast._t = setTimeout(() => el.classList.add("hidden"), 6000);
 }
 
 async function api(url, options = {}) {
@@ -50,19 +54,47 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
+    api("/api/repositories"),
+    api("/api/jobs"),
   ]);
   state.targets = targets;
   state.hosts = hosts;
+  state.repos = repos;
+  state.jobs = jobs;
 
   renderSummary(summary);
   renderTargets();
   renderHosts();
+  renderRepos();
+  renderJobs();
   populateTargetFilter();
+  populateRepoSelectors();
   await refreshVms();
+
+  if (state.repos.length > 0 && !$("restoreRepoSelect").value) {
+    $("restoreRepoSelect").value = state.repos[0].id;
+    await loadRepoBackups();
+  }
+  scheduleJobPollIfRunning();
+}
+
+function scheduleJobPollIfRunning() {
+  clearTimeout(window._jobPollT);
+  if (state.jobs.some((j) => j.status === "Running")) {
+    window._jobPollT = setTimeout(async () => {
+      state.jobs = await api("/api/jobs");
+      renderJobs();
+      $("navJobsCount").textContent = state.jobs.length;
+      if (!state.jobs.some((j) => j.status === "Running")) {
+        await loadRepoBackups();
+      }
+      scheduleJobPollIfRunning();
+    }, 2000);
+  }
 }
 
 async function refreshVms() {
@@ -92,6 +124,8 @@ function renderSummary(s) {
   $("navTargetsCount").textContent = s.totalTargets;
   $("navHostsCount").textContent = s.totalHosts;
   $("navVmsCount").textContent = s.totalVms;
+  $("navReposCount").textContent = state.repos.length;
+  $("navJobsCount").textContent = state.jobs.length;
 }
 
 function renderTargets() {
@@ -168,8 +202,8 @@ function renderVms() {
       : `<span class="badge badge-muted">Yox</span>`;
 
     return `
-      <tr class="clickable" onclick="openVmDetails(${idx})">
-        <td>
+      <tr>
+        <td class="clickable" onclick="openVmDetails(${idx})">
           <strong>${esc(vm.name)}</strong>
           <div class="muted" style="font-size:12px;">${esc(vm.guestOs || vm.moRef)}</div>
         </td>
@@ -180,6 +214,75 @@ function renderVms() {
         <td>${vm.disks.length}</td>
         <td>${formatBytes(vm.totalDiskBytes)}</td>
         <td>${formatBytes(vm.committedBytes)}</td>
+        <td class="right">
+          <button class="btn btn-primary btn-sm" onclick="openBackupModal(${idx})">Backup Al</button>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function renderRepos() {
+  const body = $("reposBody");
+  $("reposEmpty").classList.toggle("hidden", state.repos.length > 0);
+  body.innerHTML = state.repos.map((r) => `
+    <tr>
+      <td><strong>${esc(r.name)}</strong></td>
+      <td><code>${esc(r.path)}</code></td>
+      <td>${formatTime(r.createdUtc)}</td>
+      <td class="right">
+        <button class="btn btn-secondary btn-sm" onclick="viewRepoBackups('${r.id}')">Backuplara Bax</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteRepo('${r.id}', '${esc(r.name)}')">Siyahıdan Sil</button>
+      </td>
+    </tr>
+  `).join("");
+}
+
+function renderJobs() {
+  const body = $("jobsBody");
+  $("jobsEmpty").classList.toggle("hidden", state.jobs.length > 0);
+  body.innerHTML = state.jobs.map((j, idx) => {
+    const st =
+      j.status === "Succeeded" ? `<span class="badge badge-ok">Succeeded</span>`
+      : j.status === "Running" ? `<span class="badge badge-warn">Running...</span>`
+      : `<span class="badge badge-err" title="${esc(j.errorMessage)}">Failed</span>`;
+
+    const statsText = j.status === "Succeeded"
+      ? `${formatBytes(j.rawBytes)} &rarr; <strong>${formatBytes(j.storedBytes)}</strong> <div class="muted" style="font-size:11px;">${j.uniqueChunks} unique / ${j.dedupedChunks} dedup</div>`
+      : j.errorMessage ? `<span style="color:#fca5a5;font-size:12px;">${esc(j.errorMessage)}</span>` : "-";
+
+    return `
+      <tr>
+        <td><strong>${esc(j.vmName)}</strong> <span class="muted">(${esc(j.vmMoRef)})</span></td>
+        <td>${esc(j.targetName)} &rarr; ${esc(j.repositoryName)}</td>
+        <td>${st}</td>
+        <td>${statsText}</td>
+        <td><code>${esc(j.backupId || "-")}</code></td>
+        <td>${formatTime(j.startedUtc)}</td>
+        <td class="right">
+          ${j.logOutput ? `<button class="btn btn-secondary btn-sm" onclick="openJobLog(${idx})">Log</button>` : "-"}
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function renderRepoBackups() {
+  const body = $("repoBackupsBody");
+  $("repoBackupsEmpty").classList.toggle("hidden", state.repoBackups.length > 0);
+  body.innerHTML = state.repoBackups.map((b) => {
+    const disks = b.disks || [];
+    const total = disks.reduce((acc, d) => acc + (d.stream_bytes || 0), 0);
+    return `
+      <tr>
+        <td><code>${esc(b.backup_id)}</code></td>
+        <td><strong>${esc(b.vm_name)}</strong> <span class="muted">(${esc(b.vm_moref)})</span></td>
+        <td>${formatTime(b.created_utc)}</td>
+        <td>${disks.length}</td>
+        <td>${formatBytes(total)}</td>
+        <td class="right">
+          <button class="btn btn-primary btn-sm" onclick="openRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Restore Et</button>
+        </td>
       </tr>
     `;
   }).join("");
@@ -192,6 +295,67 @@ function populateTargetFilter() {
     state.targets.map((t) => `<option value="${t.id}">${esc(t.name)} (${esc(t.endpoint)})</option>`).join("");
   sel.value = cur;
 }
+
+function populateRepoSelectors() {
+  const opts = state.repos.map((r) => `<option value="${r.id}">${esc(r.name)} (${esc(r.path)})</option>`).join("");
+  $("bRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
+  const curRestore = $("restoreRepoSelect").value;
+  $("restoreRepoSelect").innerHTML = opts || `<option value="">Repository yoxdur</option>`;
+  if (curRestore && state.repos.some((r) => r.id === curRestore)) {
+    $("restoreRepoSelect").value = curRestore;
+  }
+}
+
+async function loadRepoBackups() {
+  const repoId = $("restoreRepoSelect").value;
+  if (!repoId) {
+    state.repoBackups = [];
+    renderRepoBackups();
+    return;
+  }
+  try {
+    state.repoBackups = await api(`/api/repositories/${repoId}/backups`);
+    renderRepoBackups();
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+}
+
+window.viewRepoBackups = async (repoId) => {
+  switchTab("jobs");
+  $("restoreRepoSelect").value = repoId;
+  await loadRepoBackups();
+};
+
+window.openJobLog = (idx) => {
+  const j = state.jobs[idx];
+  $("logModalPre").textContent = j?.logOutput || "Log boşdur.";
+  $("logModal").classList.remove("hidden");
+};
+
+window.openBackupModal = (idx) => {
+  const vm = state.vms[idx];
+  if (!vm) return;
+  if (state.repos.length === 0) {
+    showToast("Əvvəlcə '+ Repository' düyməsi ilə backup qovluğu yaradın.", "err");
+    $("repoModal").classList.remove("hidden");
+    return;
+  }
+  $("backupModalTitle").textContent = `Backup: ${vm.name}`;
+  $("bTargetId").value = vm.targetId;
+  $("bVmMoRef").value = vm.moRef;
+  $("bQuiesce").checked = false;
+  $("backupModal").classList.remove("hidden");
+};
+
+window.openRestoreModal = (backupId, vmName) => {
+  const repoId = $("restoreRepoSelect").value;
+  $("resRepoId").value = repoId;
+  $("resBackupId").value = backupId;
+  $("resInfo").textContent = `VM: ${vmName} | Backup: ${backupId}`;
+  $("resOutDir").value = `D:\\DXVaultRestore\\${backupId}`;
+  $("restoreModal").classList.remove("hidden");
+};
 
 window.openVmDetails = (idx) => {
   const vm = state.vms[idx];
@@ -260,11 +424,22 @@ window.syncTarget = async (id) => {
 };
 
 window.deleteTarget = async (id, name) => {
-  if (!confirm(`"${name}" silinsin? (Keşlənmiş host və VM inventory-si də silinəcək)`)) return;
+  if (!confirm(`"${name}" silinsin?`)) return;
   try {
     await api(`/api/targets/${id}`, { method: "DELETE" });
     await refreshAll();
     showToast(`"${name}" silindi.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.deleteRepo = async (id, name) => {
+  if (!confirm(`"${name}" siyahıdan silinsin? (Diskdəki backup faylları silinmir)`)) return;
+  try {
+    await api(`/api/repositories/${id}`, { method: "DELETE" });
+    await refreshAll();
+    showToast(`"${name}" siyahıdan silindi.`, "ok");
   } catch (err) {
     showToast(err.message, "err");
   }
@@ -283,17 +458,81 @@ $("targetForm").addEventListener("submit", async (e) => {
       password: $("fPassword").value || null,
       insecureTls: $("fInsecure").checked,
     };
-
-    let target;
-    if (id) {
-      target = await api(`/api/targets/${id}`, { method: "PUT", body: JSON.stringify(payload) });
-    } else {
-      target = await api("/api/targets", { method: "POST", body: JSON.stringify(payload) });
-    }
+    const target = id
+      ? await api(`/api/targets/${id}`, { method: "PUT", body: JSON.stringify(payload) })
+      : await api("/api/targets", { method: "POST", body: JSON.stringify(payload) });
 
     $("targetModal").classList.add("hidden");
     showToast(`${target.name} yadda saxlandı, əlaqə test edilir...`);
     await window.syncTarget(target.id);
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("repoForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnSaveRepo");
+  btn.disabled = true;
+  try {
+    const payload = {
+      name: $("rName").value.trim(),
+      path: $("rPath").value.trim(),
+      passphrase: $("rPass").value,
+    };
+    await api("/api/repositories", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("repoModal");
+    $("rName").value = "";
+    $("rPath").value = "";
+    $("rPass").value = "";
+    await refreshAll();
+    showToast("Repository yaradıldı / qoşuldu.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("backupForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnStartBackup");
+  btn.disabled = true;
+  try {
+    const payload = {
+      targetId: $("bTargetId").value,
+      vmMoRef: $("bVmMoRef").value,
+      repositoryId: $("bRepoId").value,
+      quiesce: $("bQuiesce").checked,
+    };
+    await api("/api/backups/start", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("backupModal");
+    switchTab("jobs");
+    await refreshAll();
+    showToast("Backup başladıldı! Status avtomatik yenilənəcək.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("restoreForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnRunRestore");
+  btn.disabled = true;
+  try {
+    showToast("Restore və SHA-256 doğrulama gedir...");
+    const payload = {
+      repositoryId: $("resRepoId").value,
+      backupId: $("resBackupId").value,
+      outDir: $("resOutDir").value.trim(),
+    };
+    const res = await api("/api/restore", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("restoreModal");
+    showToast(`Restore tamamlandı: ${res.outDir}`, "ok");
   } catch (err) {
     showToast(err.message, "err");
   } finally {
@@ -316,19 +555,21 @@ $("btnSyncAll").addEventListener("click", async () => {
   }
 });
 
+function switchTab(tab) {
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
+}
+
 $("btnAddTarget").addEventListener("click", openAddTarget);
-$("btnCloseModal").addEventListener("click", () => $("targetModal").classList.add("hidden"));
-$("btnCancelModal").addEventListener("click", () => $("targetModal").classList.add("hidden"));
-$("btnCloseVmModal").addEventListener("click", () => $("vmModal").classList.add("hidden"));
+$("btnAddRepo").addEventListener("click", () => $("repoModal").classList.remove("hidden"));
+$("btnCloseModal").addEventListener("click", () => closeModal("targetModal"));
+$("btnCancelModal").addEventListener("click", () => closeModal("targetModal"));
+$("btnCloseVmModal").addEventListener("click", () => closeModal("vmModal"));
+$("btnLoadRepoBackups").addEventListener("click", loadRepoBackups);
+$("restoreRepoSelect").addEventListener("change", loadRepoBackups);
 
 document.querySelectorAll(".nav-item").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".nav-item").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-    btn.classList.add("active");
-    const tab = btn.dataset.tab;
-    $(`tab-${tab}`).classList.add("active");
-  });
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
 
 ["vmTargetFilter", "vmPowerFilter", "vmCbtFilter"].forEach((id) =>

@@ -14,6 +14,13 @@ public sealed record TargetSecretRecord(
     bool InsecureTls
 );
 
+public sealed record RepositorySecretRecord(
+    string Id,
+    string Name,
+    string Path,
+    string PlainPassphrase
+);
+
 public sealed class VaultDatabase
 {
     private readonly string _connectionString;
@@ -100,6 +107,35 @@ public sealed class VaultDatabase
             CREATE INDEX IF NOT EXISTS idx_hosts_target ON hosts(target_id);
             CREATE INDEX IF NOT EXISTS idx_vms_target ON vms(target_id);
             CREATE INDEX IF NOT EXISTS idx_vms_name ON vms(name);
+
+            CREATE TABLE IF NOT EXISTS repositories (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                path TEXT NOT NULL,
+                protected_passphrase TEXT NOT NULL,
+                created_utc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS backup_jobs (
+                id TEXT PRIMARY KEY,
+                target_id TEXT NOT NULL,
+                target_name TEXT NOT NULL,
+                vm_moref TEXT NOT NULL,
+                vm_name TEXT NOT NULL,
+                repository_id TEXT NOT NULL,
+                repository_name TEXT NOT NULL,
+                status TEXT NOT NULL,
+                backup_id TEXT,
+                raw_bytes INTEGER NOT NULL DEFAULT 0,
+                stored_bytes INTEGER NOT NULL DEFAULT 0,
+                total_chunks INTEGER NOT NULL DEFAULT 0,
+                unique_chunks INTEGER NOT NULL DEFAULT 0,
+                deduped_chunks INTEGER NOT NULL DEFAULT 0,
+                error_message TEXT,
+                log_output TEXT,
+                started_utc TEXT NOT NULL,
+                finished_utc TEXT
+            );
             """;
         cmd.ExecuteNonQuery();
     }
@@ -488,5 +524,200 @@ public sealed class VaultDatabase
         CreatedUtc: r.GetString(13),
         HostCount: r.GetInt32(14),
         VmCount: r.GetInt32(15)
+    );
+
+    // === Repositories & Backup Jobs ===
+
+    public RepositoryDto CreateRepository(string name, string path, string passphrase)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow.ToString("O");
+        var protectedPass = _protector.Protect(passphrase);
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO repositories (id, name, path, protected_passphrase, created_utc)
+            VALUES ($id, $name, $path, $pass, $created);
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$name", name.Trim());
+        cmd.Parameters.AddWithValue("$path", path.Trim());
+        cmd.Parameters.AddWithValue("$pass", protectedPass);
+        cmd.Parameters.AddWithValue("$created", now);
+        cmd.ExecuteNonQuery();
+
+        return new RepositoryDto(id, name.Trim(), path.Trim(), now);
+    }
+
+    public List<RepositoryDto> ListRepositories()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, name, path, created_utc FROM repositories ORDER BY LOWER(name);";
+        using var r = cmd.ExecuteReader();
+        var list = new List<RepositoryDto>();
+        while (r.Read())
+        {
+            list.Add(new RepositoryDto(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3)));
+        }
+        return list;
+    }
+
+    public RepositorySecretRecord? GetRepositorySecret(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, name, path, protected_passphrase FROM repositories WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new RepositorySecretRecord(
+            Id: r.GetString(0),
+            Name: r.GetString(1),
+            Path: r.GetString(2),
+            PlainPassphrase: _protector.Unprotect(r.GetString(3))
+        );
+    }
+
+    public bool DeleteRepository(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM repositories WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public VmDto? GetVmByTargetAndMoRef(string targetId, string moRef)
+    {
+        return ListVms(targetId: targetId).FirstOrDefault(v => v.MoRef == moRef);
+    }
+
+    public BackupJobDto CreateBackupJob(string targetId, string targetName, string vmMoRef, string vmName, string repoId, string repoName)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO backup_jobs (id, target_id, target_name, vm_moref, vm_name, repository_id, repository_name, status, started_utc)
+            VALUES ($id, $tid, $tname, $vref, $vname, $rid, $rname, 'Running', $started);
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$tid", targetId);
+        cmd.Parameters.AddWithValue("$tname", targetName);
+        cmd.Parameters.AddWithValue("$vref", vmMoRef);
+        cmd.Parameters.AddWithValue("$vname", vmName);
+        cmd.Parameters.AddWithValue("$rid", repoId);
+        cmd.Parameters.AddWithValue("$rname", repoName);
+        cmd.Parameters.AddWithValue("$started", now);
+        cmd.ExecuteNonQuery();
+        return GetBackupJob(id)!;
+    }
+
+    public void CompleteBackupJobSuccess(string jobId, ProxyBackupResult res)
+    {
+        var finished = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE backup_jobs
+            SET status = 'Succeeded',
+                backup_id = $bid,
+                raw_bytes = $raw,
+                stored_bytes = $stored,
+                total_chunks = $tc,
+                unique_chunks = $uc,
+                deduped_chunks = $dc,
+                log_output = $log,
+                finished_utc = $fin
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", jobId);
+        cmd.Parameters.AddWithValue("$bid", res.Stats.BackupId);
+        cmd.Parameters.AddWithValue("$raw", res.Stats.RawBytes);
+        cmd.Parameters.AddWithValue("$stored", res.Stats.StoredBytes);
+        cmd.Parameters.AddWithValue("$tc", res.Stats.TotalChunks);
+        cmd.Parameters.AddWithValue("$uc", res.Stats.UniqueChunks);
+        cmd.Parameters.AddWithValue("$dc", res.Stats.DedupedChunks);
+        cmd.Parameters.AddWithValue("$log", (object?)res.LogOutput ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$fin", finished);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void CompleteBackupJobError(string jobId, string error, string? logOutput = null)
+    {
+        var finished = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE backup_jobs
+            SET status = 'Failed',
+                error_message = $err,
+                log_output = $log,
+                finished_utc = $fin
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", jobId);
+        cmd.Parameters.AddWithValue("$err", error);
+        cmd.Parameters.AddWithValue("$log", (object?)logOutput ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$fin", finished);
+        cmd.ExecuteNonQuery();
+    }
+
+    public List<BackupJobDto> ListBackupJobs(int limit = 50)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
+                   status, backup_id, raw_bytes, stored_bytes, total_chunks, unique_chunks, deduped_chunks,
+                   error_message, log_output, started_utc, finished_utc
+            FROM backup_jobs
+            ORDER BY started_utc DESC
+            LIMIT $lim;
+            """;
+        cmd.Parameters.AddWithValue("$lim", limit);
+        using var r = cmd.ExecuteReader();
+        var list = new List<BackupJobDto>();
+        while (r.Read()) list.Add(ReadJobDto(r));
+        return list;
+    }
+
+    public BackupJobDto? GetBackupJob(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
+                   status, backup_id, raw_bytes, stored_bytes, total_chunks, unique_chunks, deduped_chunks,
+                   error_message, log_output, started_utc, finished_utc
+            FROM backup_jobs WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? ReadJobDto(r) : null;
+    }
+
+    private static BackupJobDto ReadJobDto(SqliteDataReader r) => new(
+        Id: r.GetString(0),
+        TargetId: r.GetString(1),
+        TargetName: r.GetString(2),
+        VmMoRef: r.GetString(3),
+        VmName: r.GetString(4),
+        RepositoryId: r.GetString(5),
+        RepositoryName: r.GetString(6),
+        Status: r.GetString(7),
+        BackupId: r.IsDBNull(8) ? null : r.GetString(8),
+        RawBytes: r.GetInt64(9),
+        StoredBytes: r.GetInt64(10),
+        TotalChunks: r.GetInt32(11),
+        UniqueChunks: r.GetInt32(12),
+        DedupedChunks: r.GetInt32(13),
+        ErrorMessage: r.IsDBNull(14) ? null : r.GetString(14),
+        LogOutput: r.IsDBNull(15) ? null : r.GetString(15),
+        StartedUtc: r.GetString(16),
+        FinishedUtc: r.IsDBNull(17) ? null : r.GetString(17)
     );
 }
