@@ -19,6 +19,8 @@ builder.Services.AddSingleton<VaultDatabase>();
 builder.Services.AddSingleton<IProxyRunner, LocalCliProxyRunner>();
 builder.Services.AddSingleton<InventorySyncService>();
 builder.Services.AddSingleton<BackupExecutionService>();
+builder.Services.AddSingleton<ScheduleBackgroundService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleBackgroundService>());
 
 var app = builder.Build();
 
@@ -150,6 +152,82 @@ api.MapDelete("/jobs/{id}", (string id, VaultDatabase db) =>
 
 api.MapDelete("/jobs", (VaultDatabase db) =>
     Results.Ok(new { deleted = db.ClearFinishedBackupJobs() }));
+
+api.MapDelete("/repositories/{id}/backups/{backupId}", async (string id, string backupId, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    var secret = db.GetRepositorySecret(id);
+    if (secret is null) return Results.NotFound(new { error = "Repository tapılmadı." });
+    try
+    {
+        await proxy.DeleteBackupAsync(secret.Path, secret.PlainPassphrase, backupId, ct);
+        return Results.NoContent();
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPost("/repositories/{id}/gc", async (string id, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    var secret = db.GetRepositorySecret(id);
+    if (secret is null) return Results.NotFound(new { error = "Repository tapılmadı." });
+    try
+    {
+        var stats = await proxy.RunGCAsync(secret.Path, secret.PlainPassphrase, ct);
+        return Results.Ok(stats);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+// === Schedules & GFS Retention ===
+
+api.MapGet("/schedules", (VaultDatabase db) => Results.Ok(db.ListSchedules()));
+
+api.MapPost("/schedules", (ScheduleCreateRequest req, VaultDatabase db) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.TargetId) ||
+        string.IsNullOrWhiteSpace(req.VmMoRef) || string.IsNullOrWhiteSpace(req.RepositoryId))
+    {
+        return Results.BadRequest(new { error = "Ad, VM və Repository vacibdir." });
+    }
+    try
+    {
+        var created = db.CreateSchedule(req);
+        return Results.Created($"/api/schedules/{created.Id}", created);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPut("/schedules/{id}/toggle", (string id, VaultDatabase db) =>
+{
+    var updated = db.ToggleSchedule(id);
+    return updated is null ? Results.NotFound() : Results.Ok(updated);
+});
+
+api.MapPost("/schedules/{id}/run-now", async (string id, VaultDatabase db, ScheduleBackgroundService schedSvc, CancellationToken ct) =>
+{
+    var sched = db.GetScheduleById(id);
+    if (sched is null) return Results.NotFound();
+    try
+    {
+        var job = await schedSvc.TriggerScheduleAsync(sched, DateTime.UtcNow, ct);
+        return Results.Accepted($"/api/jobs/{job.Id}", job);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapDelete("/schedules/{id}", (string id, VaultDatabase db) =>
+    db.DeleteSchedule(id) ? Results.NoContent() : Results.NotFound());
 
 api.MapPost("/backups/start", (StartBackupRequest req, BackupExecutionService svc) =>
 {

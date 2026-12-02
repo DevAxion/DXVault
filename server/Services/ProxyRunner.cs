@@ -27,6 +27,9 @@ public interface IProxyRunner
         Action<IProxyJobHandle> onStarted,
         CancellationToken ct);
     Task<string> RestoreBackupAsync(string repoPath, string repoPassphrase, string backupId, string outDir, CancellationToken ct);
+    Task DeleteBackupAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct);
+    Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct);
+    Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct);
 }
 
 public sealed class LocalCliProxyRunner : IProxyRunner
@@ -181,6 +184,54 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         var args = new[] { "restore", "--repo", repoPath, "--backup-id", backupId, "--out", outDir };
         var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(180), ct);
         return stdout.Trim();
+    }
+
+    public async Task DeleteBackupAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase };
+        var args = new[] { "delete-backup", "--repo", repoPath, "--backup-id", backupId, "--gc=true", "--json" };
+        await RunProxyAsync(args, env, TimeSpan.FromMinutes(10), ct);
+    }
+
+    public async Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(
+        string repoPath,
+        string repoPassphrase,
+        string? vmMoRef,
+        int keepLast,
+        int keepDaily,
+        int keepWeekly,
+        int keepMonthly,
+        CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase };
+        var args = new List<string>
+        {
+            "retention",
+            "--repo", repoPath,
+            "--keep-last", keepLast.ToString(),
+            "--keep-daily", keepDaily.ToString(),
+            "--keep-weekly", keepWeekly.ToString(),
+            "--keep-monthly", keepMonthly.ToString(),
+            "--gc=true",
+            "--json"
+        };
+        if (!string.IsNullOrWhiteSpace(vmMoRef))
+        {
+            args.Add("--vm");
+            args.Add(vmMoRef);
+        }
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(15), ct);
+        return JsonSerializer.Deserialize<ProxyRetentionResult>(stdout)
+            ?? new ProxyRetentionResult([], [], [], null);
+    }
+
+    public async Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase };
+        var args = new[] { "gc", "--repo", repoPath, "--json" };
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(15), ct);
+        return JsonSerializer.Deserialize<ProxyGcStats>(stdout)
+            ?? new ProxyGcStats(0, 0, 0, 0, 0, 0);
     }
 
     private async Task<(string Stdout, string Stderr)> RunProxyAsync(

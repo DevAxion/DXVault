@@ -5,6 +5,7 @@ const state = {
   repos: [],
   jobs: [],
   repoBackups: [],
+  schedules: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -54,23 +55,26 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
     api("/api/repositories"),
     api("/api/jobs"),
+    api("/api/schedules"),
   ]);
   state.targets = targets;
   state.hosts = hosts;
   state.repos = repos;
   state.jobs = jobs;
+  state.schedules = schedules;
 
   renderSummary(summary);
   renderTargets();
   renderHosts();
   renderRepos();
   renderJobs();
+  renderSchedules();
   populateTargetFilter();
   populateRepoSelectors();
   await refreshVms();
@@ -130,6 +134,7 @@ function renderSummary(s) {
   $("navVmsCount").textContent = s.totalVms;
   $("navReposCount").textContent = state.repos.length;
   $("navJobsCount").textContent = state.jobs.length;
+  $("navSchedulesCount").textContent = state.schedules.length;
 }
 
 function renderTargets() {
@@ -236,10 +241,40 @@ function renderRepos() {
       <td>${formatTime(r.createdUtc)}</td>
       <td class="right">
         <button class="btn btn-secondary btn-sm" onclick="viewRepoBackups('${r.id}')">Backuplara Bax</button>
+        <button class="btn btn-secondary btn-sm" onclick="runRepoGC('${r.id}', '${esc(r.name)}')">GC / Təmizlə</button>
         <button class="btn btn-danger btn-sm" onclick="deleteRepo('${r.id}', '${esc(r.name)}')">Siyahıdan Sil</button>
       </td>
     </tr>
   `).join("");
+}
+
+function renderSchedules() {
+  const body = $("schedulesBody");
+  $("schedulesEmpty").classList.toggle("hidden", state.schedules.length > 0);
+  body.innerHTML = state.schedules.map((s) => {
+    const schedDesc = s.scheduleType === "interval"
+      ? `Hər ${s.intervalHours} saat`
+      : `Hər gün ${esc(s.runTimeLocal)}`;
+    const badge = s.enabled
+      ? `<span class="badge badge-ok">Aktiv</span>`
+      : `<span class="badge badge-muted">Dayandırılıb</span>`;
+    return `
+      <tr>
+        <td><strong>${esc(s.name)}</strong></td>
+        <td>${esc(s.vmName)} <div class="muted" style="font-size:11px;">${esc(s.targetName)}</div></td>
+        <td>${esc(s.repositoryName)} <span class="badge badge-muted">${esc(s.mode)}</span></td>
+        <td>${schedDesc}</td>
+        <td><code>L:${s.keepLast} D:${s.keepDaily} W:${s.keepWeekly} M:${s.keepMonthly}</code></td>
+        <td>${formatTime(s.nextRunUtc)}</td>
+        <td>${badge}</td>
+        <td class="right">
+          <button class="btn btn-primary btn-sm" onclick="runScheduleNow('${s.id}')">İndi İşlət</button>
+          <button class="btn btn-secondary btn-sm" onclick="toggleSchedule('${s.id}')">${s.enabled ? "Dayandır" : "Aktiv Et"}</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteSchedule('${s.id}', '${esc(s.name)}')">Sil</button>
+        </td>
+      </tr>
+    `;
+  }).join("");
 }
 
 function renderJobs() {
@@ -361,6 +396,7 @@ function renderRepoBackups() {
         <td>${formatBytes(total)}</td>
         <td class="right">
           <button class="btn btn-primary btn-sm" onclick="openRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Restore Et</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteRepoBackup('${esc(b.backup_id)}')">Sil</button>
         </td>
       </tr>
     `;
@@ -378,12 +414,83 @@ function populateTargetFilter() {
 function populateRepoSelectors() {
   const opts = state.repos.map((r) => `<option value="${r.id}">${esc(r.name)} (${esc(r.path)})</option>`).join("");
   $("bRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
+  $("sRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
   const curRestore = $("restoreRepoSelect").value;
   $("restoreRepoSelect").innerHTML = opts || `<option value="">Repository yoxdur</option>`;
   if (curRestore && state.repos.some((r) => r.id === curRestore)) {
     $("restoreRepoSelect").value = curRestore;
   }
 }
+
+window.runRepoGC = async (repoId, name) => {
+  try {
+    showToast(`${name}: Garbage Collection & Repack gedir...`);
+    const st = await api(`/api/repositories/${repoId}/gc`, { method: "POST" });
+    showToast(`${name}: ${st.dead_chunks_removed} ölü chunk silindi, ${formatBytes(st.bytes_reclaimed)} yer boşaldı.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.deleteRepoBackup = async (backupId) => {
+  const repoId = $("restoreRepoSelect").value;
+  if (!confirm(`Backup "${backupId}" silinsin və GC işlədilsin?`)) return;
+  try {
+    await api(`/api/repositories/${repoId}/backups/${backupId}`, { method: "DELETE" });
+    await loadRepoBackups();
+    showToast(`Backup ${backupId} silindi və GC tamamlandı.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+async function openScheduleModal() {
+  if (state.repos.length === 0) {
+    showToast("Əvvəlcə Repository yaradın.", "err");
+    $("repoModal").classList.remove("hidden");
+    return;
+  }
+  const allVms = await api("/api/vms");
+  if (allVms.length === 0) {
+    showToast("Əvvəlcə vCenter/ESXi qoşub sinxronlaşdırın.", "err");
+    return;
+  }
+  $("sVmKey").innerHTML = allVms.map((v) =>
+    `<option value="${esc(v.targetId)}|${esc(v.moRef)}">${esc(v.name)} (${esc(v.targetName)})</option>`
+  ).join("");
+  $("scheduleModal").classList.remove("hidden");
+}
+
+window.runScheduleNow = async (id) => {
+  try {
+    await api(`/api/schedules/${id}/run-now`, { method: "POST" });
+    switchTab("jobs");
+    await refreshAll();
+    showToast("Plan üzrə backup başladıldı!", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.toggleSchedule = async (id) => {
+  try {
+    await api(`/api/schedules/${id}/toggle`, { method: "PUT" });
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.deleteSchedule = async (id, name) => {
+  if (!confirm(`"${name}" planı silinsin?`)) return;
+  try {
+    await api(`/api/schedules/${id}`, { method: "DELETE" });
+    await refreshAll();
+    showToast(`"${name}" silindi.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
 
 async function loadRepoBackups() {
   const repoId = $("restoreRepoSelect").value;
@@ -642,6 +749,47 @@ function switchTab(tab) {
 
 $("btnAddTarget").addEventListener("click", openAddTarget);
 $("btnAddRepo").addEventListener("click", () => $("repoModal").classList.remove("hidden"));
+$("btnAddSchedule").addEventListener("click", openScheduleModal);
+$("btnAddSchedule2").addEventListener("click", openScheduleModal);
+$("sType").addEventListener("change", () => {
+  const isInt = $("sType").value === "interval";
+  $("sIntervalWrap").classList.toggle("hidden", !isInt);
+  $("sDailyWrap").classList.toggle("hidden", isInt);
+});
+
+$("scheduleForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnSaveSchedule");
+  btn.disabled = true;
+  try {
+    const [targetId, vmMoRef] = $("sVmKey").value.split("|");
+    const payload = {
+      name: $("sName").value.trim(),
+      targetId,
+      vmMoRef,
+      repositoryId: $("sRepoId").value,
+      mode: $("sMode").value,
+      scheduleType: $("sType").value,
+      intervalHours: parseInt($("sIntervalHours").value, 10) || 6,
+      runTimeLocal: $("sRunTime").value.trim() || "02:00",
+      keepLast: parseInt($("sKeepLast").value, 10) || 3,
+      keepDaily: parseInt($("sKeepDaily").value, 10) || 0,
+      keepWeekly: parseInt($("sKeepWeekly").value, 10) || 0,
+      keepMonthly: parseInt($("sKeepMonthly").value, 10) || 0,
+      enabled: true,
+    };
+    await api("/api/schedules", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("scheduleModal");
+    $("sName").value = "";
+    switchTab("schedules");
+    await refreshAll();
+    showToast("Backup planı yaradıldı!", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
 $("btnCloseModal").addEventListener("click", () => closeModal("targetModal"));
 $("btnCancelModal").addEventListener("click", () => closeModal("targetModal"));
 $("btnCloseVmModal").addEventListener("click", () => closeModal("vmModal"));

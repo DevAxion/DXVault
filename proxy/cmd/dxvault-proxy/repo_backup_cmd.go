@@ -647,3 +647,128 @@ func runCleanupVM(args []string) error {
 	}
 	return err
 }
+
+func runDeleteBackup(args []string) error {
+	fs := flag.NewFlagSet("delete-backup", flag.ContinueOnError)
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
+	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
+	backupID := fs.String("backup-id", "", "backup ID to delete")
+	runGC := fs.Bool("gc", true, "run garbage collection after deletion")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*repoPath) == "" || strings.TrimSpace(*passphrase) == "" || strings.TrimSpace(*backupID) == "" {
+		return errors.New("--repo, --passphrase and --backup-id are required")
+	}
+
+	r, err := repo.Open(*repoPath, *passphrase)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	if err := r.DeleteBackup(*backupID); err != nil {
+		return err
+	}
+	var gcStats *repo.GCStats
+	if *runGC {
+		s, err := r.GC()
+		if err != nil {
+			return err
+		}
+		gcStats = &s
+	}
+
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"deleted": *backupID,
+			"gc":      gcStats,
+		})
+	}
+	fmt.Printf("Deleted backup %s\n", *backupID)
+	if gcStats != nil {
+		fmt.Printf("GC reclaimed %s (%d dead chunks, %d packs deleted, %d repacked)\n",
+			formatBytes(gcStats.BytesReclaimed), gcStats.DeadChunksRemoved, gcStats.PacksDeleted, gcStats.PacksRepacked)
+	}
+	return nil
+}
+
+func runRetention(args []string) error {
+	fs := flag.NewFlagSet("retention", flag.ContinueOnError)
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
+	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
+	vmMoRef := fs.String("vm", "", "optional VM MoRef filter")
+	keepLast := fs.Int("keep-last", 3, "keep newest N backups")
+	keepDaily := fs.Int("keep-daily", 7, "keep daily backups")
+	keepWeekly := fs.Int("keep-weekly", 4, "keep weekly backups")
+	keepMonthly := fs.Int("keep-monthly", 6, "keep monthly backups")
+	runGC := fs.Bool("gc", true, "run GC after deleting expired backups")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*repoPath) == "" || strings.TrimSpace(*passphrase) == "" {
+		return errors.New("--repo and --passphrase are required")
+	}
+
+	r, err := repo.Open(*repoPath, *passphrase)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	res, err := r.ApplyRetention(repo.RetentionPolicy{
+		KeepLast:    *keepLast,
+		KeepDaily:   *keepDaily,
+		KeepWeekly:  *keepWeekly,
+		KeepMonthly: *keepMonthly,
+	}, *vmMoRef, *runGC)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	fmt.Printf("Kept: %d, Protected ancestors: %d, Deleted: %d\n",
+		len(res.KeptBackupIDs), len(res.SkippedProtected), len(res.DeletedBackupIDs))
+	if res.GC != nil {
+		fmt.Printf("GC reclaimed %s (%d dead chunks)\n",
+			formatBytes(res.GC.BytesReclaimed), res.GC.DeadChunksRemoved)
+	}
+	return nil
+}
+
+func runGC(args []string) error {
+	fs := flag.NewFlagSet("gc", flag.ContinueOnError)
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
+	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*repoPath) == "" || strings.TrimSpace(*passphrase) == "" {
+		return errors.New("--repo and --passphrase are required")
+	}
+
+	r, err := repo.Open(*repoPath, *passphrase)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	stats, err := r.GC()
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(stats)
+	}
+	fmt.Printf("Manifests: %d | Live chunks: %d | Dead removed: %d | Reclaimed: %s\n",
+		stats.ManifestsScanned, stats.LiveChunks, stats.DeadChunksRemoved, formatBytes(stats.BytesReclaimed))
+	return nil
+}

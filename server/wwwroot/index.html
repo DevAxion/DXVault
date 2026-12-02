@@ -38,6 +38,10 @@
           <span>Backup &amp; Restore</span>
           <span class="nav-pill" id="navJobsCount">0</span>
         </button>
+        <button class="nav-item" data-tab="schedules">
+          <span>Planlar &amp; Retention</span>
+          <span class="nav-pill" id="navSchedulesCount">0</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -54,6 +58,7 @@
         </div>
         <div class="topbar-actions">
           <button class="btn btn-secondary" id="btnSyncAll">Hamısını Sinxronlaşdır</button>
+          <button class="btn btn-secondary" id="btnAddSchedule">+ Backup Planı</button>
           <button class="btn btn-secondary" id="btnAddRepo">+ Repository</button>
           <button class="btn btn-primary" id="btnAddTarget">+ vCenter / ESXi Əlavə Et</button>
         </div>
@@ -255,6 +260,36 @@
           </div>
         </div>
       </section>
+
+      <!-- TAB: SCHEDULES & RETENTION -->
+      <section id="tab-schedules" class="tab-panel">
+        <div class="toolbar" style="align-items: center;">
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">Avtomatik Backup Planları &amp; GFS Retention</h3>
+          <button class="btn btn-primary btn-sm" id="btnAddSchedule2">+ Yeni Plan</button>
+        </div>
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Plan Adı</th>
+                  <th>VM</th>
+                  <th>Repository / Rejim</th>
+                  <th>Cədvəl</th>
+                  <th>Retention (L/D/W/M)</th>
+                  <th>Növbəti İşləmə</th>
+                  <th>Status</th>
+                  <th class="right">Əməliyyat</th>
+                </tr>
+              </thead>
+              <tbody id="schedulesBody"></tbody>
+            </table>
+          </div>
+          <div id="schedulesEmpty" class="empty hidden">
+            Hələ avtomatik backup planı yaradılmayıb. <strong>+ Backup Planı</strong> düyməsini sıxın.
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -416,6 +451,81 @@
         <button class="icon-btn" onclick="closeModal('logModal')">&times;</button>
       </div>
       <pre id="logModalPre" class="log-pre"></pre>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE SCHEDULE -->
+  <div id="scheduleModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Yeni Backup Planı (Schedule &amp; GFS Retention)</h2>
+        <button class="icon-btn" onclick="closeModal('scheduleModal')">&times;</button>
+      </div>
+      <form id="scheduleForm">
+        <label>
+          <span>Plan Adı</span>
+          <input type="text" id="sName" required placeholder="Gündəlik-Prod-Backup" />
+        </label>
+        <label>
+          <span>VM Seçin</span>
+          <select id="sVmKey" required></select>
+        </label>
+        <div class="grid-2">
+          <label>
+            <span>Repository</span>
+            <select id="sRepoId" required></select>
+          </label>
+          <label>
+            <span>Backup Rejimi</span>
+            <select id="sMode">
+              <option value="cbt">CBT Incremental (Avto)</option>
+              <option value="full">Tam Stream (Full)</option>
+              <option value="ssh">Free ESXi (SSH)</option>
+            </select>
+          </label>
+        </div>
+        <div class="grid-2">
+          <label>
+            <span>Cədvəl Növü</span>
+            <select id="sType">
+              <option value="daily">Hər gün müəyyən saatda</option>
+              <option value="interval">Hər N saatdan bir</option>
+            </select>
+          </label>
+          <label id="sDailyWrap">
+            <span>Saat (lokal, HH:MM)</span>
+            <input type="text" id="sRunTime" value="02:00" placeholder="02:00" />
+          </label>
+          <label id="sIntervalWrap" class="hidden">
+            <span>İnterval (saat)</span>
+            <input type="text" id="sIntervalHours" value="6" placeholder="6" />
+          </label>
+        </div>
+        <div class="grid-2">
+          <label>
+            <span>Son N backup (Keep Last)</span>
+            <input type="text" id="sKeepLast" value="3" />
+          </label>
+          <label>
+            <span>Günlük (Keep Daily)</span>
+            <input type="text" id="sKeepDaily" value="7" />
+          </label>
+        </div>
+        <div class="grid-2">
+          <label>
+            <span>Həftəlik (Keep Weekly)</span>
+            <input type="text" id="sKeepWeekly" value="4" />
+          </label>
+          <label>
+            <span>Aylıq (Keep Monthly)</span>
+            <input type="text" id="sKeepMonthly" value="6" />
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('scheduleModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveSchedule">Planı Yarat</button>
+        </div>
+      </form>
     </div>
   </div>
 

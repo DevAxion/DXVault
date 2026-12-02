@@ -248,3 +248,63 @@ public sealed record ProxyBackupResult(
     [property: JsonIgnore] string? LogOutput = null
 );
 
+// === Schedules, GFS Retention & GC ===
+
+public sealed record ProxyGcStats(
+    [property: JsonPropertyName("manifests_scanned")] int ManifestsScanned,
+    [property: JsonPropertyName("live_chunks")] int LiveChunks,
+    [property: JsonPropertyName("dead_chunks_removed")] int DeadChunksRemoved,
+    [property: JsonPropertyName("packs_deleted")] int PacksDeleted,
+    [property: JsonPropertyName("packs_repacked")] int PacksRepacked,
+    [property: JsonPropertyName("bytes_reclaimed")] long BytesReclaimed
+);
+
+public sealed record ProxyRetentionResult(
+    [property: JsonPropertyName("kept_backup_ids")] List<string>? KeptBackupIds,
+    [property: JsonPropertyName("deleted_backup_ids")] List<string>? DeletedBackupIds,
+    [property: JsonPropertyName("skipped_protected_ancestors")] List<string>? SkippedProtected,
+    [property: JsonPropertyName("gc")] ProxyGcStats? Gc
+);
+
+public sealed record ScheduleCreateRequest(
+    string Name,
+    string TargetId,
+    string VmMoRef,
+    string RepositoryId,
+    string Mode = "cbt",
+    bool Quiesce = false,
+    string ScheduleType = "daily",
+    int IntervalHours = 24,
+    string RunTimeLocal = "02:00",
+    int KeepLast = 3,
+    int KeepDaily = 7,
+    int KeepWeekly = 4,
+    int KeepMonthly = 6,
+    bool Enabled = true
+);
+
+public sealed record ScheduleDto(
+    string Id,
+    string Name,
+    string TargetId,
+    string TargetName,
+    string VmMoRef,
+    string VmName,
+    string RepositoryId,
+    string RepositoryName,
+    string Mode,
+    bool Quiesce,
+    string ScheduleType,
+    int IntervalHours,
+    string RunTimeLocal,
+    int KeepLast,
+    int KeepDaily,
+    int KeepWeekly,
+    int KeepMonthly,
+    bool Enabled,
+    string? LastRunUtc,
+    string NextRunUtc,
+    string CreatedUtc
+);
+
+

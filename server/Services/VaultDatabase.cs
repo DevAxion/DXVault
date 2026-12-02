@@ -140,6 +140,30 @@ public sealed class VaultDatabase
                 started_utc TEXT NOT NULL,
                 finished_utc TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS backup_schedules (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                target_name TEXT NOT NULL,
+                vm_moref TEXT NOT NULL,
+                vm_name TEXT NOT NULL,
+                repository_id TEXT NOT NULL,
+                repository_name TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'cbt',
+                quiesce INTEGER NOT NULL DEFAULT 0,
+                schedule_type TEXT NOT NULL DEFAULT 'daily',
+                interval_hours INTEGER NOT NULL DEFAULT 24,
+                run_time_local TEXT NOT NULL DEFAULT '02:00',
+                keep_last INTEGER NOT NULL DEFAULT 3,
+                keep_daily INTEGER NOT NULL DEFAULT 7,
+                keep_weekly INTEGER NOT NULL DEFAULT 4,
+                keep_monthly INTEGER NOT NULL DEFAULT 6,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_run_utc TEXT,
+                next_run_utc TEXT NOT NULL,
+                created_utc TEXT NOT NULL
+            );
             """;
         cmd.ExecuteNonQuery();
 
@@ -839,5 +863,170 @@ public sealed class VaultDatabase
         LogOutput: r.IsDBNull(20) ? null : r.GetString(20),
         StartedUtc: r.GetString(21),
         FinishedUtc: r.IsDBNull(22) ? null : r.GetString(22)
+    );
+
+    // === Schedules & GFS Retention ===
+
+    public ScheduleDto CreateSchedule(ScheduleCreateRequest req)
+    {
+        var target = GetTargetById(req.TargetId) ?? throw new InvalidOperationException("Target tapılmadı.");
+        var repo = GetRepositorySecret(req.RepositoryId) ?? throw new InvalidOperationException("Repository tapılmadı.");
+        var vm = GetVmByTargetAndMoRef(req.TargetId, req.VmMoRef) ?? throw new InvalidOperationException("VM tapılmadı.");
+
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow;
+        var nextRun = ComputeNextRunUtc(req.ScheduleType, req.IntervalHours, req.RunTimeLocal, now);
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO backup_schedules (
+                id, name, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
+                mode, quiesce, schedule_type, interval_hours, run_time_local,
+                keep_last, keep_daily, keep_weekly, keep_monthly, enabled, next_run_utc, created_utc
+            ) VALUES (
+                $id, $name, $tid, $tname, $vref, $vname, $rid, $rname,
+                $mode, $q, $stype, $ihours, $rtime,
+                $kl, $kd, $kw, $km, $en, $next, $created
+            );
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$name", req.Name.Trim());
+        cmd.Parameters.AddWithValue("$tid", target.Id);
+        cmd.Parameters.AddWithValue("$tname", target.Name);
+        cmd.Parameters.AddWithValue("$vref", vm.MoRef);
+        cmd.Parameters.AddWithValue("$vname", vm.Name);
+        cmd.Parameters.AddWithValue("$rid", repo.Id);
+        cmd.Parameters.AddWithValue("$rname", repo.Name);
+        cmd.Parameters.AddWithValue("$mode", string.IsNullOrWhiteSpace(req.Mode) ? "cbt" : req.Mode.ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$q", req.Quiesce ? 1 : 0);
+        cmd.Parameters.AddWithValue("$stype", req.ScheduleType == "interval" ? "interval" : "daily");
+        cmd.Parameters.AddWithValue("$ihours", Math.Max(1, req.IntervalHours));
+        cmd.Parameters.AddWithValue("$rtime", string.IsNullOrWhiteSpace(req.RunTimeLocal) ? "02:00" : req.RunTimeLocal.Trim());
+        cmd.Parameters.AddWithValue("$kl", Math.Max(1, req.KeepLast));
+        cmd.Parameters.AddWithValue("$kd", Math.Max(0, req.KeepDaily));
+        cmd.Parameters.AddWithValue("$kw", Math.Max(0, req.KeepWeekly));
+        cmd.Parameters.AddWithValue("$km", Math.Max(0, req.KeepMonthly));
+        cmd.Parameters.AddWithValue("$en", req.Enabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("$next", nextRun.ToString("O"));
+        cmd.Parameters.AddWithValue("$created", now.ToString("O"));
+        cmd.ExecuteNonQuery();
+
+        return GetScheduleById(id)!;
+    }
+
+    public List<ScheduleDto> ListSchedules()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
+                   mode, quiesce, schedule_type, interval_hours, run_time_local,
+                   keep_last, keep_daily, keep_weekly, keep_monthly, enabled,
+                   last_run_utc, next_run_utc, created_utc
+            FROM backup_schedules
+            ORDER BY LOWER(name);
+            """;
+        using var r = cmd.ExecuteReader();
+        var list = new List<ScheduleDto>();
+        while (r.Read()) list.Add(ReadScheduleDto(r));
+        return list;
+    }
+
+    public ScheduleDto? GetScheduleById(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
+                   mode, quiesce, schedule_type, interval_hours, run_time_local,
+                   keep_last, keep_daily, keep_weekly, keep_monthly, enabled,
+                   last_run_utc, next_run_utc, created_utc
+            FROM backup_schedules WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? ReadScheduleDto(r) : null;
+    }
+
+    public ScheduleDto? ToggleSchedule(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE backup_schedules SET enabled = CASE WHEN enabled = 1 THEN 0 ELSE 1 END WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteNonQuery() == 0 ? null : GetScheduleById(id);
+    }
+
+    public bool DeleteSchedule(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM backup_schedules WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public List<ScheduleDto> GetDueSchedules(DateTime utcNow)
+    {
+        return ListSchedules()
+            .Where(s => s.Enabled && DateTime.TryParse(s.NextRunUtc, out var nr) && nr.ToUniversalTime() <= utcNow)
+            .ToList();
+    }
+
+    public void MarkScheduleExecuted(ScheduleDto s, DateTime utcNow)
+    {
+        var next = ComputeNextRunUtc(s.ScheduleType, s.IntervalHours, s.RunTimeLocal, utcNow);
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE backup_schedules SET last_run_utc = $last, next_run_utc = $next WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", s.Id);
+        cmd.Parameters.AddWithValue("$last", utcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$next", next.ToString("O"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public static DateTime ComputeNextRunUtc(string scheduleType, int intervalHours, string runTimeLocal, DateTime fromUtc)
+    {
+        if (string.Equals(scheduleType, "interval", StringComparison.OrdinalIgnoreCase))
+        {
+            return fromUtc.AddHours(Math.Max(1, intervalHours));
+        }
+
+        if (!TimeSpan.TryParse(runTimeLocal, out var tod))
+        {
+            tod = new TimeSpan(2, 0, 0);
+        }
+        var localNow = fromUtc.ToLocalTime();
+        var candidateLocal = localNow.Date + tod;
+        if (candidateLocal <= localNow)
+        {
+            candidateLocal = candidateLocal.AddDays(1);
+        }
+        return candidateLocal.ToUniversalTime();
+    }
+
+    private static ScheduleDto ReadScheduleDto(SqliteDataReader r) => new(
+        Id: r.GetString(0),
+        Name: r.GetString(1),
+        TargetId: r.GetString(2),
+        TargetName: r.GetString(3),
+        VmMoRef: r.GetString(4),
+        VmName: r.GetString(5),
+        RepositoryId: r.GetString(6),
+        RepositoryName: r.GetString(7),
+        Mode: r.GetString(8),
+        Quiesce: r.GetInt64(9) == 1,
+        ScheduleType: r.GetString(10),
+        IntervalHours: r.GetInt32(11),
+        RunTimeLocal: r.GetString(12),
+        KeepLast: r.GetInt32(13),
+        KeepDaily: r.GetInt32(14),
+        KeepWeekly: r.GetInt32(15),
+        KeepMonthly: r.GetInt32(16),
+        Enabled: r.GetInt64(17) == 1,
+        LastRunUtc: r.IsDBNull(18) ? null : r.GetString(18),
+        NextRunUtc: r.GetString(19),
+        CreatedUtc: r.GetString(20)
     );
 }
