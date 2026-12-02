@@ -5,8 +5,9 @@
 DXVault **Control Plane** və **Data Mover** ayrımı üzərində qurulur:
 
 - **Control Plane (`server/` — .NET 10 + Web Konsol):**
-  - Job/Schedule idarəetməsi, VM inventory keşlənməsi, backup kataloqu (PostgreSQL/SQLite), retention siyasəti, RBAC və Web UI.
-  - Proxy-lərlə gRPC / HTTPS (mTLS) üzərindən əlaqə saxlayır; ağır disk I/O və şifrələmə əməliyyatlarını serverə yükləmir.
+  - **Multi-Target Hypervisor Registry:** Limitsiz sayda `vCenter` və standalone `ESXi` host əlavə etmə, test etmə, şifrəli credential saxlanması (`AES-256-GCM` / DataProtection), avtomatik lisenziya/API read-only aşkarlanması.
+  - **Vahid Inventory & Job İdarəetməsi:** Bütün qoşulmuş vCenter/ESXi-lərdən VM-lərin vahid cədvəldə/ağacda göstərilməsi, Job/Schedule, backup kataloqu (SQLite/PostgreSQL), retention siyasəti, RBAC və Web UI.
+  - Proxy-lərlə gRPC / HTTPS (mTLS) üzərindən əlaqə saxlayır; proxy stateless işləyir — hər sorğu/tapşırıqda hansı target-ə qoşulacağını Control Plane-dən alır. Ağır disk I/O və şifrələmə serverə yüklənmir.
 - **Data Mover (`proxy/` — Go):**
   - Hypervisor-a qoşulur, snapshot alır, diskləri oxuyur, FastCDC ilə chunk-layır, `zstd` ilə sıxır, `AES-256-GCM` ilə şifrələyir və repository-yə yazır.
   - Linux appliance və ya Windows service kimi işləyir.
@@ -103,6 +104,7 @@ Hər repository öz `repo.json` konfiqurasiyası və unikal `repo_id`-sinə mali
 - **Mərhələ 4 — Free ESXi SSH Driver:**
   - `vim-cmd` snapshot + HTTPS datastore paralel oxuma + zero-block skip.
 - **Mərhələ 5 — .NET 10 Control Plane & Web Konsol:**
-  - Scheduler, job history, retention/GC, multi-proxy idarəetmə, Blazor/Web UI.
+  - Multi-target vCenter/ESXi qeydiyyatı (limitsiz sayda host/vCenter əlavə etmə, bağlantı testi, credential vault, vahid VM inventory sync).
+  - Scheduler, job history, retention/GC, multi-proxy (site/VLAN əsaslı) idarəetmə, Blazor / Web UI.
 - **Mərhələ 6 — In-Guest Agent:**
   - Windows/Linux agent, application-aware VSS.
