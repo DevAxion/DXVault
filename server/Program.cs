@@ -359,8 +359,9 @@ api.MapDelete("/agents/{id}", (string id, VaultDatabase db) =>
 
 api.MapPost("/agents/{id}/backup", async (string id, AgentBackupStartRequest req, GuestAgentService agentSvc, CancellationToken ct) =>
 {
-    if (string.IsNullOrWhiteSpace(req.SourcePath) || string.IsNullOrWhiteSpace(req.RepositoryId))
-        return Results.BadRequest(new { error = "SourcePath və RepositoryId vacibdir." });
+    var isSystem = req.Scope is "system" or "system-raw";
+    if ((!isSystem && string.IsNullOrWhiteSpace(req.SourcePath)) || string.IsNullOrWhiteSpace(req.RepositoryId))
+        return Results.BadRequest(new { error = "RepositoryId (və qovluq seçilibsə SourcePath) vacibdir." });
     try
     {
         var job = await agentSvc.StartBackupAsync(id, req, ct);

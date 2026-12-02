@@ -123,8 +123,9 @@ func acquirePlatformSnapshot(ctx context.Context, targetPath string) (SnapshotHa
 	}
 
 	return SnapshotHandle{
-		Tech:       "LVM",
-		SourcePath: srcPath,
-		Cleanup:    cleanup,
+		Tech:        "LVM",
+		SourcePath:  srcPath,
+		BlockDevice: snapDev,
+		Cleanup:     cleanup,
 	}, nil
 }

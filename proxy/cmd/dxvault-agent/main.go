@@ -157,6 +157,7 @@ func (d *agentDaemon) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 type backupStartReq struct {
+	Scope       string `json:"scope"` // "path" (default), "system", "system-raw"
 	SourcePath  string `json:"source_path"`
 	RepoPath    string `json:"repo_path"`
 	Passphrase  string `json:"passphrase"`
@@ -173,8 +174,16 @@ func (d *agentDaemon) handleBackupStart(w http.ResponseWriter, r *http.Request) 
 		writeJSONErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if strings.TrimSpace(req.SourcePath) == "" || strings.TrimSpace(req.RepoPath) == "" || strings.TrimSpace(req.Passphrase) == "" {
-		writeJSONErr(w, http.StatusBadRequest, "source_path, repo_path, passphrase are required")
+	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	if scope == "" {
+		scope = "path"
+	}
+	if scope == "path" && strings.TrimSpace(req.SourcePath) == "" {
+		writeJSONErr(w, http.StatusBadRequest, "source_path is required when scope=path")
+		return
+	}
+	if strings.TrimSpace(req.RepoPath) == "" || strings.TrimSpace(req.Passphrase) == "" {
+		writeJSONErr(w, http.StatusBadRequest, "repo_path and passphrase are required")
 		return
 	}
 
@@ -207,19 +216,26 @@ func (d *agentDaemon) handleBackupStart(w http.ResponseWriter, r *http.Request) 
 		if host == "" {
 			host = "guest"
 		}
-		man, stats, tech, bErr := agent.BackupPath(
-			context.Background(),
-			ctrl,
-			rp,
-			host,
-			req.SourcePath,
-			req.UseSnapshot,
-			func(p agent.ProgressInfo) {
-				job.mu.Lock()
-				job.Progress = p
-				job.mu.Unlock()
-			},
+		progressCb := func(p agent.ProgressInfo) {
+			job.mu.Lock()
+			job.Progress = p
+			job.mu.Unlock()
+		}
+
+		var (
+			man   repo.BackupManifest
+			stats repo.BackupStats
+			tech  string
+			bErr  error
 		)
+		switch scope {
+		case "system":
+			man, stats, tech, bErr = agent.BackupSystem(context.Background(), ctrl, rp, host, false, req.UseSnapshot, progressCb)
+		case "system-raw":
+			man, stats, tech, bErr = agent.BackupSystem(context.Background(), ctrl, rp, host, true, true, progressCb)
+		default:
+			man, stats, tech, bErr = agent.BackupPath(context.Background(), ctrl, rp, host, req.SourcePath, req.UseSnapshot, progressCb)
+		}
 
 		fin := time.Now().UTC()
 		job.mu.Lock()
@@ -333,15 +349,16 @@ func (d *agentDaemon) handleRestore(w http.ResponseWriter, r *http.Request) {
 
 func runBackupCLI(args []string) error {
 	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
-	src := fs.String("path", "", "source directory/volume to backup")
+	scope := fs.String("scope", "path", "backup scope: path, system, or system-raw")
+	src := fs.String("path", "", "source directory/volume (for scope=path)")
 	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository path")
 	pass := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository passphrase")
 	snap := fs.Bool("snapshot", true, "use VSS (Windows) or LVM (Linux) snapshot")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *src == "" || *repoPath == "" || *pass == "" {
-		return errors.New("--path, --repo and --passphrase are required")
+	if *repoPath == "" || *pass == "" || (*scope == "path" && *src == "") {
+		return errors.New("--repo, --passphrase (and --path for scope=path) are required")
 	}
 
 	rp, err := openOrInitRepo(*repoPath, *pass)
@@ -351,12 +368,24 @@ func runBackupCLI(args []string) error {
 	defer rp.Close()
 
 	host, _ := os.Hostname()
-	man, stats, tech, err := agent.BackupPath(context.Background(), nil, rp, host, *src, *snap, nil)
+	var (
+		man   repo.BackupManifest
+		stats repo.BackupStats
+		tech  string
+	)
+	switch *scope {
+	case "system":
+		man, stats, tech, err = agent.BackupSystem(context.Background(), nil, rp, host, false, *snap, nil)
+	case "system-raw":
+		man, stats, tech, err = agent.BackupSystem(context.Background(), nil, rp, host, true, true, nil)
+	default:
+		man, stats, tech, err = agent.BackupPath(context.Background(), nil, rp, host, *src, *snap, nil)
+	}
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Backup ID: %s | Snapshot: %s | Raw: %d B | Stored: %d B (dedup=%d/%d)\n",
-		man.BackupID, tech, stats.RawBytes, stats.StoredBytes, stats.DedupedChunks, stats.TotalChunks)
+	fmt.Printf("Backup ID: %s | Format: %s | Snapshot: %s | Raw: %d B | Stored: %d B (dedup=%d/%d)\n",
+		man.BackupID, man.DiskFormat, tech, stats.RawBytes, stats.StoredBytes, stats.DedupedChunks, stats.TotalChunks)
 	return nil
 }
 

@@ -422,9 +422,10 @@ public sealed record GuestAgentDto(
 );
 
 public sealed record AgentBackupStartRequest(
-    string SourcePath,
+    string? SourcePath,
     string RepositoryId,
-    bool UseSnapshot = true
+    bool UseSnapshot = true,
+    string Scope = "path"
 );
 
 public sealed record AgentRestoreRequest(

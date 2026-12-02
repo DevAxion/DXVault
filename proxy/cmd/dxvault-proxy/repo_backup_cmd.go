@@ -629,6 +629,10 @@ func runRestore(args []string) error {
 		outName := fmt.Sprintf("disk-%d.vmdk", idx)
 		if manifest.DiskFormat == "raw-cbt" || manifest.DiskFormat == "raw-ssh" {
 			outName = fmt.Sprintf("disk-%d-flat.vmdk", idx)
+		} else if manifest.DiskFormat == "agent-tar" || manifest.DiskFormat == "agent-system" {
+			outName = fmt.Sprintf("volume-%d.tar", idx)
+		} else if manifest.DiskFormat == "agent-raw" {
+			outName = fmt.Sprintf("volume-%d.img", idx)
 		}
 		outPath := filepath.Join(*outDir, outName)
 

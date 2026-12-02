@@ -35,9 +35,23 @@ public sealed class GuestAgentService
         var repo = _db.GetRepositorySecret(req.RepositoryId)
             ?? throw new InvalidOperationException("Repository tapılmadı.");
 
+        var scope = req.Scope?.ToLowerInvariant() switch
+        {
+            "system" => "system",
+            "system-raw" => "system-raw",
+            _ => "path"
+        };
+        var labelPath = scope switch
+        {
+            "system" => "Tam Sistem (Bütün Disklər)",
+            "system-raw" => "Tam Sistem (Raw Blok)",
+            _ => req.SourcePath ?? ""
+        };
+
         var body = JsonContent(new
         {
-            source_path = req.SourcePath,
+            scope,
+            source_path = req.SourcePath ?? "",
             repo_path = repo.Path,
             passphrase = repo.PlainPassphrase,
             use_snapshot = req.UseSnapshot
@@ -50,11 +64,11 @@ public sealed class GuestAgentService
         var job = _db.CreateBackupJob(
             targetId: $"agent:{agent.Id}",
             targetName: $"Agent: {agent.Name}",
-            vmMoRef: req.SourcePath,
-            vmName: $"{agent.Name} ({req.SourcePath})",
+            vmMoRef: scope == "path" ? (req.SourcePath ?? "") : scope,
+            vmName: $"{agent.Name} ({labelPath})",
             repoId: repo.Id,
             repoName: repo.Name,
-            backupType: "agent-tar");
+            backupType: scope == "path" ? "agent-tar" : scope);
 
         _active[job.Id] = new ActiveAgentHandle(agent, started.JobId);
 

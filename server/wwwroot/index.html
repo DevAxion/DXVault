@@ -733,8 +733,16 @@
       <form id="agentBackupForm">
         <input type="hidden" id="abAgentId" />
         <label>
+          <span>Yedəkləmə Növü</span>
+          <select id="abScope">
+            <option value="system">Tam Sistem — Bütün Disklər (Fayl + VSS/LVM)</option>
+            <option value="system-raw">Tam Sistem — Raw Disk İmic (Bare-Metal, Admin/Root)</option>
+            <option value="path">Seçilmiş Qovluq / Disk</option>
+          </select>
+        </label>
+        <label id="abSourceWrap" class="hidden">
           <span>Yedəklənəcək Qovluq / Disk Yolu (məs. C:\Data və ya /var/www)</span>
-          <input type="text" id="abSourcePath" required placeholder="C:\Data" />
+          <input type="text" id="abSourcePath" placeholder="C:\Data" />
         </label>
         <label>
           <span>Repository</span>

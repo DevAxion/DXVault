@@ -13,10 +13,11 @@ type VolumeInfo struct {
 
 // SnapshotHandle represents an active in-guest filesystem snapshot (VSS on Windows, LVM on Linux).
 type SnapshotHandle struct {
-	Tech       string // "VSS", "LVM", or "Direct"
-	SourcePath string // Path to read files from (shadow device path, mounted LV, or original path)
-	Note       string // Warning/info when falling back to Direct
-	Cleanup    func() error
+	Tech        string // "VSS", "LVM", or "Direct"
+	SourcePath  string // Path to read files from (shadow device path, mounted LV, or original path)
+	BlockDevice string // Raw block device path for bare-metal imaging (VSS device or LVM snap LV)
+	Note        string // Warning/info when falling back to Direct
+	Cleanup     func() error
 }
 
 // AcquireSnapshot creates a consistent point-in-time snapshot for targetPath when supported,

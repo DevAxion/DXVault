@@ -388,6 +388,8 @@ window.openAgentBackupModal = (idx) => {
   $("abAgentId").value = a.id;
   const defPath = (a.volumes && a.volumes.length > 0) ? a.volumes[0].path : "C:\\Data";
   $("abSourcePath").value = defPath;
+  $("abScope").value = "system";
+  $("abSourceWrap").classList.add("hidden");
   $("abSnapshot").checked = true;
   $("agentBackupModal").classList.remove("hidden");
 };
@@ -546,7 +548,8 @@ function renderRepoBackups() {
     const kind = b.backup_type === "incremental"
       ? `<span class="badge badge-ok">Incremental</span>`
       : `<span class="badge badge-muted">Full</span>`;
-    const restoreAction = b.disk_format === "agent-tar"
+    const isAgentBackup = b.disk_format === "agent-tar" || b.disk_format === "agent-system" || b.disk_format === "agent-raw";
+    const restoreAction = isAgentBackup
       ? `<button class="btn btn-primary btn-sm" onclick="openAgentRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Agent-ə Restore</button>`
       : `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">ESXi-yə Restore</button>`;
     return `
@@ -982,14 +985,21 @@ $("agentForm").addEventListener("submit", async (e) => {
     btn.disabled = false;
   }
 });
+$("abScope").addEventListener("change", () => {
+  const isPath = $("abScope").value === "path";
+  $("abSourceWrap").classList.toggle("hidden", !isPath);
+  $("abSourcePath").required = isPath;
+});
 $("agentBackupForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("btnStartAgentBackup");
   btn.disabled = true;
   try {
     const id = $("abAgentId").value;
+    const scope = $("abScope").value;
     const payload = {
-      sourcePath: $("abSourcePath").value.trim(),
+      scope,
+      sourcePath: scope === "path" ? $("abSourcePath").value.trim() : null,
       repositoryId: $("abRepoId").value,
       useSnapshot: $("abSnapshot").checked,
     };

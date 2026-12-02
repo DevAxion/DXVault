@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -75,24 +76,72 @@ func BackupPath(
 	useSnapshot bool,
 	onProgress func(ProgressInfo),
 ) (repo.BackupManifest, repo.BackupStats, string, error) {
+	vols := []VolumeInfo{{
+		Path:       sourcePath,
+		Label:      filepath.Base(sourcePath),
+		TotalBytes: estimateTreeSize(ctx, sourcePath),
+	}}
+	return BackupVolumes(ctx, ctrl, r, hostName, vols, "agent-tar", useSnapshot, onProgress)
+}
+
+// BackupSystem discovers all local fixed volumes and backs up the entire system
+// either as multi-volume tar archives ("agent-system") or raw VSS/LVM block images ("agent-raw").
+func BackupSystem(
+	ctx context.Context,
+	ctrl *Controller,
+	r *repo.Repo,
+	hostName string,
+	rawBlocks bool,
+	useSnapshot bool,
+	onProgress func(ProgressInfo),
+) (repo.BackupManifest, repo.BackupStats, string, error) {
+	vols := DiscoverVolumes(ctx)
+	if len(vols) == 0 {
+		return repo.BackupManifest{}, repo.BackupStats{}, "", errors.New("sistemdə heç bir lokal disk/həcm tapılmadı")
+	}
+	format := "agent-system"
+	if rawBlocks {
+		format = "agent-raw"
+		useSnapshot = true
+	}
+	return BackupVolumes(ctx, ctrl, r, hostName, vols, format, useSnapshot, onProgress)
+}
+
+// BackupVolumes backs up one or more volumes into r under the requested diskFormat ("agent-tar", "agent-system", or "agent-raw").
+func BackupVolumes(
+	ctx context.Context,
+	ctrl *Controller,
+	r *repo.Repo,
+	hostName string,
+	vols []VolumeInfo,
+	diskFormat string,
+	useSnapshot bool,
+	onProgress func(ProgressInfo),
+) (repo.BackupManifest, repo.BackupStats, string, error) {
 	if ctrl == nil {
 		ctrl = NewController(ctx)
 		defer ctrl.Cancel()
 	}
 
-	snap, err := AcquireSnapshot(ctrl.ctx, sourcePath, useSnapshot)
+	var grandTotal int64
+	for i := range vols {
+		used := vols[i].TotalBytes - vols[i].FreeBytes
+		if diskFormat != "agent-raw" && vols[i].FreeBytes > 0 && used > 0 {
+			grandTotal += used
+		} else if vols[i].TotalBytes > 0 {
+			grandTotal += vols[i].TotalBytes
+		} else {
+			est := estimateTreeSize(ctrl.ctx, vols[i].Path)
+			vols[i].TotalBytes = est
+			grandTotal += est
+		}
+	}
+
+	session, err := r.BeginBackup(hostName, "agent-"+hostName, "agent://"+hostName, SnapshotTechName())
 	if err != nil {
 		return repo.BackupManifest{}, repo.BackupStats{}, "", err
 	}
-	defer func() { _ = snap.Cleanup() }()
-
-	totalBytes := estimateTreeSize(ctrl.ctx, snap.SourcePath)
-
-	session, err := r.BeginBackup(hostName, "agent-"+hostName, "agent://"+hostName, snap.Tech)
-	if err != nil {
-		return repo.BackupManifest{}, repo.BackupStats{}, snap.Tech, err
-	}
-	session.SetChainMetadata("full", "", "agent-tar")
+	session.SetChainMetadata("full", "", diskFormat)
 	committed := false
 	defer func() {
 		if !committed {
@@ -100,41 +149,127 @@ func BackupPath(
 		}
 	}()
 
-	pr, pw := io.Pipe()
-	tarErrCh := make(chan error, 1)
+	var techs []string
+	var baseOffset int64
+	startedAt := time.Now()
 
-	go func() {
-		err := streamDirectoryAsTar(ctrl, snap.SourcePath, pw, totalBytes, onProgress)
-		_ = pw.CloseWithError(err)
-		tarErrCh <- err
-	}()
+	for idx, vol := range vols {
+		snap, err := AcquireSnapshot(ctrl.ctx, vol.Path, useSnapshot)
+		if err != nil {
+			return repo.BackupManifest{}, repo.BackupStats{}, "", err
+		}
+		techs = append(techs, snap.Tech)
 
-	_, writeErr := session.WriteDisk(0, filepath.Base(sourcePath), sourcePath, totalBytes, pr)
-	_ = pr.Close()
-	tarErr := <-tarErrCh
-	if writeErr != nil {
-		return repo.BackupManifest{}, repo.BackupStats{}, snap.Tech, writeErr
-	}
-	if tarErr != nil {
-		return repo.BackupManifest{}, repo.BackupStats{}, snap.Tech, tarErr
+		label := vol.Path
+		if vol.Label != "" {
+			label = fmt.Sprintf("%s (%s)", vol.Path, vol.Label)
+		}
+
+		var diskMeta repo.ManifestDisk
+		var writeErr error
+
+		if diskFormat == "agent-raw" {
+			diskMeta, writeErr = backupVolumeRawBlock(ctrl, session, idx, label, vol, snap, baseOffset, grandTotal, startedAt, onProgress)
+		} else {
+			diskMeta, writeErr = backupVolumeTar(ctrl, session, idx, label, vol, snap, baseOffset, grandTotal, startedAt, onProgress)
+		}
+
+		_ = snap.Cleanup()
+		if writeErr != nil {
+			return repo.BackupManifest{}, repo.BackupStats{}, strings.Join(techs, ","), writeErr
+		}
+		baseOffset += diskMeta.StreamBytes
 	}
 
 	manifest, stats, err := session.Commit()
 	if err != nil {
-		return repo.BackupManifest{}, repo.BackupStats{}, snap.Tech, err
+		return repo.BackupManifest{}, repo.BackupStats{}, strings.Join(techs, ","), err
 	}
 	committed = true
-	return manifest, stats, snap.Tech, nil
+	return manifest, stats, strings.Join(techs, ","), nil
 }
 
-// RestoreToDir extracts an agent-tar backup from repository into outDir with path-traversal checks.
+func backupVolumeRawBlock(
+	ctrl *Controller,
+	session *repo.BackupSession,
+	idx int,
+	label string,
+	vol VolumeInfo,
+	snap SnapshotHandle,
+	baseOffset int64,
+	grandTotal int64,
+	startedAt time.Time,
+	onProgress func(ProgressInfo),
+) (repo.ManifestDisk, error) {
+	if snap.BlockDevice == "" {
+		return repo.ManifestDisk{}, fmt.Errorf(
+			"raw blok imici üçün %s üzərində VSS/LVM snapshot yaradıla bilmədi (Windows-da Administrator, Linux-da root/LVM tələb olunur): %s",
+			vol.Path, snap.Note)
+	}
+
+	f, err := os.Open(snap.BlockDevice)
+	if err != nil {
+		return repo.ManifestDisk{}, fmt.Errorf("raw snapshot cihazı açılmadı (%s): %w", snap.BlockDevice, err)
+	}
+	defer f.Close()
+
+	var r io.Reader = f
+	if vol.TotalBytes > 0 {
+		r = io.LimitReader(f, vol.TotalBytes)
+	}
+	wrapped := &ctrlStreamReader{
+		src:        r,
+		ctrl:       ctrl,
+		baseOffset: baseOffset,
+		totalBytes: grandTotal,
+		startedAt:  startedAt,
+		lastEmit:   startedAt.Add(-2 * time.Second),
+		onProgress: onProgress,
+	}
+	return session.WriteDisk(int32(idx), label, vol.Path, vol.TotalBytes, wrapped)
+}
+
+func backupVolumeTar(
+	ctrl *Controller,
+	session *repo.BackupSession,
+	idx int,
+	label string,
+	vol VolumeInfo,
+	snap SnapshotHandle,
+	baseOffset int64,
+	grandTotal int64,
+	startedAt time.Time,
+	onProgress func(ProgressInfo),
+) (repo.ManifestDisk, error) {
+	pr, pw := io.Pipe()
+	tarErrCh := make(chan error, 1)
+
+	go func() {
+		err := streamDirectoryAsTar(ctrl, snap.SourcePath, pw, baseOffset, grandTotal, startedAt, onProgress)
+		_ = pw.CloseWithError(err)
+		tarErrCh <- err
+	}()
+
+	diskMeta, writeErr := session.WriteDisk(int32(idx), label, vol.Path, vol.TotalBytes, pr)
+	_ = pr.Close()
+	tarErr := <-tarErrCh
+	if writeErr != nil {
+		return repo.ManifestDisk{}, writeErr
+	}
+	if tarErr != nil {
+		return repo.ManifestDisk{}, tarErr
+	}
+	return diskMeta, nil
+}
+
+// RestoreToDir extracts an agent-tar or agent-system backup (or raw images for agent-raw) into outDir.
 func RestoreToDir(r *repo.Repo, backupID, outDir string) (repo.ManifestDisk, error) {
 	m, err := r.FindBackup(backupID)
 	if err != nil {
 		return repo.ManifestDisk{}, err
 	}
-	if m.DiskFormat != "agent-tar" {
-		return repo.ManifestDisk{}, fmt.Errorf("backup %s has format %q, expected agent-tar", backupID, m.DiskFormat)
+	if m.DiskFormat != "agent-tar" && m.DiskFormat != "agent-system" && m.DiskFormat != "agent-raw" {
+		return repo.ManifestDisk{}, fmt.Errorf("backup %s has format %q, expected agent backup", backupID, m.DiskFormat)
 	}
 	if len(m.Disks) == 0 {
 		return repo.ManifestDisk{}, errors.New("backup contains no disk/archive stream")
@@ -148,11 +283,45 @@ func RestoreToDir(r *repo.Repo, backupID, outDir string) (repo.ManifestDisk, err
 		return repo.ManifestDisk{}, err
 	}
 
+	var lastDisk repo.ManifestDisk
+	for idx, d := range m.Disks {
+		if m.DiskFormat == "agent-raw" {
+			imgPath := filepath.Join(cleanBase, fmt.Sprintf("volume-%d.img", idx))
+			restored, err := r.RestoreDiskToFile(backupID, idx, imgPath)
+			if err != nil {
+				return repo.ManifestDisk{}, err
+			}
+			lastDisk = restored
+			continue
+		}
+
+		targetDir := cleanBase
+		if m.DiskFormat == "agent-system" {
+			targetDir = filepath.Join(cleanBase, fmt.Sprintf("vol-%d-%s", idx, sanitizeVolFolder(d.FileName)))
+		}
+		restored, err := extractTarDisk(r, backupID, idx, targetDir)
+		if err != nil {
+			return repo.ManifestDisk{}, err
+		}
+		lastDisk = restored
+	}
+	return lastDisk, nil
+}
+
+func extractTarDisk(r *repo.Repo, backupID string, diskIdx int, outDir string) (repo.ManifestDisk, error) {
+	cleanBase, err := filepath.Abs(outDir)
+	if err != nil {
+		return repo.ManifestDisk{}, err
+	}
+	if err := os.MkdirAll(cleanBase, 0o750); err != nil {
+		return repo.ManifestDisk{}, err
+	}
+
 	pr, pw := io.Pipe()
 	restoreErrCh := make(chan error, 1)
 	var restoredDisk repo.ManifestDisk
 	go func() {
-		d, err := r.RestoreDisk(backupID, 0, pw)
+		d, err := r.RestoreDisk(backupID, diskIdx, pw)
 		restoredDisk = d
 		_ = pw.CloseWithError(err)
 		restoreErrCh <- err
@@ -215,11 +384,17 @@ func RestoreToDir(r *repo.Repo, backupID, outDir string) (repo.ManifestDisk, err
 
 func estimateTreeSize(ctx context.Context, root string) int64 {
 	var total int64
-	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err == nil && !d.IsDir() {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() && shouldSkipDir(p, d.Name()) {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() && !shouldSkipFile(d.Name()) {
 			if info, iErr := d.Info(); iErr == nil {
 				total += info.Size()
 			}
@@ -233,7 +408,9 @@ func streamDirectoryAsTar(
 	ctrl *Controller,
 	root string,
 	w io.Writer,
+	baseOffset int64,
 	totalBytes int64,
+	startedAt time.Time,
 	onProgress func(ProgressInfo),
 ) error {
 	tw := tar.NewWriter(w)
@@ -244,7 +421,6 @@ func streamDirectoryAsTar(
 		return err
 	}
 
-	startedAt := time.Now()
 	lastEmit := startedAt.Add(-2 * time.Second)
 	var processed int64
 
@@ -253,8 +429,11 @@ func streamDirectoryAsTar(
 			return err
 		}
 		if walkErr != nil {
-			// Skip unreadable transient OS files (e.g., locked pagefile) when reading live FS.
 			return nil
+		}
+
+		if d.IsDir() && path != absRoot && shouldSkipDir(path, d.Name()) {
+			return filepath.SkipDir
 		}
 
 		info, err := d.Info()
@@ -263,6 +442,10 @@ func streamDirectoryAsTar(
 		}
 		rel, err := filepath.Rel(absRoot, path)
 		if err != nil || rel == "." {
+			return nil
+		}
+
+		if !info.IsDir() && shouldSkipFile(d.Name()) {
 			return nil
 		}
 
@@ -279,18 +462,19 @@ func streamDirectoryAsTar(
 			return nil
 		}
 
+		f, err := os.Open(path)
+		if err != nil {
+			// Skip locked OS files gracefully when running without VSS or on transient files.
+			return nil
+		}
+
 		if err := tw.WriteHeader(hdr); err != nil {
+			_ = f.Close()
 			return err
 		}
 
-		f, err := os.Open(path)
-		if err != nil {
-			// Cannot read locked file when VSS isn't active: write zero-padded placeholder or skip?
-			// Return error only if file size > 0 wasn't readable; better to fail loudly or log?
-			return fmt.Errorf("open %s: %w", path, err)
-		}
-
 		buf := make([]byte, 256*1024)
+		var written int64
 		for {
 			if err := ctrl.waitIfPaused(); err != nil {
 				_ = f.Close()
@@ -298,18 +482,24 @@ func streamDirectoryAsTar(
 			}
 			n, rErr := f.Read(buf)
 			if n > 0 {
-				if _, wErr := tw.Write(buf[:n]); wErr != nil {
-					_ = f.Close()
-					return wErr
+				if written+int64(n) > hdr.Size {
+					n = int(hdr.Size - written)
 				}
-				processed += int64(n)
+				if n > 0 {
+					if _, wErr := tw.Write(buf[:n]); wErr != nil {
+						_ = f.Close()
+						return wErr
+					}
+					written += int64(n)
+					processed += int64(n)
+				}
 				now := time.Now()
 				if onProgress != nil && now.Sub(lastEmit) >= 800*time.Millisecond {
 					lastEmit = now
-					emitProgress(onProgress, processed, totalBytes, startedAt)
+					emitProgress(onProgress, baseOffset+processed, totalBytes, startedAt)
 				}
 			}
-			if rErr == io.EOF {
+			if rErr == io.EOF || written >= hdr.Size {
 				break
 			}
 			if rErr != nil {
@@ -317,8 +507,79 @@ func streamDirectoryAsTar(
 				return rErr
 			}
 		}
+		if written < hdr.Size {
+			// Pad remaining bytes if file shrank mid-read so tar stream stays valid.
+			pad := make([]byte, min(hdr.Size-written, 256*1024))
+			for written < hdr.Size {
+				chunk := min(hdr.Size-written, int64(len(pad)))
+				if _, wErr := tw.Write(pad[:chunk]); wErr != nil {
+					_ = f.Close()
+					return wErr
+				}
+				written += chunk
+			}
+		}
 		return f.Close()
 	})
+}
+
+type ctrlStreamReader struct {
+	src        io.Reader
+	ctrl       *Controller
+	baseOffset int64
+	totalBytes int64
+	readBytes  int64
+	startedAt  time.Time
+	lastEmit   time.Time
+	onProgress func(ProgressInfo)
+}
+
+func (r *ctrlStreamReader) Read(p []byte) (int, error) {
+	if err := r.ctrl.waitIfPaused(); err != nil {
+		return 0, err
+	}
+	n, err := r.src.Read(p)
+	if n > 0 {
+		r.readBytes += int64(n)
+		now := time.Now()
+		if r.onProgress != nil && now.Sub(r.lastEmit) >= 800*time.Millisecond {
+			r.lastEmit = now
+			emitProgress(r.onProgress, r.baseOffset+r.readBytes, r.totalBytes, r.startedAt)
+		}
+	}
+	return n, err
+}
+
+func shouldSkipDir(fullPath, name string) bool {
+	if runtime.GOOS == "windows" {
+		low := strings.ToLower(name)
+		return low == "$recycle.bin" || low == "system volume information"
+	}
+	switch fullPath {
+	case "/proc", "/sys", "/dev", "/run", "/tmp", "/mnt", "/media", "/lost+found":
+		return true
+	}
+	return false
+}
+
+func shouldSkipFile(name string) bool {
+	if runtime.GOOS == "windows" {
+		low := strings.ToLower(name)
+		return low == "pagefile.sys" || low == "hiberfil.sys" || low == "swapfile.sys" || low == "dumpstack.log.tmp"
+	}
+	return false
+}
+
+func sanitizeVolFolder(p string) string {
+	s := strings.TrimSpace(p)
+	s = strings.ReplaceAll(s, ":", "")
+	s = strings.ReplaceAll(s, "\\", "_")
+	s = strings.ReplaceAll(s, "/", "_")
+	s = strings.Trim(s, "_")
+	if s == "" {
+		return "root"
+	}
+	return s
 }
 
 func emitProgress(fn func(ProgressInfo), processed, total int64, startedAt time.Time) {

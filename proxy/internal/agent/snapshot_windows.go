@@ -107,8 +107,9 @@ func acquirePlatformSnapshot(ctx context.Context, targetPath string) (SnapshotHa
 	}
 
 	return SnapshotHandle{
-		Tech:       "VSS",
-		SourcePath: srcPath,
-		Cleanup:    cleanup,
+		Tech:        "VSS",
+		SourcePath:  srcPath,
+		BlockDevice: deviceObj,
+		Cleanup:     cleanup,
 	}, nil
 }

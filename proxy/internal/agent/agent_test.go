@@ -65,3 +65,51 @@ func TestAgentBackupDedupAndRestore(t *testing.T) {
 		t.Fatalf("restored hello.txt mismatch: %q err=%v", string(gotTxt), err)
 	}
 }
+
+func TestAgentMultiVolumeSystemBackupAndRestore(t *testing.T) {
+	volC := filepath.Join(t.TempDir(), "volC")
+	volD := filepath.Join(t.TempDir(), "volD")
+	repoDir := filepath.Join(t.TempDir(), "sysrepo")
+	restoreDir := filepath.Join(t.TempDir(), "sysrestored")
+
+	_ = os.MkdirAll(volC, 0o750)
+	_ = os.MkdirAll(volD, 0o750)
+	_ = os.WriteFile(filepath.Join(volC, "boot.ini"), []byte("win-boot"), 0o640)
+	_ = os.WriteFile(filepath.Join(volC, "pagefile.sys"), []byte("skip-me"), 0o640)
+	_ = os.WriteFile(filepath.Join(volD, "db.dat"), []byte("sql-data"), 0o640)
+
+	r, err := repo.Init(repoDir, "SysPass!123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	vols := []VolumeInfo{
+		{Path: volC, Label: "SystemC"},
+		{Path: volD, Label: "DataD"},
+	}
+	man, _, _, err := BackupVolumes(context.Background(), nil, r, "sys01", vols, "agent-system", false, nil)
+	if err != nil {
+		t.Fatalf("BackupVolumes failed: %v", err)
+	}
+	if man.DiskFormat != "agent-system" || len(man.Disks) != 2 {
+		t.Fatalf("unexpected manifest: format=%s disks=%d", man.DiskFormat, len(man.Disks))
+	}
+
+	if _, err := RestoreToDir(r, man.BackupID, restoreDir); err != nil {
+		t.Fatalf("RestoreToDir failed: %v", err)
+	}
+
+	entries, err := os.ReadDir(restoreDir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected 2 volume restore folders, got %d err=%v", len(entries), err)
+	}
+	gotBoot, err := os.ReadFile(filepath.Join(restoreDir, entries[0].Name(), "boot.ini"))
+	if err != nil || string(gotBoot) != "win-boot" {
+		t.Fatalf("restored boot.ini mismatch: %q err=%v", string(gotBoot), err)
+	}
+	gotDB, err := os.ReadFile(filepath.Join(restoreDir, entries[1].Name(), "db.dat"))
+	if err != nil || string(gotDB) != "sql-data" {
+		t.Fatalf("restored db.dat mismatch: %q err=%v", string(gotDB), err)
+	}
+}
