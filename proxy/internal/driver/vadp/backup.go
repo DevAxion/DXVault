@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/vmware/govmomi/find"
+	"github.com/vmware/govmomi/nfc"
 	"github.com/vmware/govmomi/object"
 	"github.com/vmware/govmomi/vim25/methods"
+	"github.com/vmware/govmomi/vim25/mo"
 	"github.com/vmware/govmomi/vim25/soap"
 	"github.com/vmware/govmomi/vim25/types"
 )
@@ -89,7 +93,8 @@ func (d *Driver) DeleteSnapshot(ctx context.Context, vmID string, snap driver.Sn
 	return nil
 }
 
-// ExportSnapshotDisks opens an HttpNfcLease for the given snapshot and streams each VMDK disk to fn.
+// ExportSnapshotDisks streams VM disks using ExportSnapshot (vSphere 6.5+),
+// falling back to ExportVm (ESXi 6.0 poweredOff) or Datastore HTTP download (ESXi 6.0 poweredOn).
 func (d *Driver) ExportSnapshotDisks(
 	ctx context.Context,
 	vmID string,
@@ -105,10 +110,29 @@ func (d *Driver) ExportSnapshotDisks(
 	snapRef := types.ManagedObjectReference{Type: "VirtualMachineSnapshot", Value: snap.MoRef}
 
 	lease, err := vm.ExportSnapshot(ctx, &snapRef)
-	if err != nil {
+	if err == nil {
+		return d.streamNfcLease(ctx, lease, fn)
+	}
+
+	if !isNotSupportedErr(err) {
 		return fmt.Errorf("ExportSnapshot: %w", err)
 	}
 
+	fmt.Fprintf(os.Stderr, "  ExportSnapshot not supported on this host; trying ExportVm HttpNfcLease...\n")
+	lease, exportErr := vm.Export(ctx)
+	if exportErr == nil {
+		return d.streamNfcLease(ctx, lease, fn)
+	}
+
+	fmt.Fprintf(os.Stderr, "  ExportVm unavailable (%v); falling back to Datastore HTTPS snapshot backing download...\n", exportErr)
+	return d.exportViaDatastoreHTTP(ctx, vmRef, fn)
+}
+
+func (d *Driver) streamNfcLease(
+	ctx context.Context,
+	lease *nfc.Lease,
+	fn func(diskIndex int, itemPath string, reportedBytes int64, body io.Reader) error,
+) error {
 	info, err := lease.Wait(ctx, nil)
 	if err != nil {
 		_ = lease.Abort(context.Background(), nil)
@@ -159,4 +183,119 @@ func (d *Driver) ExportSnapshotDisks(
 		return fmt.Errorf("complete HttpNfcLease: %w", err)
 	}
 	return nil
+}
+
+func (d *Driver) exportViaDatastoreHTTP(
+	ctx context.Context,
+	vmRef types.ManagedObjectReference,
+	fn func(diskIndex int, itemPath string, reportedBytes int64, body io.Reader) error,
+) error {
+	var vmMO mo.VirtualMachine
+	if err := d.client.RetrieveOne(ctx, vmRef, []string{"config.hardware.device"}, &vmMO); err != nil {
+		return fmt.Errorf("retrieve VM devices for datastore download: %w", err)
+	}
+	if vmMO.Config == nil {
+		return errors.New("VM config unavailable for datastore download")
+	}
+
+	finder := find.NewFinder(d.client.Client, true)
+	dc, err := finder.DefaultDatacenter(ctx)
+	if err != nil {
+		return fmt.Errorf("find default datacenter: %w", err)
+	}
+	finder.SetDatacenter(dc)
+
+	diskIdx := 0
+	for _, dev := range vmMO.Config.Hardware.Device {
+		vd, ok := dev.(*types.VirtualDisk)
+		if !ok {
+			continue
+		}
+
+		frozenDescriptor := frozenParentFileName(vd.Backing)
+		if frozenDescriptor == "" {
+			return fmt.Errorf("disk %d has no frozen parent backing for ESXi 6.0 hot download", vd.Key)
+		}
+
+		dsName, relDescPath, ok := parseDatastoreFilePath(frozenDescriptor)
+		if !ok {
+			return fmt.Errorf("cannot parse datastore path %q", frozenDescriptor)
+		}
+
+		ds, err := finder.Datastore(ctx, dsName)
+		if err != nil {
+			return fmt.Errorf("find datastore %q: %w", dsName, err)
+		}
+
+		// ESXi stores the raw disk data in <name>-flat.vmdk for FlatVer2 disks.
+		flatPath := strings.TrimSuffix(relDescPath, ".vmdk") + "-flat.vmdk"
+		rc, contentLen, err := ds.Download(ctx, flatPath, &soap.DefaultDownload)
+		if err != nil {
+			// Fallback to descriptor path if disk is sparse/single-file.
+			rc, contentLen, err = ds.Download(ctx, relDescPath, &soap.DefaultDownload)
+			if err != nil {
+				return fmt.Errorf("download %q from datastore %q: %w", flatPath, dsName, err)
+			}
+			flatPath = relDescPath
+		}
+
+		reported := contentLen
+		if reported <= 0 {
+			reported = vd.CapacityInBytes
+		}
+
+		cbErr := fn(diskIdx, fmt.Sprintf("[%s] %s", dsName, flatPath), reported, rc)
+		closeErr := rc.Close()
+		if cbErr != nil {
+			return cbErr
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close datastore stream %s: %w", flatPath, closeErr)
+		}
+		diskIdx++
+	}
+
+	if diskIdx == 0 {
+		return errors.New("no virtual disks found on VM")
+	}
+	return nil
+}
+
+func frozenParentFileName(backing types.BaseVirtualDeviceBackingInfo) string {
+	switch b := backing.(type) {
+	case *types.VirtualDiskFlatVer2BackingInfo:
+		if b.Parent != nil {
+			return b.Parent.FileName
+		}
+		return b.FileName
+	case *types.VirtualDiskSparseVer2BackingInfo:
+		if b.Parent != nil {
+			return b.Parent.FileName
+		}
+		return b.FileName
+	default:
+		return ""
+	}
+}
+
+func parseDatastoreFilePath(vmdkPath string) (dsName, relPath string, ok bool) {
+	if !strings.HasPrefix(vmdkPath, "[") {
+		return "", "", false
+	}
+	end := strings.Index(vmdkPath, "]")
+	if end <= 1 {
+		return "", "", false
+	}
+	dsName = vmdkPath[1:end]
+	relPath = strings.TrimSpace(vmdkPath[end+1:])
+	relPath = strings.TrimPrefix(relPath, "/")
+	return dsName, relPath, relPath != ""
+}
+
+func isNotSupportedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not supported on the object") || strings.Contains(msg, "notsupported")
 }

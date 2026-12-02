@@ -1,6 +1,7 @@
 package vadp
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
@@ -98,5 +99,24 @@ func TestExtractDiskInfo(t *testing.T) {
 	}
 	if info.CapacityBytes != 40*1024*1024*1024 {
 		t.Fatalf("unexpected capacity: %d", info.CapacityBytes)
+	}
+}
+
+func TestParseDatastoreAndFrozenParent(t *testing.T) {
+	ds, rel, ok := parseDatastoreFilePath("[esxi03_datastore] Win10/Win10.vmdk")
+	if !ok || ds != "esxi03_datastore" || rel != "Win10/Win10.vmdk" {
+		t.Fatalf("parseDatastoreFilePath unexpected: ok=%v ds=%q rel=%q", ok, ds, rel)
+	}
+
+	parent := &types.VirtualDiskFlatVer2BackingInfo{}
+	parent.FileName = "[ds1] vm/vm.vmdk"
+	child := &types.VirtualDiskFlatVer2BackingInfo{Parent: parent}
+	child.FileName = "[ds1] vm/vm-000001.vmdk"
+
+	if got := frozenParentFileName(child); got != "[ds1] vm/vm.vmdk" {
+		t.Fatalf("frozenParentFileName = %q, want parent", got)
+	}
+	if !isNotSupportedErr(errors.New("ExportSnapshot: ServerFaultCode: The operation is not supported on the object.")) {
+		t.Fatal("expected isNotSupportedErr to match ESXi 6.0 fault")
 	}
 }
