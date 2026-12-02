@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DXVault — VM Backup Control Plane</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <script>document.documentElement.dataset.theme=localStorage.getItem("dxvault_theme")||"dark";</script>
+  <link rel="stylesheet" href="/styles.css?v=6" />
 </head>
 <body>
   <div class="shell">
@@ -19,43 +20,43 @@
 
       <nav class="nav">
         <button class="nav-item active" data-tab="targets">
-          <span>vCenter / ESXi</span>
+          <span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><circle cx="7" cy="6.5" r="1"/><circle cx="7" cy="17.5" r="1"/></svg><span>Hypervisor / Cloud</span></span>
           <span class="nav-pill" id="navTargetsCount">0</span>
         </button>
         <button class="nav-item" data-tab="vms">
-          <span>VM Inventory</span>
+          <span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>VM Inventory</span></span>
           <span class="nav-pill" id="navVmsCount">0</span>
         </button>
         <button class="nav-item" data-tab="hosts">
-          <span>Hostlar &amp; Lisenziya</span>
+          <span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></svg><span>Hostlar &amp; Lisenziya</span></span>
           <span class="nav-pill" id="navHostsCount">0</span>
         </button>
         <button class="nav-item" data-tab="repos">
-          <span>Repository-lər</span>
+          <span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg><span>Repository-lər</span></span>
           <span class="nav-pill" id="navReposCount">0</span>
         </button>
         <button class="nav-item" data-tab="jobs">
-          <span>Backup &amp; Restore</span>
+          <span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg><span>Backup &amp; Restore</span></span>
           <span class="nav-pill" id="navJobsCount">0</span>
         </button>
         <button class="nav-item" data-tab="schedules">
-          <span>Planlar &amp; Retention</span>
+          <span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg><span>Planlar &amp; Retention</span></span>
           <span class="nav-pill" id="navSchedulesCount">0</span>
         </button>
         <button class="nav-item" data-tab="proxies">
-          <span>Proxy Serverlər</span>
+          <span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Proxy Serverlər</span></span>
           <span class="nav-pill" id="navProxiesCount">1</span>
         </button>
         <button class="nav-item" data-tab="agents">
-          <span>In-Guest Agentlər</span>
+          <span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg><span>In-Guest Agentlər</span></span>
           <span class="nav-pill" id="navAgentsCount">0</span>
         </button>
         <button class="nav-item" data-tab="cloud">
-          <span>Bulud &amp; Copy</span>
+          <span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg><span>Bulud &amp; Copy</span></span>
           <span class="nav-pill" id="navCloudCount">0</span>
         </button>
         <button class="nav-item" data-tab="security">
-          <span>Təhlükəsizlik</span>
+          <span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Təhlükəsizlik</span></span>
           <span class="nav-pill" id="navAlertsCount">0</span>
         </button>
       </nav>
@@ -73,10 +74,15 @@
           <p class="muted" id="pageSub">vCenter / ESXi bağlantıları, VM inventory, Şifrəli Repository, Backup və Restore</p>
         </div>
         <div class="topbar-actions">
+          <button class="btn btn-secondary theme-toggle" id="btnThemeToggle" title="İşıqlı / Qaranlıq fonu dəyiş">
+            <svg id="themeIconSun" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg id="themeIconMoon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <span id="themeLabel">İşıqlı</span>
+          </button>
           <button class="btn btn-secondary" id="btnSyncAll">Hamısını Sinxronlaşdır</button>
           <button class="btn btn-secondary" id="btnAddSchedule">+ Backup Planı</button>
           <button class="btn btn-secondary" id="btnAddRepo">+ Repository</button>
-          <button class="btn btn-primary" id="btnAddTarget">+ vCenter / ESXi Əlavə Et</button>
+          <button class="btn btn-primary" id="btnAddTarget">+ Hypervisor Əlavə Et</button>
           <button class="btn btn-secondary hidden" id="btnLogout">Çıxış</button>
         </div>
       </header>
@@ -493,7 +499,7 @@
               </div>
             </form>
             <div id="secTotpReveal" class="hidden" style="margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: rgba(16,185,129,0.08);">
-              <div style="font-size: 12px; color: #6ee7b7; margin-bottom: 6px;">Authenticator tətbiqi ilə QR kodu skan edin (və ya Secret daxil edin):</div>
+              <div style="font-size: 12px; color: var(--ok-text); margin-bottom: 6px;">Authenticator tətbiqi ilə QR kodu skan edin (və ya Secret daxil edin):</div>
               <div id="secTotpQr" style="margin-bottom: 8px;"></div>
               <div>Secret: <code id="secTotpSecretOut"></code></div>
               <div class="muted" style="font-size: 11px; word-break: break-all; margin-top: 4px;" id="secTotpUriOut"></div>
@@ -1322,7 +1328,7 @@
           <span>2FA (Authenticator) Kodu</span>
           <input type="text" id="lTotpCode" inputmode="numeric" maxlength="6" placeholder="123456" />
         </label>
-        <div id="loginError" class="hidden" style="color:#fca5a5; font-size:13px;"></div>
+        <div id="loginError" class="hidden" style="color:var(--err-text); font-size:13px;"></div>
         <div class="modal-actions">
           <button type="submit" class="btn btn-primary" id="btnLogin">Daxil Ol</button>
         </div>
@@ -1330,6 +1336,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=5"></script>
+  <script src="/app.js?v=6"></script>
 </body>
 </html>

@@ -237,7 +237,7 @@ function renderTargets() {
       <tr>
         <td>
           <strong>${esc(t.name)}</strong>
-          ${t.lastError ? `<div class="muted" style="color:#fca5a5;font-size:12px;">${esc(t.lastError)}</div>` : ""}
+          ${t.lastError ? `<div class="muted" style="color:var(--err-text);font-size:12px;">${esc(t.lastError)}</div>` : ""}
         </td>
         <td><code>${esc(t.endpoint)}</code><div class="muted" style="font-size:12px;">${esc(t.username)} • Proxy: ${esc(t.proxyName || "Lokal")}</div></td>
         <td><strong>${kind}</strong> ${esc(t.apiVersion)}<div class="muted" style="font-size:12px;">${esc(t.productName)}</div></td>
@@ -352,7 +352,7 @@ function renderProxies() {
       : `<span class="badge badge-muted">VDDK Yox</span> `;
     return `
       <tr>
-        <td><strong>${esc(p.name)}</strong>${p.lastError ? `<div class="muted" style="color:#fca5a5;font-size:12px;">${esc(p.lastError)}</div>` : ""}</td>
+        <td><strong>${esc(p.name)}</strong>${p.lastError ? `<div class="muted" style="color:var(--err-text);font-size:12px;">${esc(p.lastError)}</div>` : ""}</td>
         <td><code>${esc(p.baseUrl)}</code></td>
         <td>${esc(p.osArch || "-")} <div class="muted" style="font-size:11px;">${esc(p.version || "")}</div></td>
         <td>${vddk}<code>${esc((p.transportModes || []).join(", "))}</code></td>
@@ -404,7 +404,7 @@ function renderCloudTargets() {
       : `<span class="badge badge-muted">Pending</span>`;
     const statsTxt = c.lastStats
       ? `${c.lastStats.files_uploaded} yükləndi (${formatBytes(c.lastStats.bytes_uploaded)}) • ${c.lastStats.files_skipped} atlandı`
-      : (c.lastError ? `<span style="color:#fca5a5;font-size:12px;">${esc(c.lastError)}</span>` : "-");
+      : (c.lastError ? `<span style="color:var(--err-text);font-size:12px;">${esc(c.lastError)}</span>` : "-");
     return `
       <tr>
         <td><strong>${esc(c.name)}</strong></td>
@@ -488,7 +488,7 @@ function renderAgents() {
     return `
       <tr>
         <td><strong>${esc(a.name)}</strong><div class="muted" style="font-size:12px;">${esc(a.hostname || "-")}</div></td>
-        <td><code>${esc(a.baseUrl)}</code>${a.lastError ? `<div class="muted" style="color:#fca5a5;font-size:12px;">${esc(a.lastError)}</div>` : ""}</td>
+        <td><code>${esc(a.baseUrl)}</code>${a.lastError ? `<div class="muted" style="color:var(--err-text);font-size:12px;">${esc(a.lastError)}</div>` : ""}</td>
         <td>${esc(a.osArch || "-")} <span class="badge badge-muted">${esc(a.snapshotTech || "Direct")}</span></td>
         <td style="font-size:12px;">${esc(vols || "-")}</td>
         <td>${st}</td>
@@ -613,7 +613,7 @@ function renderJobs() {
     } else if (j.status === "Succeeded") {
       middleHtml = `${formatBytes(j.rawBytes)} &rarr; <strong>${formatBytes(j.storedBytes)}</strong> <div class="muted" style="font-size:11px;">${j.uniqueChunks} unique / ${j.dedupedChunks} dedup</div>`;
     } else {
-      middleHtml = j.errorMessage ? `<span style="color:#fca5a5;font-size:12px;">${esc(j.errorMessage)}</span>` : "-";
+      middleHtml = j.errorMessage ? `<span style="color:var(--err-text);font-size:12px;">${esc(j.errorMessage)}</span>` : "-";
     }
 
     let actionsHtml = "";
@@ -1532,8 +1532,8 @@ function renderSecurity() {
   const pill = $("navAlertsCount");
   const alertCnt = sec.entropyAlertsCount > 0 ? sec.entropyAlertsCount : (sec.events?.length || 0);
   pill.textContent = sec.entropyAlertsCount > 0 ? `${sec.entropyAlertsCount}!` : alertCnt;
-  pill.style.background = sec.entropyAlertsCount > 0 ? "rgba(239,68,68,0.3)" : "";
-  pill.style.color = sec.entropyAlertsCount > 0 ? "#fca5a5" : "";
+  pill.style.background = sec.entropyAlertsCount > 0 ? "var(--err-bg)" : "";
+  pill.style.color = sec.entropyAlertsCount > 0 ? "var(--err-text)" : "";
 
   setChk("secChkRepo", sec.encryptedReposCount > 0);
   setChk("secChkAuth", sec.authConfigured);
@@ -1689,10 +1689,10 @@ function renderMailSettings() {
   const st = $("mLastStatus");
   if (m.lastError) {
     st.textContent = `Son xəta: ${m.lastError}`;
-    st.style.color = "#fca5a5";
+    st.style.color = "var(--err-text)";
   } else if (m.lastSentUtc) {
     st.textContent = `Son mail: ${formatTime(m.lastSentUtc)}`;
-    st.style.color = "#6ee7b7";
+    st.style.color = "var(--ok-text)";
   } else {
     st.textContent = "";
     st.style.color = "";
@@ -1885,5 +1885,22 @@ async function initConsole() {
   }
   await refreshAll();
 }
+
+function applyTheme(theme) {
+  const t = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem("dxvault_theme", t);
+  const isLight = t === "light";
+  $("themeIconSun").classList.toggle("hidden", isLight);
+  $("themeIconMoon").classList.toggle("hidden", !isLight);
+  $("themeLabel").textContent = isLight ? "Qaranlıq" : "İşıqlı";
+}
+
+$("btnThemeToggle").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  applyTheme(next);
+});
+
+applyTheme(document.documentElement.dataset.theme || localStorage.getItem("dxvault_theme") || "dark");
 
 initConsole().catch((e) => showToast(e.message, "err"));
