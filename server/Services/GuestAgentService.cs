@@ -12,12 +12,14 @@ public sealed class GuestAgentService
     private sealed record ActiveAgentHandle(GuestAgentSecretRecord Agent, string RemoteJobId);
 
     private readonly VaultDatabase _db;
+    private readonly EmailAlertService _alerts;
     private readonly ILogger<GuestAgentService> _logger;
     private readonly ConcurrentDictionary<string, ActiveAgentHandle> _active = new();
 
-    public GuestAgentService(VaultDatabase db, ILogger<GuestAgentService> logger)
+    public GuestAgentService(VaultDatabase db, EmailAlertService alerts, ILogger<GuestAgentService> logger)
     {
         _db = db;
+        _alerts = alerts;
         _logger = logger;
     }
 
@@ -115,7 +117,9 @@ public sealed class GuestAgentService
                     }
                     if (state.Status == "Failed")
                     {
-                        _db.CompleteBackupJobError(job.Id, state.ErrorMessage ?? "Agent backup failed");
+                        var errMsg = state.ErrorMessage ?? "Agent backup failed";
+                        _db.CompleteBackupJobError(job.Id, errMsg);
+                        _alerts.NotifyBackupFailed(job.VmName, job.TargetName, job.RepositoryName, errMsg);
                         break;
                     }
                 }
@@ -124,6 +128,7 @@ public sealed class GuestAgentService
             {
                 _logger.LogError(ex, "Agent job {JobId} monitor failed", job.Id);
                 _db.CompleteBackupJobError(job.Id, ex.Message);
+                _alerts.NotifyBackupFailed(job.VmName, job.TargetName, job.RepositoryName, ex.Message);
             }
             finally
             {

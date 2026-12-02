@@ -10,6 +10,7 @@ const state = {
   agents: [],
   cloudTargets: [],
   security: null,
+  mailSettings: null,
   authStatus: { configured: false, authenticated: true, username: null, totpEnabled: false, destructiveLock: false },
 };
 
@@ -104,7 +105,7 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
@@ -115,6 +116,7 @@ async function refreshAll() {
     api("/api/agents"),
     api("/api/cloud-targets"),
     api("/api/security/overview"),
+    api("/api/alerts/mail"),
   ]);
   state.targets = targets;
   state.hosts = hosts;
@@ -125,6 +127,7 @@ async function refreshAll() {
   state.agents = agents;
   state.cloudTargets = cloudTargets;
   state.security = security;
+  state.mailSettings = mailSettings;
 
   renderSummary(summary);
   renderTargets();
@@ -136,6 +139,7 @@ async function refreshAll() {
   renderAgents();
   renderCloudTargets();
   renderSecurity();
+  renderMailSettings();
   populateTargetFilter();
   populateRepoSelectors();
   populateProxySelector();
@@ -1507,9 +1511,99 @@ function renderSecurity() {
 }
 
 async function refreshSecurity() {
-  state.security = await api("/api/security/overview");
+  const [sec, mail] = await Promise.all([
+    api("/api/security/overview"),
+    api("/api/alerts/mail"),
+  ]);
+  state.security = sec;
+  state.mailSettings = mail;
   renderSecurity();
+  renderMailSettings();
 }
+
+function renderMailSettings() {
+  const m = state.mailSettings;
+  if (!m) return;
+  $("mEnabled").checked = !!m.enabled;
+  $("mHost").value = m.smtpHost || "";
+  $("mPort").value = m.smtpPort || 587;
+  $("mSsl").checked = m.useSsl !== false;
+  $("mUser").value = m.username || "";
+  $("mPass").value = "";
+  $("mPwdHint").textContent = m.hasPassword ? "(dəyişməmək üçün boş buraxın)" : "";
+  $("mFrom").value = m.fromEmail || "";
+  $("mTo").value = m.toEmails || "";
+  $("mOnFail").checked = m.notifyOnBackupFail !== false;
+  $("mOnSec").checked = m.notifyOnSecurity !== false;
+
+  const badge = $("mStatusBadge");
+  badge.className = m.enabled ? "badge badge-ok" : "badge badge-muted";
+  badge.textContent = m.enabled ? "Aktiv" : "Deaktiv";
+
+  const st = $("mLastStatus");
+  if (m.lastError) {
+    st.textContent = `Son xəta: ${m.lastError}`;
+    st.style.color = "#fca5a5";
+  } else if (m.lastSentUtc) {
+    st.textContent = `Son mail: ${formatTime(m.lastSentUtc)}`;
+    st.style.color = "#6ee7b7";
+  } else {
+    st.textContent = "";
+    st.style.color = "";
+  }
+}
+
+function readMailFormPayload() {
+  return {
+    enabled: $("mEnabled").checked,
+    smtpHost: $("mHost").value.trim(),
+    smtpPort: parseInt($("mPort").value, 10) || 587,
+    useSsl: $("mSsl").checked,
+    username: $("mUser").value.trim(),
+    password: $("mPass").value || null,
+    fromEmail: $("mFrom").value.trim(),
+    toEmails: $("mTo").value.trim(),
+    notifyOnBackupFail: $("mOnFail").checked,
+    notifyOnSecurity: $("mOnSec").checked,
+  };
+}
+
+$("mailSettingsForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnSaveMail");
+  btn.disabled = true;
+  try {
+    state.mailSettings = await api("/api/alerts/mail", {
+      method: "PUT",
+      body: JSON.stringify(readMailFormPayload()),
+    });
+    renderMailSettings();
+    showToast("Mail alert ayarları yadda saxlandı.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btnTestMail").addEventListener("click", async () => {
+  const btn = $("btnTestMail");
+  btn.disabled = true;
+  try {
+    showToast("Test mail göndərilir...");
+    const res = await api("/api/alerts/mail/test", {
+      method: "POST",
+      body: JSON.stringify(readMailFormPayload()),
+    });
+    await refreshSecurity();
+    showToast(res.message || "Test mail göndərildi!", "ok");
+  } catch (err) {
+    await refreshSecurity().catch(() => {});
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 function showLoginGate() {
   $("lTotpWrap").classList.toggle("hidden", !state.authStatus.totpEnabled);

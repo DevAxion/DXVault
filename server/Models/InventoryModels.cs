@@ -556,6 +556,36 @@ public sealed record SecurityOverviewDto(
     List<SecurityEventDto> Events
 );
 
+// === Email Alerting (SMTP) ===
+
+public sealed record MailSettingsDto(
+    bool Enabled,
+    string SmtpHost,
+    int SmtpPort,
+    bool UseSsl,
+    string Username,
+    bool HasPassword,
+    string FromEmail,
+    string ToEmails,
+    bool NotifyOnBackupFail,
+    bool NotifyOnSecurity,
+    string? LastSentUtc,
+    string? LastError
+);
+
+public sealed record MailSettingsUpdateRequest(
+    bool Enabled,
+    string SmtpHost,
+    int SmtpPort,
+    bool UseSsl,
+    string Username,
+    string? Password,
+    string FromEmail,
+    string ToEmails,
+    bool NotifyOnBackupFail = true,
+    bool NotifyOnSecurity = true
+);
+
 
 
 

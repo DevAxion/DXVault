@@ -50,6 +50,21 @@ public sealed record AdminUserRecord(
     bool DestructiveLockEnabled
 );
 
+public sealed record MailSettingsSecretRecord(
+    bool Enabled,
+    string SmtpHost,
+    int SmtpPort,
+    bool UseSsl,
+    string Username,
+    string PlainPassword,
+    string FromEmail,
+    string ToEmails,
+    bool NotifyOnBackupFail,
+    bool NotifyOnSecurity,
+    string? LastSentUtc,
+    string? LastError
+);
+
 public sealed record RepositorySecretRecord(
     string Id,
     string Name,
@@ -61,6 +76,7 @@ public sealed class VaultDatabase
 {
     private readonly string _connectionString;
     private readonly IDataProtector _protector;
+    public event Action<SecurityEventDto>? OnSecurityEvent;
 
     public VaultDatabase(IConfiguration configuration, IHostEnvironment env, IDataProtectionProvider dataProtectionProvider)
     {
@@ -267,6 +283,23 @@ public sealed class VaultDatabase
                 vm_name TEXT,
                 backup_id TEXT,
                 created_utc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS mail_settings (
+                id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                smtp_host TEXT NOT NULL DEFAULT '',
+                smtp_port INTEGER NOT NULL DEFAULT 587,
+                use_ssl INTEGER NOT NULL DEFAULT 1,
+                username TEXT NOT NULL DEFAULT '',
+                protected_password TEXT NOT NULL DEFAULT '',
+                from_email TEXT NOT NULL DEFAULT '',
+                to_emails TEXT NOT NULL DEFAULT '',
+                notify_on_backup_fail INTEGER NOT NULL DEFAULT 1,
+                notify_on_security INTEGER NOT NULL DEFAULT 1,
+                last_sent_utc TEXT,
+                last_error TEXT,
+                updated_utc TEXT NOT NULL
             );
             """;
         cmd.ExecuteNonQuery();
@@ -1769,6 +1802,8 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$bid", (object?)backupId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$created", now);
         cmd.ExecuteNonQuery();
+
+        OnSecurityEvent?.Invoke(new SecurityEventDto(id, severity, category, message, vmName, backupId, now));
     }
 
     public List<SecurityEventDto> ListSecurityEvents(int limit = 100)
@@ -1803,5 +1838,124 @@ public sealed class VaultDatabase
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "DELETE FROM security_events;";
         return cmd.ExecuteNonQuery();
+    }
+
+    // === Email Alerting (SMTP) ===
+
+    public MailSettingsSecretRecord GetMailSettingsSecret()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT enabled, smtp_host, smtp_port, use_ssl, username, protected_password,
+                   from_email, to_emails, notify_on_backup_fail, notify_on_security,
+                   last_sent_utc, last_error
+            FROM mail_settings WHERE id = 'default';
+            """;
+        using var r = cmd.ExecuteReader();
+        if (!r.Read())
+        {
+            return new MailSettingsSecretRecord(false, "", 587, true, "", "", "", "", true, true, null, null);
+        }
+        var prot = r.GetString(5);
+        var plain = string.IsNullOrEmpty(prot) ? "" : _protector.Unprotect(prot);
+        return new MailSettingsSecretRecord(
+            Enabled: r.GetInt64(0) == 1,
+            SmtpHost: r.GetString(1),
+            SmtpPort: r.GetInt32(2),
+            UseSsl: r.GetInt64(3) == 1,
+            Username: r.GetString(4),
+            PlainPassword: plain,
+            FromEmail: r.GetString(6),
+            ToEmails: r.GetString(7),
+            NotifyOnBackupFail: r.GetInt64(8) == 1,
+            NotifyOnSecurity: r.GetInt64(9) == 1,
+            LastSentUtc: r.IsDBNull(10) ? null : r.GetString(10),
+            LastError: r.IsDBNull(11) ? null : r.GetString(11)
+        );
+    }
+
+    public MailSettingsDto GetMailSettingsDto()
+    {
+        var s = GetMailSettingsSecret();
+        return new MailSettingsDto(
+            Enabled: s.Enabled,
+            SmtpHost: s.SmtpHost,
+            SmtpPort: s.SmtpPort,
+            UseSsl: s.UseSsl,
+            Username: s.Username,
+            HasPassword: !string.IsNullOrEmpty(s.PlainPassword),
+            FromEmail: s.FromEmail,
+            ToEmails: s.ToEmails,
+            NotifyOnBackupFail: s.NotifyOnBackupFail,
+            NotifyOnSecurity: s.NotifyOnSecurity,
+            LastSentUtc: s.LastSentUtc,
+            LastError: s.LastError
+        );
+    }
+
+    public MailSettingsDto SaveMailSettings(MailSettingsUpdateRequest req)
+    {
+        var existing = GetMailSettingsSecret();
+        var nextPlainPwd = !string.IsNullOrEmpty(req.Password) ? req.Password : existing.PlainPassword;
+        var protPwd = string.IsNullOrEmpty(nextPlainPwd) ? "" : _protector.Protect(nextPlainPwd);
+        var now = DateTime.UtcNow.ToString("O");
+        var port = req.SmtpPort is > 0 and <= 65535 ? req.SmtpPort : 587;
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO mail_settings (
+                id, enabled, smtp_host, smtp_port, use_ssl, username, protected_password,
+                from_email, to_emails, notify_on_backup_fail, notify_on_security, updated_utc
+            ) VALUES (
+                'default', $en, $host, $port, $ssl, $user, $pwd,
+                $from, $to, $fail, $sec, $upd
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                enabled = excluded.enabled,
+                smtp_host = excluded.smtp_host,
+                smtp_port = excluded.smtp_port,
+                use_ssl = excluded.use_ssl,
+                username = excluded.username,
+                protected_password = excluded.protected_password,
+                from_email = excluded.from_email,
+                to_emails = excluded.to_emails,
+                notify_on_backup_fail = excluded.notify_on_backup_fail,
+                notify_on_security = excluded.notify_on_security,
+                updated_utc = excluded.updated_utc;
+            """;
+        cmd.Parameters.AddWithValue("$en", req.Enabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("$host", req.SmtpHost.Trim());
+        cmd.Parameters.AddWithValue("$port", port);
+        cmd.Parameters.AddWithValue("$ssl", req.UseSsl ? 1 : 0);
+        cmd.Parameters.AddWithValue("$user", req.Username.Trim());
+        cmd.Parameters.AddWithValue("$pwd", protPwd);
+        cmd.Parameters.AddWithValue("$from", req.FromEmail.Trim());
+        cmd.Parameters.AddWithValue("$to", req.ToEmails.Trim());
+        cmd.Parameters.AddWithValue("$fail", req.NotifyOnBackupFail ? 1 : 0);
+        cmd.Parameters.AddWithValue("$sec", req.NotifyOnSecurity ? 1 : 0);
+        cmd.Parameters.AddWithValue("$upd", now);
+        cmd.ExecuteNonQuery();
+
+        return GetMailSettingsDto();
+    }
+
+    public void SaveMailSendStatus(bool ok, string? error)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        if (ok)
+        {
+            cmd.CommandText = "UPDATE mail_settings SET last_sent_utc = $ts, last_error = NULL WHERE id = 'default';";
+            cmd.Parameters.AddWithValue("$ts", now);
+        }
+        else
+        {
+            cmd.CommandText = "UPDATE mail_settings SET last_error = $err WHERE id = 'default';";
+            cmd.Parameters.AddWithValue("$err", error ?? "SMTP xətası");
+        }
+        cmd.ExecuteNonQuery();
     }
 }

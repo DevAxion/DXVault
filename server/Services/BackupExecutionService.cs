@@ -15,13 +15,15 @@ public sealed class BackupExecutionService
 
     private readonly VaultDatabase _db;
     private readonly IProxyRunner _proxy;
+    private readonly EmailAlertService _alerts;
     private readonly ILogger<BackupExecutionService> _logger;
     private readonly ConcurrentDictionary<string, ActiveJobState> _active = new();
 
-    public BackupExecutionService(VaultDatabase db, IProxyRunner proxy, ILogger<BackupExecutionService> logger)
+    public BackupExecutionService(VaultDatabase db, IProxyRunner proxy, EmailAlertService alerts, ILogger<BackupExecutionService> logger)
     {
         _db = db;
         _proxy = proxy;
+        _alerts = alerts;
         _logger = logger;
     }
 
@@ -90,6 +92,7 @@ public sealed class BackupExecutionService
             {
                 _logger.LogWarning("Backup job {JobId} failed: {Message}", job.Id, ex.Message);
                 _db.CompleteBackupJobError(job.Id, ex.Message, ex.LogOutput);
+                _alerts.NotifyBackupFailed(vm.Name, target.Name, repo.Name, ex.Message);
             }
             catch (Exception ex)
             {
@@ -97,7 +100,10 @@ public sealed class BackupExecutionService
                 if (state.CancelRequested)
                     _db.CompleteBackupJobCancelled(job.Id);
                 else
+                {
                     _db.CompleteBackupJobError(job.Id, ex.Message);
+                    _alerts.NotifyBackupFailed(vm.Name, target.Name, repo.Name, ex.Message);
+                }
             }
             finally
             {

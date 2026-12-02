@@ -461,6 +461,70 @@
           </div>
         </div>
 
+        <div class="card" style="padding: 16px; margin-bottom: 16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <div>
+              <strong>Mail Alert Ayarları (SMTP)</strong>
+              <span class="muted" style="font-size:12px; margin-left:8px;" id="mLastStatus"></span>
+            </div>
+            <span class="badge badge-muted" id="mStatusBadge">Deaktiv</span>
+          </div>
+          <form id="mailSettingsForm">
+            <label class="checkbox">
+              <input type="checkbox" id="mEnabled" />
+              <span>Email bildirişlərini aktiv et</span>
+            </label>
+            <div class="grid-2">
+              <label>
+                <span>SMTP Host</span>
+                <input type="text" id="mHost" placeholder="smtp.office365.com və ya mail.sirket.az" />
+              </label>
+              <label>
+                <span>SMTP Port</span>
+                <input type="number" id="mPort" value="587" min="1" max="65535" />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label>
+                <span>SMTP İstifadəçi Adı</span>
+                <input type="text" id="mUser" placeholder="alerts@sirket.az" />
+              </label>
+              <label>
+                <span>SMTP Şifrə <small id="mPwdHint" class="muted"></small></span>
+                <input type="password" id="mPass" placeholder="••••••••" autocomplete="new-password" />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label>
+                <span>Göndərən Ünvan (From)</span>
+                <input type="email" id="mFrom" placeholder="dxvault@sirket.az" />
+              </label>
+              <label>
+                <span>Qəbul Edənlər (To — vergüllə ayırın)</span>
+                <input type="text" id="mTo" placeholder="it@sirket.az, sec@sirket.az" />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="checkbox">
+                <input type="checkbox" id="mSsl" checked />
+                <span>SSL / STARTTLS istifadə et</span>
+              </label>
+              <label class="checkbox">
+                <input type="checkbox" id="mOnFail" checked />
+                <span>Backup xəta verdikdə mail göndər</span>
+              </label>
+            </div>
+            <label class="checkbox">
+              <input type="checkbox" id="mOnSec" checked />
+              <span>Ransomware şübhəsi, səhv 2FA/giriş və bloklanmış silmələrdə mail göndər</span>
+            </label>
+            <div class="modal-actions" style="margin-top: 4px;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnTestMail">Test Mail Göndər</button>
+              <button type="submit" class="btn btn-primary btn-sm" id="btnSaveMail">Mail Ayarlarını Yadda Saxla</button>
+            </div>
+          </form>
+        </div>
+
         <div class="card">
           <div class="table-wrap">
             <table>

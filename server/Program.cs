@@ -17,6 +17,7 @@ builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(keysDir));
 
 builder.Services.AddSingleton<VaultDatabase>();
+builder.Services.AddSingleton<EmailAlertService>();
 builder.Services.AddSingleton<LocalCliProxyRunner>();
 builder.Services.AddSingleton<RemoteProxyClient>();
 builder.Services.AddSingleton<IProxyRunner, RoutingProxyRunner>();
@@ -27,6 +28,9 @@ builder.Services.AddSingleton<ScheduleBackgroundService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleBackgroundService>());
 
 var app = builder.Build();
+
+app.Services.GetRequiredService<VaultDatabase>().OnSecurityEvent +=
+    app.Services.GetRequiredService<EmailAlertService>().HandleSecurityEvent;
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -214,6 +218,29 @@ api.MapDelete("/security/events", (HttpContext ctx, VaultDatabase db) =>
         return Results.Json(new { error = "Destruktiv əməliyyat kilidi aktivdir. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
     db.ClearSecurityEvents();
     return Results.NoContent();
+});
+
+api.MapGet("/alerts/mail", (VaultDatabase db) => Results.Ok(db.GetMailSettingsDto()));
+
+api.MapPut("/alerts/mail", (MailSettingsUpdateRequest req, VaultDatabase db) =>
+{
+    if (req.Enabled && (string.IsNullOrWhiteSpace(req.SmtpHost) || string.IsNullOrWhiteSpace(req.FromEmail) || string.IsNullOrWhiteSpace(req.ToEmails)))
+        return Results.BadRequest(new { error = "Aktiv etmək üçün SMTP Host, Göndərən (From) və Qəbul edən (To) ünvanlar vacibdir." });
+    var updated = db.SaveMailSettings(req);
+    return Results.Ok(updated);
+});
+
+api.MapPost("/alerts/mail/test", async (MailSettingsUpdateRequest? req, EmailAlertService alerts, CancellationToken ct) =>
+{
+    try
+    {
+        await alerts.SendTestEmailAsync(req, ct);
+        return Results.Ok(new { status = "ok", message = "Test mail uğurla göndərildi!" });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
 });
 
 api.MapGet("/summary", (VaultDatabase db) => Results.Ok(db.GetSummary()));
