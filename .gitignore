@@ -1,0 +1,22 @@
+# Go
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+dist/
+bin/
+
+# .NET
+obj/
+[Bb]in/
+[Dd]ebug/
+[Rr]elease/
+.vs/
+*.user
+
+# Local test secrets / env
+.env
+*.local.json

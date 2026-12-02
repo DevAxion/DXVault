@@ -1,0 +1,173 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
+)
+
+const version = "0.1.0-phase1"
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(2)
+	}
+
+	switch os.Args[1] {
+	case "inventory":
+		if err := runInventory(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+	case "version":
+		fmt.Printf("dxvault-proxy %s\n", version)
+	case "-h", "--help", "help":
+		printUsage()
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
+		printUsage()
+		os.Exit(2)
+	}
+}
+
+func printUsage() {
+	fmt.Fprintf(os.Stderr, `dxvault-proxy %s
+
+Usage:
+  dxvault-proxy inventory [flags]
+  dxvault-proxy version
+
+Inventory Flags (env fallback: DXVAULT_ENDPOINT, DXVAULT_USER, DXVAULT_PASSWORD, DXVAULT_INSECURE):
+  --endpoint string   vCenter or ESXi host/URL (e.g. https://192.168.1.10/sdk or 192.168.1.10)
+  --user     string   vSphere username (e.g. root or administrator@vsphere.local)
+  --password string   vSphere password
+  --insecure          Skip TLS certificate verification
+  --json              Output inventory as JSON
+  --timeout  duration Connection/query timeout (default 30s)
+`, version)
+}
+
+func runInventory(args []string) error {
+	fs := flag.NewFlagSet("inventory", flag.ContinueOnError)
+	endpoint := fs.String("endpoint", os.Getenv("DXVAULT_ENDPOINT"), "vCenter/ESXi endpoint")
+	user := fs.String("user", os.Getenv("DXVAULT_USER"), "vSphere username")
+	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "vSphere password")
+	insecureDefault := strings.EqualFold(os.Getenv("DXVAULT_INSECURE"), "true") || os.Getenv("DXVAULT_INSECURE") == "1"
+	insecure := fs.Bool("insecure", insecureDefault, "skip TLS verification")
+	asJSON := fs.Bool("json", false, "output JSON")
+	timeout := fs.Duration("timeout", 30*time.Second, "API timeout")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*endpoint) == "" || strings.TrimSpace(*user) == "" {
+		return errors.New("--endpoint and --user (or DXVAULT_ENDPOINT / DXVAULT_USER) are required")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	drv := vadp.New()
+	if err := drv.Connect(ctx, driver.ConnectionConfig{
+		Endpoint: *endpoint,
+		Username: *user,
+		Password: *password,
+		Insecure: *insecure,
+	}); err != nil {
+		return err
+	}
+	defer func() {
+		_ = drv.Close(context.Background())
+	}()
+
+	report, err := drv.Inventory(ctx)
+	if err != nil {
+		return err
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(report)
+	}
+
+	printReport(report)
+	return nil
+}
+
+func printReport(r driver.InventoryReport) {
+	fmt.Printf("Target      : %s (%s API %s)\n", r.ProductName, r.APIType, r.APIVersion)
+	fmt.Printf("API Write   : %v (CBT: %v, Transports: %v)\n\n",
+		r.Capabilities.SupportsAPIWrite,
+		r.Capabilities.SupportsCBT,
+		r.Capabilities.TransportModes,
+	)
+
+	fmt.Println("=== HOSTS & LICENSING ===")
+	hw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(hw, "HOST\tMOREF\tSTATE\tAPI_READ_ONLY\tLICENSE / REASON")
+	for _, h := range r.Hosts {
+		licDesc := h.ReadOnlyReason
+		if licDesc == "" && len(h.Licenses) > 0 {
+			licDesc = fmt.Sprintf("%s (%s)", h.Licenses[0].Name, h.Licenses[0].EditionKey)
+		}
+		fmt.Fprintf(hw, "%s\t%s\t%s\t%v\t%s\n",
+			h.Name, h.MoRef, h.ConnectionState, h.APIReadOnly, licDesc)
+	}
+	_ = hw.Flush()
+
+	fmt.Printf("\n=== VMs (%d) ===\n", len(r.VMs))
+	vw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(vw, "NAME\tMOREF\tPOWER\tCBT\tSNAP\tDISKS\tPROVISIONED\tCOMMITTED")
+	for _, vm := range r.VMs {
+		fmt.Fprintf(vw, "%s\t%s\t%s\t%v\t%v\t%d\t%s\t%s\n",
+			vm.Name,
+			vm.MoRef,
+			vm.PowerState,
+			vm.CBTEnabled,
+			vm.HasSnapshot,
+			len(vm.Disks),
+			formatBytes(vm.TotalDiskB),
+			formatBytes(vm.CommittedB),
+		)
+	}
+	_ = vw.Flush()
+
+	fmt.Println("\n=== DISK DETAILS ===")
+	dw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(dw, "VM\tDISK\tSIZE\tTHIN\tCBT_CHANGE_ID\tFILE")
+	for _, vm := range r.VMs {
+		for _, d := range vm.Disks {
+			cid := d.ChangeID
+			if cid == "" {
+				cid = "-"
+			}
+			fmt.Fprintf(dw, "%s\t%s\t%s\t%v\t%s\t%s\n",
+				vm.Name, d.Label, formatBytes(d.CapacityBytes), d.ThinProvisioned, cid, d.FileName)
+		}
+	}
+	_ = dw.Flush()
+}
+
+func formatBytes(b int64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := int64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.2f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
+}
