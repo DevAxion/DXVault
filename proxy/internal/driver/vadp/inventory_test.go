@@ -120,3 +120,21 @@ func TestParseDatastoreAndFrozenParent(t *testing.T) {
 		t.Fatal("expected isNotSupportedErr to match ESXi 6.0 fault")
 	}
 }
+
+func TestCoalesceAndSplitExtents(t *testing.T) {
+	in := []driver.DiskExtent{
+		{Offset: 0, Length: 4096},
+		{Offset: 8192, Length: 4096},          // gap 4096 <= maxGap -> merge
+		{Offset: 1000000, Length: 20000000},   // larger than maxSize -> split
+	}
+	got := coalesceAndSplitExtents(in, 64*1024, 8*1024*1024)
+	if len(got) != 4 {
+		t.Fatalf("expected 4 extents, got %d: %+v", len(got), got)
+	}
+	if got[0].Offset != 0 || got[0].Length != 12288 {
+		t.Fatalf("unexpected merged extent[0]: %+v", got[0])
+	}
+	if got[1].Length != 8*1024*1024 || got[2].Length != 8*1024*1024 || got[3].Length != 20000000-16*1024*1024 {
+		t.Fatalf("unexpected split extents: %+v", got[1:])
+	}
+}

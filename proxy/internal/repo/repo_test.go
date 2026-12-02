@@ -95,3 +95,88 @@ func TestRepoBackupDedupAndRestore(t *testing.T) {
 		t.Fatal("passphrase leaked in repo.json")
 	}
 }
+
+func TestRepoCBTIncrementalChainAndRestore(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cbtrepo")
+	r, err := Init(dir, "ChainPass!123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	// Base 2 MiB disk image: first 512 KiB populated, middle zeros, last 512 KiB populated.
+	fullImg := make([]byte, 2*1024*1024)
+	copy(fullImg[0:512*1024], bytes.Repeat([]byte("B"), 512*1024))
+	copy(fullImg[1536*1024:], bytes.Repeat([]byte("T"), 512*1024))
+
+	s1, err := r.BeginBackup("vm-cbt", "vm-5", "10.30.11.12", "snap-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1.SetChainMetadata("full", "", "raw-cbt")
+	d1 := ManifestDisk{
+		Key:           2000,
+		Label:         "Hard disk 1",
+		FileName:      "[ds1] vm/vm.vmdk",
+		CapacityBytes: int64(len(fullImg)),
+		ChangeID:      "52 00 00 00/1",
+	}
+	if _, err := s1.WriteExtent(&d1, 0, bytes.NewReader(fullImg[0:512*1024])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s1.WriteExtent(&d1, 1536*1024, bytes.NewReader(fullImg[1536*1024:])); err != nil {
+		t.Fatal(err)
+	}
+	s1.AddDiskRecord(d1)
+	m1, _, err := s1.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Incremental #2 modifies ONLY 64 KiB at offset 1024 KiB!
+	patch := bytes.Repeat([]byte("I"), 64*1024)
+	expectedFinal := append([]byte(nil), fullImg...)
+	copy(expectedFinal[1024*1024:1024*1024+len(patch)], patch)
+
+	latest, err := r.FindLatestCBTBackup("vm-5")
+	if err != nil || latest == nil || latest.BackupID != m1.BackupID {
+		t.Fatalf("FindLatestCBTBackup failed: %+v err=%v", latest, err)
+	}
+
+	s2, err := r.BeginBackup("vm-cbt", "vm-5", "10.30.11.12", "snap-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.SetChainMetadata("incremental", m1.BackupID, "raw-cbt")
+	d2 := ManifestDisk{
+		Key:           2000,
+		Label:         "Hard disk 1",
+		FileName:      "[ds1] vm/vm.vmdk",
+		CapacityBytes: int64(len(fullImg)),
+		ChangeID:      "52 00 00 00/2",
+	}
+	if _, err := s2.WriteExtent(&d2, 1024*1024, bytes.NewReader(patch)); err != nil {
+		t.Fatal(err)
+	}
+	s2.AddDiskRecord(d2)
+	m2, stats2, err := s2.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats2.RawBytes != int64(len(patch)) {
+		t.Fatalf("expected incremental raw bytes=%d, got %d", len(patch), stats2.RawBytes)
+	}
+
+	// Restore incremental m2 and verify exact 2 MiB byte match!
+	outFile := filepath.Join(t.TempDir(), "restored-flat.vmdk")
+	if _, err := r.RestoreDiskToFile(m2.BackupID, 0, outFile); err != nil {
+		t.Fatalf("RestoreDiskToFile failed: %v", err)
+	}
+	got, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, expectedFinal) {
+		t.Fatalf("restored incremental disk mismatch (len=%d vs %d)", len(got), len(expectedFinal))
+	}
+}

@@ -396,11 +396,7 @@ func maskLicenseKey(key string) string {
 	return parts[0] + "-*****-*****-*****-" + parts[len(parts)-1]
 }
 
-// Phase 3+ operations (stubs for interface completeness).
-
-func (d *Driver) GetChangedAreas(ctx context.Context, vmID, diskKey, changeID string) ([]driver.DiskExtent, error) {
-	return nil, errors.New("GetChangedAreas not implemented in Phase 1")
-}
+// Phase 4+ operations (stubs for interface completeness).
 
 func (d *Driver) OpenDisk(ctx context.Context, vmID, diskKey string, snap driver.SnapshotRef) (io.ReadCloser, error) {
 	return nil, errors.New("OpenDisk not implemented in Phase 1")

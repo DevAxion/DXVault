@@ -39,7 +39,8 @@ public sealed class BackupExecutionService
             throw new InvalidOperationException($"{vm.Name} üçün artıq aktiv backup gedir.");
         }
 
-        var job = _db.CreateBackupJob(target.Id, target.Name, vm.MoRef, vm.Name, repo.Id, repo.Name);
+        var mode = string.Equals(req.Mode, "full", StringComparison.OrdinalIgnoreCase) ? "full" : "cbt";
+        var job = _db.CreateBackupJob(target.Id, target.Name, vm.MoRef, vm.Name, repo.Id, repo.Name, mode);
         var state = new ActiveJobState { TargetId = target.Id, VmMoRef = vm.MoRef };
         _active[job.Id] = state;
 
@@ -56,6 +57,7 @@ public sealed class BackupExecutionService
                     repo.Path,
                     repo.PlainPassphrase,
                     req.Quiesce,
+                    mode,
                     prog => _db.UpdateBackupJobProgress(job.Id, prog.BytesProcessed, prog.TotalBytes, prog.Percent, prog.SpeedMbS),
                     handle =>
                     {

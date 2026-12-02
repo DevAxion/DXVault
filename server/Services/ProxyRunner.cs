@@ -22,6 +22,7 @@ public interface IProxyRunner
         string repoPath,
         string repoPassphrase,
         bool quiesce,
+        string mode,
         Action<ProxyProgressUpdate> onProgress,
         Action<IProxyJobHandle> onStarted,
         CancellationToken ct);
@@ -86,6 +87,7 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         string repoPath,
         string repoPassphrase,
         bool quiesce,
+        string mode,
         Action<ProxyProgressUpdate> onProgress,
         Action<IProxyJobHandle> onStarted,
         CancellationToken ct)
@@ -114,6 +116,8 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         psi.ArgumentList.Add(vmMoRef);
         psi.ArgumentList.Add("--repo");
         psi.ArgumentList.Add(repoPath);
+        psi.ArgumentList.Add("--mode");
+        psi.ArgumentList.Add(string.IsNullOrWhiteSpace(mode) ? "cbt" : mode);
         psi.ArgumentList.Add("--timeout");
         psi.ArgumentList.Add("180m");
         if (target.InsecureTls) psi.ArgumentList.Add("--insecure");

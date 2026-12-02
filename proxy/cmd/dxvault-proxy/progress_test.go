@@ -50,8 +50,7 @@ func TestJobControllerPauseResumeCancel(t *testing.T) {
 		errCh <- err
 	}()
 	time.Sleep(20 * time.Millisecond)
-	ctrl.setPaused(false)
-	ctrl.cancel()
+	ctrl.Cancel()
 
 	err := <-errCh
 	if !errors.Is(err, context.Canceled) && err != io.EOF {

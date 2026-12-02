@@ -41,21 +41,33 @@ type ManifestChunkRef struct {
 	RawLen int    `json:"raw_len"`
 }
 
-// ManifestDisk describes one backed-up virtual disk and its ordered chunks.
+// ManifestExtent stores a contiguous byte range and its deduplicated chunks for CBT raw backups.
+type ManifestExtent struct {
+	Offset int64              `json:"offset"`
+	Length int64              `json:"length"`
+	Chunks []ManifestChunkRef `json:"chunks"`
+}
+
+// ManifestDisk describes one backed-up virtual disk and its ordered chunks or extents.
 type ManifestDisk struct {
 	Key           int32              `json:"key"`
 	Label         string             `json:"label"`
 	FileName      string             `json:"file_name"`
 	CapacityBytes int64              `json:"capacity_bytes"`
 	StreamBytes   int64              `json:"stream_bytes"`
-	StreamSHA256  string             `json:"stream_sha256"`
-	Chunks        []ManifestChunkRef `json:"chunks"`
+	StreamSHA256  string             `json:"stream_sha256,omitempty"`
+	ChangeID      string             `json:"change_id,omitempty"`
+	Chunks        []ManifestChunkRef `json:"chunks,omitempty"`
+	Extents       []ManifestExtent   `json:"extents,omitempty"`
 }
 
 // BackupManifest is encrypted with the repository master key and stored per backup.
 type BackupManifest struct {
 	BackupID       string         `json:"backup_id"`
 	CreatedUTC     time.Time      `json:"created_utc"`
+	BackupType     string         `json:"backup_type,omitempty"`
+	ParentBackupID string         `json:"parent_backup_id,omitempty"`
+	DiskFormat     string         `json:"disk_format,omitempty"`
 	TargetEndpoint string         `json:"target_endpoint"`
 	VMName         string         `json:"vm_name"`
 	VMMoRef        string         `json:"vm_moref"`

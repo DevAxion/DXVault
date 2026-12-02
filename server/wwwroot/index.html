@@ -339,6 +339,13 @@
           <span>Repository seçin</span>
           <select id="bRepoId" required></select>
         </label>
+        <label>
+          <span>Backup Rejimi</span>
+          <select id="bMode">
+            <option value="cbt">CBT Incremental (Avto — yalnız dəyişən/dolu bloklar)</option>
+            <option value="full">Tam Stream Export (Full VMDK)</option>
+          </select>
+        </label>
         <label class="checkbox">
           <input type="checkbox" id="bQuiesce" />
           <span>Guest filesystem quiesce (VMware Tools tələb edir)</span>

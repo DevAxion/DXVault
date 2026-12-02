@@ -236,12 +236,97 @@ func (r *Repo) BeginBackup(vmName, vmMoRef, endpoint, snapshotName string) (*Bac
 		manifest: BackupManifest{
 			BackupID:       backupID,
 			CreatedUTC:     now,
+			BackupType:     "full",
+			DiskFormat:     "stream-vmdk",
 			TargetEndpoint: endpoint,
 			VMName:         vmName,
 			VMMoRef:        vmMoRef,
 			SnapshotName:   snapshotName,
 		},
 		stats: BackupStats{BackupID: backupID},
+	}, nil
+}
+
+// SetChainMetadata configures backup_type ("full"|"incremental"), parent_backup_id, and disk_format ("stream-vmdk"|"raw-cbt").
+func (s *BackupSession) SetChainMetadata(backupType, parentBackupID, diskFormat string) {
+	if backupType != "" {
+		s.manifest.BackupType = backupType
+	}
+	s.manifest.ParentBackupID = parentBackupID
+	if diskFormat != "" {
+		s.manifest.DiskFormat = diskFormat
+	}
+}
+
+// WriteExtent ingests a single CBT byte range at offset, deduplicating and encrypting its chunks.
+func (s *BackupSession) WriteExtent(disk *ManifestDisk, offset int64, src io.Reader) (int64, error) {
+	if s.closed {
+		return 0, errors.New("backup session is already closed")
+	}
+
+	var extentBytes int64
+	var chunkRefs []ManifestChunkRef
+
+	err := s.repo.chunker.Split(src, func(chunk []byte) error {
+		extentBytes += int64(len(chunk))
+		ref, err := s.ingestChunk(chunk)
+		if err != nil {
+			return err
+		}
+		chunkRefs = append(chunkRefs, ref)
+		return nil
+	})
+	if err != nil {
+		return extentBytes, err
+	}
+
+	disk.StreamBytes += extentBytes
+	if extentBytes > 0 {
+		disk.Extents = append(disk.Extents, ManifestExtent{
+			Offset: offset,
+			Length: extentBytes,
+			Chunks: chunkRefs,
+		})
+	}
+	return extentBytes, nil
+}
+
+// AddDiskRecord appends a completed raw-cbt ManifestDisk to the session manifest.
+func (s *BackupSession) AddDiskRecord(disk ManifestDisk) {
+	s.manifest.Disks = append(s.manifest.Disks, disk)
+}
+
+func (s *BackupSession) ingestChunk(chunk []byte) (ManifestChunkRef, error) {
+	sum := sha256.Sum256(chunk)
+	hashHex := hex.EncodeToString(sum[:])
+
+	s.stats.RawBytes += int64(len(chunk))
+	s.stats.TotalChunks++
+
+	s.repo.mu.Lock()
+	_, exists := s.repo.index[hashHex]
+	s.repo.mu.Unlock()
+	if !exists {
+		for _, p := range s.pendingIdx {
+			if p.Hash == hashHex {
+				exists = true
+				break
+			}
+		}
+	}
+
+	if exists {
+		s.stats.DedupedChunks++
+	} else {
+		if err := s.writeNewChunk(hashHex, chunk); err != nil {
+			return ManifestChunkRef{}, err
+		}
+		s.stats.UniqueChunks++
+	}
+
+	return ManifestChunkRef{
+		Hash:   hashHex,
+		RawLen: len(chunk),
 	}, nil
 }
 
@@ -258,38 +343,11 @@ func (s *BackupSession) WriteDisk(key int32, label, fileName string, capacityByt
 	tee := io.TeeReader(src, streamHash)
 	err := s.repo.chunker.Split(tee, func(chunk []byte) error {
 		streamBytes += int64(len(chunk))
-		sum := sha256.Sum256(chunk)
-		hashHex := hex.EncodeToString(sum[:])
-
-		chunkRefs = append(chunkRefs, ManifestChunkRef{
-			Hash:   hashHex,
-			RawLen: len(chunk),
-		})
-		s.stats.RawBytes += int64(len(chunk))
-		s.stats.TotalChunks++
-
-		s.repo.mu.Lock()
-		_, exists := s.repo.index[hashHex]
-		s.repo.mu.Unlock()
-		if !exists {
-			// Also check uncommitted chunks from this same backup session.
-			for _, p := range s.pendingIdx {
-				if p.Hash == hashHex {
-					exists = true
-					break
-				}
-			}
-		}
-
-		if exists {
-			s.stats.DedupedChunks++
-			return nil
-		}
-
-		if err := s.writeNewChunk(hashHex, chunk); err != nil {
+		ref, err := s.ingestChunk(chunk)
+		if err != nil {
 			return err
 		}
-		s.stats.UniqueChunks++
+		chunkRefs = append(chunkRefs, ref)
 		return nil
 	})
 	if err != nil {
@@ -507,8 +565,50 @@ func (r *Repo) FindBackup(backupID string) (BackupManifest, error) {
 	return r.readManifestFile(found, backupID)
 }
 
-// RestoreDisk reads, decrypts, decompresses, and SHA-256 verifies a disk stream from a backup.
-func (r *Repo) RestoreDisk(backupID string, diskIdx int, dst io.Writer) (ManifestDisk, error) {
+// FindLatestCBTBackup finds the newest raw-cbt backup for a VM so the next run can be incremental.
+func (r *Repo) FindLatestCBTBackup(vmMoRef string) (*BackupManifest, error) {
+	all, err := r.ListBackups()
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		m := &all[i]
+		if m.VMMoRef == vmMoRef && m.DiskFormat == "raw-cbt" && len(m.Disks) > 0 {
+			return m, nil
+		}
+	}
+	return nil, nil
+}
+
+// ResolveChain returns the ordered manifest chain from base full backup to target backupID.
+func (r *Repo) ResolveChain(backupID string) ([]BackupManifest, error) {
+	var rev []BackupManifest
+	seen := make(map[string]bool)
+	curID := backupID
+
+	for curID != "" {
+		if seen[curID] {
+			return nil, fmt.Errorf("cycle detected in backup chain at %s", curID)
+		}
+		seen[curID] = true
+
+		m, err := r.FindBackup(curID)
+		if err != nil {
+			return nil, err
+		}
+		rev = append(rev, m)
+		curID = m.ParentBackupID
+	}
+
+	// Reverse so index 0 is the base full backup.
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev, nil
+}
+
+// RestoreDiskToFile restores either a stream-vmdk backup or a raw-cbt incremental chain into outPath.
+func (r *Repo) RestoreDiskToFile(backupID string, diskIdx int, outPath string) (ManifestDisk, error) {
 	m, err := r.FindBackup(backupID)
 	if err != nil {
 		return ManifestDisk{}, err
@@ -517,9 +617,81 @@ func (r *Repo) RestoreDisk(backupID string, diskIdx int, dst io.Writer) (Manifes
 		return ManifestDisk{}, fmt.Errorf("disk index %d out of range (0..%d)", diskIdx, len(m.Disks)-1)
 	}
 
+	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	if err != nil {
+		return ManifestDisk{}, err
+	}
+	defer f.Close()
+
+	if m.DiskFormat != "raw-cbt" {
+		disk, err := r.RestoreDisk(backupID, diskIdx, f)
+		if err != nil {
+			return ManifestDisk{}, err
+		}
+		return disk, f.Sync()
+	}
+
+	chain, err := r.ResolveChain(backupID)
+	if err != nil {
+		return ManifestDisk{}, err
+	}
+
+	targetDisk := m.Disks[diskIdx]
+	if targetDisk.CapacityBytes > 0 {
+		if err := f.Truncate(targetDisk.CapacityBytes); err != nil {
+			return ManifestDisk{}, fmt.Errorf("pre-size restored raw disk: %w", err)
+		}
+	}
+
+	openPacks := make(map[string]*os.File)
+	defer func() {
+		for _, pf := range openPacks {
+			_ = pf.Close()
+		}
+	}()
+
+	for _, step := range chain {
+		if diskIdx >= len(step.Disks) {
+			return ManifestDisk{}, fmt.Errorf("backup %s missing disk index %d in chain", step.BackupID, diskIdx)
+		}
+		d := step.Disks[diskIdx]
+		for _, ext := range d.Extents {
+			if _, err := f.Seek(ext.Offset, io.SeekStart); err != nil {
+				return ManifestDisk{}, fmt.Errorf("seek to offset %d: %w", ext.Offset, err)
+			}
+			for _, ref := range ext.Chunks {
+				plain, err := r.readAndVerifyChunk(openPacks, ref)
+				if err != nil {
+					return ManifestDisk{}, err
+				}
+				if _, err := f.Write(plain); err != nil {
+					return ManifestDisk{}, err
+				}
+			}
+		}
+	}
+
+	if err := f.Sync(); err != nil {
+		return ManifestDisk{}, err
+	}
+	return targetDisk, nil
+}
+
+// RestoreDisk reads, decrypts, decompresses, and SHA-256 verifies a stream-vmdk disk from a backup.
+func (r *Repo) RestoreDisk(backupID string, diskIdx int, dst io.Writer) (ManifestDisk, error) {
+	m, err := r.FindBackup(backupID)
+	if err != nil {
+		return ManifestDisk{}, err
+	}
+	if diskIdx < 0 || diskIdx >= len(m.Disks) {
+		return ManifestDisk{}, fmt.Errorf("disk index %d out of range (0..%d)", diskIdx, len(m.Disks)-1)
+	}
+	if m.DiskFormat == "raw-cbt" {
+		return ManifestDisk{}, errors.New("raw-cbt backups require RestoreDiskToFile for random-offset chain replay")
+	}
+
 	disk := m.Disks[diskIdx]
 	streamHash := sha256.New()
-	nonceSize := r.aead.NonceSize()
 	openPacks := make(map[string]*os.File)
 	defer func() {
 		for _, f := range openPacks {
@@ -528,48 +700,10 @@ func (r *Repo) RestoreDisk(backupID string, diskIdx int, dst io.Writer) (Manifes
 	}()
 
 	for _, ref := range disk.Chunks {
-		r.mu.Lock()
-		entry, ok := r.index[ref.Hash]
-		r.mu.Unlock()
-		if !ok {
-			return ManifestDisk{}, fmt.Errorf("missing chunk %s in index", ref.Hash)
-		}
-
-		pf, ok := openPacks[entry.PackID]
-		if !ok {
-			packPath := filepath.Join(r.root, "packs", entry.PackID+".dxp")
-			var err error
-			pf, err = os.Open(packPath)
-			if err != nil {
-				return ManifestDisk{}, fmt.Errorf("open pack %s: %w", entry.PackID, err)
-			}
-			openPacks[entry.PackID] = pf
-		}
-
-		buf := make([]byte, nonceSize+entry.StoredLen)
-		if _, err := pf.ReadAt(buf, entry.Offset); err != nil {
-			return ManifestDisk{}, fmt.Errorf("read chunk %s from pack %s: %w", ref.Hash, entry.PackID, err)
-		}
-
-		aad := []byte(r.cfg.RepoID + ":" + ref.Hash)
-		payload, err := r.aead.Open(nil, buf[:nonceSize], buf[nonceSize:], aad)
+		plain, err := r.readAndVerifyChunk(openPacks, ref)
 		if err != nil {
-			return ManifestDisk{}, fmt.Errorf("decrypt chunk %s: %w", ref.Hash, err)
+			return ManifestDisk{}, err
 		}
-
-		plain := payload
-		if entry.Compressed {
-			plain, err = r.decoder.DecodeAll(payload, nil)
-			if err != nil {
-				return ManifestDisk{}, fmt.Errorf("decompress chunk %s: %w", ref.Hash, err)
-			}
-		}
-
-		sum := sha256.Sum256(plain)
-		if hex.EncodeToString(sum[:]) != ref.Hash {
-			return ManifestDisk{}, fmt.Errorf("chunk hash mismatch for %s", ref.Hash)
-		}
-
 		if _, err := streamHash.Write(plain); err != nil {
 			return ManifestDisk{}, err
 		}
@@ -583,6 +717,52 @@ func (r *Repo) RestoreDisk(backupID string, diskIdx int, dst io.Writer) (Manifes
 		return ManifestDisk{}, fmt.Errorf("restored disk stream SHA-256 mismatch: got %s want %s", gotStreamHash, disk.StreamSHA256)
 	}
 	return disk, nil
+}
+
+func (r *Repo) readAndVerifyChunk(openPacks map[string]*os.File, ref ManifestChunkRef) ([]byte, error) {
+	r.mu.Lock()
+	entry, ok := r.index[ref.Hash]
+	r.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("missing chunk %s in index", ref.Hash)
+	}
+
+	pf, ok := openPacks[entry.PackID]
+	if !ok {
+		packPath := filepath.Join(r.root, "packs", entry.PackID+".dxp")
+		var err error
+		pf, err = os.Open(packPath)
+		if err != nil {
+			return nil, fmt.Errorf("open pack %s: %w", entry.PackID, err)
+		}
+		openPacks[entry.PackID] = pf
+	}
+
+	nonceSize := r.aead.NonceSize()
+	buf := make([]byte, nonceSize+entry.StoredLen)
+	if _, err := pf.ReadAt(buf, entry.Offset); err != nil {
+		return nil, fmt.Errorf("read chunk %s from pack %s: %w", ref.Hash, entry.PackID, err)
+	}
+
+	aad := []byte(r.cfg.RepoID + ":" + ref.Hash)
+	payload, err := r.aead.Open(nil, buf[:nonceSize], buf[nonceSize:], aad)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt chunk %s: %w", ref.Hash, err)
+	}
+
+	plain := payload
+	if entry.Compressed {
+		plain, err = r.decoder.DecodeAll(payload, nil)
+		if err != nil {
+			return nil, fmt.Errorf("decompress chunk %s: %w", ref.Hash, err)
+		}
+	}
+
+	sum := sha256.Sum256(plain)
+	if hex.EncodeToString(sum[:]) != ref.Hash {
+		return nil, fmt.Errorf("chunk hash mismatch for %s", ref.Hash)
+	}
+	return plain, nil
 }
 
 func (r *Repo) readManifestFile(path, backupID string) (BackupManifest, error) {

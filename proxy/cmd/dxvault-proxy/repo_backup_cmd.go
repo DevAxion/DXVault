@@ -67,14 +67,20 @@ func runBackupsList(args []string) error {
 	}
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "BACKUP_ID\tCREATED_UTC\tVM\tDISKS\tSTREAM_BYTES")
+	fmt.Fprintln(w, "BACKUP_ID\tTYPE\tFORMAT\tCREATED_UTC\tVM\tDISKS\tSTREAM_BYTES")
 	for _, b := range list {
 		var total int64
 		for _, d := range b.Disks {
 			total += d.StreamBytes
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\n",
+		bType := b.BackupType
+		if bType == "" {
+			bType = "full"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
 			b.BackupID,
+			bType,
+			b.DiskFormat,
 			b.CreatedUTC.Format(time.RFC3339),
 			b.VMName,
 			len(b.Disks),
@@ -93,8 +99,9 @@ func runBackup(args []string) error {
 	vmIdent := fs.String("vm", "", "VM name or MoRef (e.g. 5 or \"My VM\")")
 	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
 	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
+	mode := fs.String("mode", "cbt", "backup mode: cbt (incremental if possible) or full (stream-vmdk)")
 	quiesce := fs.Bool("quiesce", false, "quiesce guest filesystem (requires VMware Tools)")
-	timeout := fs.Duration("timeout", 60*time.Minute, "backup timeout")
+	timeout := fs.Duration("timeout", 180*time.Minute, "backup timeout")
 	asJSON := fs.Bool("json", false, "output JSON")
 
 	if err := fs.Parse(args); err != nil {
@@ -145,6 +152,26 @@ func runBackup(args []string) error {
 		return err
 	}
 
+	useCBT := strings.EqualFold(*mode, "cbt") || strings.EqualFold(*mode, "auto")
+	if useCBT && vmInfo.HasSnapshot {
+		fmt.Fprintf(os.Stderr, "  VM has pre-existing user snapshots; using full stream-vmdk mode.\n")
+		useCBT = false
+	}
+
+	var prevCBT *repo.BackupManifest
+	if useCBT {
+		changed, cbtErr := drv.EnsureCBTEnabled(ctx, vmInfo.MoRef)
+		if cbtErr != nil {
+			fmt.Fprintf(os.Stderr, "  Warning: could not enable CBT (%v); falling back to full stream-vmdk.\n", cbtErr)
+			useCBT = false
+		} else {
+			if changed {
+				fmt.Fprintf(os.Stderr, "  CBT enabled on %s.\n", vmInfo.Name)
+			}
+			prevCBT, _ = r.FindLatestCBTBackup(vmInfo.MoRef)
+		}
+	}
+
 	snapName := "dxvault-" + time.Now().UTC().Format("20060102-150405")
 	fmt.Fprintf(os.Stderr, "[1/4] Creating snapshot %s for %s (%s)...\n", snapName, vmInfo.Name, vmInfo.MoRef)
 	snap, err := drv.CreateSnapshot(ctx, vmInfo.MoRef, snapName, *quiesce)
@@ -171,6 +198,185 @@ func runBackup(args []string) error {
 		}
 	}()
 
+	if useCBT {
+		okCBT, cbtErr := tryCBTBackup(ctx, drv, ctrl, vmInfo, snap, prevCBT, session)
+		if cbtErr != nil {
+			return cbtErr
+		}
+		if !okCBT {
+			useCBT = false
+		}
+	}
+
+	if !useCBT {
+		if err := runStreamFullBackup(ctx, drv, ctrl, vmInfo, snap, session); err != nil {
+			return err
+		}
+	}
+
+	fmt.Fprintf(os.Stderr, "[3/4] Committing pack & encrypted manifest...\n")
+	manifest, stats, err := session.Commit()
+	if err != nil {
+		return err
+	}
+	committed = true
+
+	if *asJSON {
+		out := struct {
+			Manifest repo.BackupManifest `json:"manifest"`
+			Stats    repo.BackupStats    `json:"stats"`
+		}{Manifest: manifest, Stats: stats}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+	}
+
+	fmt.Printf("Backup ID     : %s\n", stats.BackupID)
+	fmt.Printf("Type / Format : %s (%s)\n", manifest.BackupType, manifest.DiskFormat)
+	fmt.Printf("VM            : %s (%s)\n", manifest.VMName, manifest.VMMoRef)
+	fmt.Printf("Raw Stream    : %s (%d chunks)\n", formatBytes(stats.RawBytes), stats.TotalChunks)
+	fmt.Printf("Stored Packs  : %s (%d unique, %d deduped)\n",
+		formatBytes(stats.StoredBytes), stats.UniqueChunks, stats.DedupedChunks)
+	return nil
+}
+
+func tryCBTBackup(
+	ctx context.Context,
+	drv *vadp.Driver,
+	ctrl *jobController,
+	vmInfo driver.VMInfo,
+	snap driver.SnapshotRef,
+	prevCBT *repo.BackupManifest,
+	session *repo.BackupSession,
+) (bool, error) {
+	snapDisks, err := drv.GetSnapshotDiskInfo(ctx, snap)
+	if err != nil {
+		return false, err
+	}
+
+	// Verify all disks have an active CBT ChangeId on the snapshot and are FlatVer2 files.
+	for _, d := range vmInfo.Disks {
+		sd, ok := snapDisks[d.Key]
+		if !ok || sd.ChangeID == "" {
+			fmt.Fprintf(os.Stderr, "  CBT ChangeId not yet active on snapshot (first stun cycle); falling back to full stream-vmdk.\n")
+			return false, nil
+		}
+	}
+
+	canIncremental := prevCBT != nil && len(prevCBT.Disks) == len(vmInfo.Disks)
+	type diskPlan struct {
+		disk       driver.DiskInfo
+		newChange  string
+		dsName     string
+		flatPath   string
+		extents    []driver.DiskExtent
+		isInc      bool
+		totalBytes int64
+	}
+
+	plans := make([]diskPlan, 0, len(vmInfo.Disks))
+	var grandTotal int64
+	allInc := canIncremental
+
+	for i, d := range vmInfo.Disks {
+		sd := snapDisks[d.Key]
+		dsName, relDesc, ok := parseDatastoreVMDK(d.FileName)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "  Cannot parse datastore path %q; falling back to stream-vmdk.\n", d.FileName)
+			return false, nil
+		}
+		flatPath := strings.TrimSuffix(relDesc, ".vmdk") + "-flat.vmdk"
+
+		queryID := "*"
+		diskIsInc := false
+		if canIncremental && prevCBT.Disks[i].Key == d.Key && prevCBT.Disks[i].ChangeID != "" {
+			queryID = prevCBT.Disks[i].ChangeID
+			diskIsInc = true
+		} else {
+			allInc = false
+		}
+
+		extents, qErr := drv.QueryCBTExtents(ctx, vmInfo.MoRef, snap, d.Key, d.CapacityBytes, queryID)
+		if qErr != nil && errors.Is(qErr, vadp.ErrCBTResetRequired) {
+			fmt.Fprintf(os.Stderr, "  CBT ChangeId reset for %s; switching to CBT Full (*).\n", d.Label)
+			allInc = false
+			diskIsInc = false
+			extents, qErr = drv.QueryCBTExtents(ctx, vmInfo.MoRef, snap, d.Key, d.CapacityBytes, "*")
+		}
+		if qErr != nil {
+			fmt.Fprintf(os.Stderr, "  CBT query unavailable (%v); falling back to stream-vmdk.\n", qErr)
+			return false, nil
+		}
+
+		var diskBytes int64
+		for _, ext := range extents {
+			diskBytes += ext.Length
+		}
+		grandTotal += diskBytes
+
+		plans = append(plans, diskPlan{
+			disk:       d,
+			newChange:  sd.ChangeID,
+			dsName:     dsName,
+			flatPath:   flatPath,
+			extents:    extents,
+			isInc:      diskIsInc,
+			totalBytes: diskBytes,
+		})
+	}
+
+	if allInc {
+		session.SetChainMetadata("incremental", prevCBT.BackupID, "raw-cbt")
+		fmt.Fprintf(os.Stderr, "[2/4] CBT Incremental backup (parent=%s, changed=%s)...\n",
+			prevCBT.BackupID, formatBytes(grandTotal))
+	} else {
+		session.SetChainMetadata("full", "", "raw-cbt")
+		fmt.Fprintf(os.Stderr, "[2/4] CBT Full backup (allocated=%s)...\n", formatBytes(grandTotal))
+	}
+
+	var processedOffset int64
+	for idx, p := range plans {
+		mDisk := repo.ManifestDisk{
+			Key:           p.disk.Key,
+			Label:         p.disk.Label,
+			FileName:      p.disk.FileName,
+			CapacityBytes: p.disk.CapacityBytes,
+			ChangeID:      p.newChange,
+		}
+		fmt.Fprintf(os.Stderr, "  -> %s: %d CBT extent(s), %s (changeId=%s)\n",
+			p.disk.Label, len(p.extents), formatBytes(p.totalBytes), p.newChange)
+
+		for _, ext := range p.extents {
+			rc, err := drv.OpenDatastoreRange(ctx, p.dsName, p.flatPath, ext.Offset, ext.Length)
+			if err != nil {
+				return true, err
+			}
+			wrapped := newControlledProgressReader(rc, ctrl, idx, p.disk.Label, processedOffset, max(grandTotal, 1))
+			n, wErr := session.WriteExtent(&mDisk, ext.Offset, wrapped)
+			closeErr := rc.Close()
+			if wErr != nil {
+				return true, wErr
+			}
+			if closeErr != nil {
+				return true, closeErr
+			}
+			processedOffset += n
+		}
+		session.AddDiskRecord(mDisk)
+	}
+
+	return true, nil
+}
+
+func runStreamFullBackup(
+	ctx context.Context,
+	drv *vadp.Driver,
+	ctrl *jobController,
+	vmInfo driver.VMInfo,
+	snap driver.SnapshotRef,
+	session *repo.BackupSession,
+) error {
+	session.SetChainMetadata("full", "", "stream-vmdk")
 	estimatedTotal := vmInfo.CommittedB
 	if estimatedTotal <= 0 {
 		estimatedTotal = vmInfo.TotalDiskB
@@ -178,7 +384,7 @@ func runBackup(args []string) error {
 	var processedOffset int64
 
 	fmt.Fprintf(os.Stderr, "[2/4] Streaming disks via HttpNfcLease -> FastCDC -> Zstd -> AES-GCM...\n")
-	err = drv.ExportSnapshotDisks(ctx, vmInfo.MoRef, snap, func(idx int, itemPath string, reportedBytes int64, body io.Reader) error {
+	return drv.ExportSnapshotDisks(ctx, vmInfo.MoRef, snap, func(idx int, itemPath string, reportedBytes int64, body io.Reader) error {
 		var diskKey int32
 		var label, fileName string
 		var capBytes int64
@@ -209,33 +415,20 @@ func runBackup(args []string) error {
 			formatBytes(diskMeta.StreamBytes), len(diskMeta.Chunks), diskMeta.StreamSHA256[:12])
 		return nil
 	})
-	if err != nil {
-		return err
-	}
+}
 
-	fmt.Fprintf(os.Stderr, "[3/4] Committing pack & encrypted manifest...\n")
-	manifest, stats, err := session.Commit()
-	if err != nil {
-		return err
+func parseDatastoreVMDK(vmdkPath string) (dsName, relPath string, ok bool) {
+	if !strings.HasPrefix(vmdkPath, "[") {
+		return "", "", false
 	}
-	committed = true
-
-	if *asJSON {
-		out := struct {
-			Manifest repo.BackupManifest `json:"manifest"`
-			Stats    repo.BackupStats    `json:"stats"`
-		}{Manifest: manifest, Stats: stats}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(out)
+	end := strings.Index(vmdkPath, "]")
+	if end <= 1 {
+		return "", "", false
 	}
-
-	fmt.Printf("Backup ID     : %s\n", stats.BackupID)
-	fmt.Printf("VM            : %s (%s)\n", manifest.VMName, manifest.VMMoRef)
-	fmt.Printf("Raw Stream    : %s (%d chunks)\n", formatBytes(stats.RawBytes), stats.TotalChunks)
-	fmt.Printf("Stored Packs  : %s (%d unique, %d deduped)\n",
-		formatBytes(stats.StoredBytes), stats.UniqueChunks, stats.DedupedChunks)
-	return nil
+	dsName = vmdkPath[1:end]
+	relPath = strings.TrimSpace(vmdkPath[end+1:])
+	relPath = strings.TrimPrefix(relPath, "/")
+	return dsName, relPath, relPath != ""
 }
 
 func runRestore(args []string) error {
@@ -243,7 +436,7 @@ func runRestore(args []string) error {
 	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
 	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
 	backupID := fs.String("backup-id", "", "backup ID to restore")
-	outDir := fs.String("out", "", "output directory for restored VMDK stream files")
+	outDir := fs.String("out", "", "output directory for restored VMDK files")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -268,22 +461,17 @@ func runRestore(args []string) error {
 
 	for idx, d := range manifest.Disks {
 		outName := fmt.Sprintf("disk-%d.vmdk", idx)
+		if manifest.DiskFormat == "raw-cbt" {
+			outName = fmt.Sprintf("disk-%d-flat.vmdk", idx)
+		}
 		outPath := filepath.Join(*outDir, outName)
-		f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
-		if err != nil {
-			return err
-		}
 
-		restored, err := r.RestoreDisk(*backupID, idx, f)
-		closeErr := f.Close()
+		restored, err := r.RestoreDiskToFile(*backupID, idx, outPath)
 		if err != nil {
 			return err
 		}
-		if closeErr != nil {
-			return closeErr
-		}
-		fmt.Printf("Restored %s -> %s (%s, sha256=%s... verified)\n",
-			d.Label, outPath, formatBytes(restored.StreamBytes), restored.StreamSHA256[:12])
+		fmt.Printf("Restored %s -> %s (format=%s, data=%s, capacity=%s verified)\n",
+			d.Label, outPath, manifest.DiskFormat, formatBytes(restored.StreamBytes), formatBytes(restored.CapacityBytes))
 	}
 	return nil
 }

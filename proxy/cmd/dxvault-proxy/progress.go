@@ -47,12 +47,16 @@ func (jc *jobController) startStdinListener() {
 			case "resume":
 				jc.setPaused(false)
 			case "cancel":
-				jc.setPaused(false)
-				jc.cancel()
+				jc.Cancel()
 				return
 			}
 		}
 	}()
+}
+
+func (jc *jobController) Cancel() {
+	jc.cancel()
+	jc.setPaused(false)
 }
 
 func (jc *jobController) setPaused(p bool) {

@@ -286,11 +286,17 @@ function renderJobs() {
       actionsHtml = `${logBtn}<button class="btn btn-danger btn-sm" onclick="deleteJob('${j.id}')">Sil</button>`;
     }
 
+    const typeBadge = j.backupType === "incremental"
+      ? `<span class="badge badge-ok" style="margin-left:4px;">CBT Inc</span>`
+      : j.backupType === "full"
+      ? `<span class="badge badge-muted" style="margin-left:4px;">Full</span>`
+      : "";
+
     return `
       <tr>
         <td><strong>${esc(j.vmName)}</strong> <span class="muted">(${esc(j.vmMoRef)})</span></td>
         <td>${esc(j.targetName)} &rarr; ${esc(j.repositoryName)}</td>
-        <td>${st}</td>
+        <td>${st}${typeBadge}</td>
         <td>${middleHtml}</td>
         <td><code>${esc(j.backupId || "-")}</code></td>
         <td>${formatTime(j.startedUtc)}</td>
@@ -343,9 +349,12 @@ function renderRepoBackups() {
   body.innerHTML = state.repoBackups.map((b) => {
     const disks = b.disks || [];
     const total = disks.reduce((acc, d) => acc + (d.stream_bytes || 0), 0);
+    const kind = b.backup_type === "incremental"
+      ? `<span class="badge badge-ok">Incremental</span>`
+      : `<span class="badge badge-muted">Full</span>`;
     return `
       <tr>
-        <td><code>${esc(b.backup_id)}</code></td>
+        <td><code>${esc(b.backup_id)}</code> ${kind}</td>
         <td><strong>${esc(b.vm_name)}</strong> <span class="muted">(${esc(b.vm_moref)})</span></td>
         <td>${formatTime(b.created_utc)}</td>
         <td>${disks.length}</td>
@@ -576,6 +585,7 @@ $("backupForm").addEventListener("submit", async (e) => {
       vmMoRef: $("bVmMoRef").value,
       repositoryId: $("bRepoId").value,
       quiesce: $("bQuiesce").checked,
+      mode: $("bMode").value,
     };
     await api("/api/backups/start", { method: "POST", body: JSON.stringify(payload) });
     closeModal("backupModal");

@@ -166,7 +166,8 @@ public sealed record StartBackupRequest(
     string TargetId,
     string VmMoRef,
     string RepositoryId,
-    bool Quiesce = false
+    bool Quiesce = false,
+    string Mode = "cbt"
 );
 
 public sealed record RestoreRequest(
@@ -184,6 +185,7 @@ public sealed record BackupJobDto(
     string RepositoryId,
     string RepositoryName,
     string Status,
+    string BackupType,
     double ProgressPercent,
     long BytesProcessed,
     long TotalBytes,
@@ -221,6 +223,9 @@ public sealed record ProxyManifestDisk(
 public sealed record ProxyBackupManifest(
     [property: JsonPropertyName("backup_id")] string BackupId,
     [property: JsonPropertyName("created_utc")] string CreatedUtc,
+    [property: JsonPropertyName("backup_type")] string? BackupType,
+    [property: JsonPropertyName("parent_backup_id")] string? ParentBackupId,
+    [property: JsonPropertyName("disk_format")] string? DiskFormat,
     [property: JsonPropertyName("target_endpoint")] string TargetEndpoint,
     [property: JsonPropertyName("vm_name")] string VmName,
     [property: JsonPropertyName("vm_moref")] string VmMoRef,
