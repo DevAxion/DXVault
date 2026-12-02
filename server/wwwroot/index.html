@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DXVault — VM Backup Control Plane</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">DX</div>
+        <div>
+          <div class="brand-name">DXVault</div>
+          <div class="brand-sub">VM Backup Console</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-tab="targets">
+          <span>vCenter / ESXi</span>
+          <span class="nav-pill" id="navTargetsCount">0</span>
+        </button>
+        <button class="nav-item" data-tab="vms">
+          <span>VM Inventory</span>
+          <span class="nav-pill" id="navVmsCount">0</span>
+        </button>
+        <button class="nav-item" data-tab="hosts">
+          <span>Hostlar &amp; Lisenziya</span>
+          <span class="nav-pill" id="navHostsCount">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="muted">Proxy: <code>dxvault-proxy</code></div>
+        <div class="muted">Server: <code>.NET 10</code></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">vCenter / ESXi Bağlantıları</h1>
+          <p class="muted" id="pageSub">İstədiyiniz qədər vCenter və standalone ESXi əlavə edib sinxronlaşdırın</p>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-secondary" id="btnSyncAll">Hamısını Sinxronlaşdır</button>
+          <button class="btn btn-primary" id="btnAddTarget">+ vCenter / ESXi Əlavə Et</button>
+        </div>
+      </header>
+
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Targets (vCenter / ESXi)</div>
+          <div class="kpi-val" id="kpiTargets">0 / 0</div>
+          <div class="kpi-sub">Qoşulu / Cəmi</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">ESXi Hostlar</div>
+          <div class="kpi-val" id="kpiHosts">0</div>
+          <div class="kpi-sub">Aşkarlanan host</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Virtual Maşınlar</div>
+          <div class="kpi-val" id="kpiVms">0</div>
+          <div class="kpi-sub" id="kpiVmsSub">0 işlək • 0 CBT</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Ümumi Disk Həcmi</div>
+          <div class="kpi-val" id="kpiDisk">0 B</div>
+          <div class="kpi-sub" id="kpiDiskSub">İstifadə: 0 B</div>
+        </div>
+      </section>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB: TARGETS -->
+      <section id="tab-targets" class="tab-panel active">
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ad</th>
+                  <th>Endpoint</th>
+                  <th>Növ / Versiya</th>
+                  <th>API / CBT</th>
+                  <th>Host / VM</th>
+                  <th>Status</th>
+                  <th>Son Sinxron</th>
+                  <th class="right">Əməliyyat</th>
+                </tr>
+              </thead>
+              <tbody id="targetsBody"></tbody>
+            </table>
+          </div>
+          <div id="targetsEmpty" class="empty hidden">
+            Hələ heç bir vCenter və ya ESXi əlavə edilməyib. Yuxarıdan <strong>+ vCenter / ESXi Əlavə Et</strong> düyməsini sıxın.
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: VMs -->
+      <section id="tab-vms" class="tab-panel">
+        <div class="toolbar">
+          <input type="search" id="vmSearch" placeholder="VM adı, OS və ya datastore axtar..." />
+          <select id="vmTargetFilter">
+            <option value="">Bütün vCenter / ESXi-lər</option>
+          </select>
+          <select id="vmPowerFilter">
+            <option value="">Bütün Power State</option>
+            <option value="poweredOn">poweredOn</option>
+            <option value="poweredOff">poweredOff</option>
+            <option value="suspended">suspended</option>
+          </select>
+          <select id="vmCbtFilter">
+            <option value="">CBT: Hamısı</option>
+            <option value="true">CBT: Aktiv</option>
+            <option value="false">CBT: Bağlı</option>
+          </select>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>VM Adı</th>
+                  <th>Target</th>
+                  <th>Power</th>
+                  <th>CBT</th>
+                  <th>Snapshot</th>
+                  <th>Disklər</th>
+                  <th>Provisioned</th>
+                  <th>Committed</th>
+                </tr>
+              </thead>
+              <tbody id="vmsBody"></tbody>
+            </table>
+          </div>
+          <div id="vmsEmpty" class="empty hidden">
+            Göstəriləcək VM tapılmadı.
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: HOSTS -->
+      <section id="tab-hosts" class="tab-panel">
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Host</th>
+                  <th>Target</th>
+                  <th>Məhsul</th>
+                  <th>State</th>
+                  <th>API Mode</th>
+                  <th>Lisenziya / Qeyd</th>
+                </tr>
+              </thead>
+              <tbody id="hostsBody"></tbody>
+            </table>
+          </div>
+          <div id="hostsEmpty" class="empty hidden">
+            Host tapılmadı. Əvvəlcə target əlavə edib sinxronlaşdırın.
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: ADD / EDIT TARGET -->
+  <div id="targetModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="modalTitle">Yeni vCenter / ESXi Əlavə Et</h2>
+        <button class="icon-btn" id="btnCloseModal">&times;</button>
+      </div>
+      <form id="targetForm">
+        <input type="hidden" id="fId" />
+        <label>
+          <span>Ad (məs. Prod-vCenter və ya ESXi-03)</span>
+          <input type="text" id="fName" required placeholder="ESXi-03" />
+        </label>
+        <label>
+          <span>Endpoint (IP və ya URL)</span>
+          <input type="text" id="fEndpoint" required placeholder="10.30.11.12 və ya https://vcenter.local/sdk" />
+        </label>
+        <div class="grid-2">
+          <label>
+            <span>İstifadəçi adı</span>
+            <input type="text" id="fUsername" required placeholder="root" />
+          </label>
+          <label>
+            <span>Şifrə <small id="pwdHint" class="muted"></small></span>
+            <input type="password" id="fPassword" placeholder="••••••••" />
+          </label>
+        </div>
+        <label class="checkbox">
+          <input type="checkbox" id="fInsecure" checked />
+          <span>Self-signed SSL sertifikatını qəbul et (--insecure)</span>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="btnCancelModal">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveTarget">Yadda saxla və Test et</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: VM DISK DETAILS -->
+  <div id="vmModal" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <h2 id="vmModalTitle">VM Disk Detalları</h2>
+        <button class="icon-btn" id="btnCloseVmModal">&times;</button>
+      </div>
+      <div id="vmModalMeta" class="vm-meta"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Disk</th>
+              <th>Ölçü</th>
+              <th>Thin</th>
+              <th>Mode</th>
+              <th>CBT Change ID</th>
+              <th>VMDK Faylı</th>
+            </tr>
+          </thead>
+          <tbody id="vmDisksBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

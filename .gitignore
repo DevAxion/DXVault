@@ -17,6 +17,8 @@ obj/
 .vs/
 *.user
 
-# Local test secrets / env
+# Local test secrets / env & runtime DB
 .env
 *.local.json
+server/data/
+

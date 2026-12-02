@@ -1,0 +1,148 @@
+using System.Text.Json.Serialization;
+
+namespace DXVault.Server.Models;
+
+// === Proxy JSON contract (matches Go proxy/internal/driver/driver.go) ===
+
+public sealed record ProxyDriverCapabilities(
+    [property: JsonPropertyName("supports_api_write")] bool SupportsApiWrite,
+    [property: JsonPropertyName("supports_cbt")] bool SupportsCbt,
+    [property: JsonPropertyName("transport_modes")] List<string> TransportModes
+);
+
+public sealed record ProxyLicenseSummary(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("edition_key")] string EditionKey,
+    [property: JsonPropertyName("license_key_masked")] string LicenseKeyMasked,
+    [property: JsonPropertyName("total")] int Total,
+    [property: JsonPropertyName("used")] int Used,
+    [property: JsonPropertyName("features")] List<string>? Features
+);
+
+public sealed record ProxyHostInfo(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("moref")] string MoRef,
+    [property: JsonPropertyName("product")] string Product,
+    [property: JsonPropertyName("version")] string Version,
+    [property: JsonPropertyName("build")] string Build,
+    [property: JsonPropertyName("connection_state")] string ConnectionState,
+    [property: JsonPropertyName("api_read_only")] bool ApiReadOnly,
+    [property: JsonPropertyName("read_only_reason")] string? ReadOnlyReason,
+    [property: JsonPropertyName("licenses")] List<ProxyLicenseSummary>? Licenses
+);
+
+public sealed record ProxyDiskInfo(
+    [property: JsonPropertyName("key")] int Key,
+    [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("file_name")] string FileName,
+    [property: JsonPropertyName("capacity_bytes")] long CapacityBytes,
+    [property: JsonPropertyName("thin_provisioned")] bool ThinProvisioned,
+    [property: JsonPropertyName("disk_mode")] string? DiskMode,
+    [property: JsonPropertyName("change_id")] string? ChangeId
+);
+
+public sealed record ProxyVmInfo(
+    [property: JsonPropertyName("moref")] string MoRef,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("instance_uuid")] string? InstanceUuid,
+    [property: JsonPropertyName("guest_os")] string? GuestOs,
+    [property: JsonPropertyName("power_state")] string PowerState,
+    [property: JsonPropertyName("cbt_enabled")] bool CbtEnabled,
+    [property: JsonPropertyName("has_snapshot")] bool HasSnapshot,
+    [property: JsonPropertyName("host_moref")] string? HostMoRef,
+    [property: JsonPropertyName("committed_bytes")] long CommittedBytes,
+    [property: JsonPropertyName("uncommitted_bytes")] long UncommittedBytes,
+    [property: JsonPropertyName("total_disk_bytes")] long TotalDiskBytes,
+    [property: JsonPropertyName("disks")] List<ProxyDiskInfo>? Disks
+);
+
+public sealed record ProxyInventoryReport(
+    [property: JsonPropertyName("api_type")] string ApiType,
+    [property: JsonPropertyName("api_version")] string ApiVersion,
+    [property: JsonPropertyName("product_name")] string ProductName,
+    [property: JsonPropertyName("capabilities")] ProxyDriverCapabilities Capabilities,
+    [property: JsonPropertyName("hosts")] List<ProxyHostInfo>? Hosts,
+    [property: JsonPropertyName("vms")] List<ProxyVmInfo>? Vms
+);
+
+// === Control Plane Entities & API DTOs ===
+
+public sealed record TargetCreateRequest(
+    string Name,
+    string Endpoint,
+    string Username,
+    string Password,
+    bool InsecureTls = true
+);
+
+public sealed record TargetUpdateRequest(
+    string Name,
+    string Endpoint,
+    string Username,
+    string? Password,
+    bool InsecureTls = true
+);
+
+public sealed record TargetDto(
+    string Id,
+    string Name,
+    string Endpoint,
+    string Username,
+    bool InsecureTls,
+    string ApiType,
+    string ApiVersion,
+    string ProductName,
+    bool ApiReadOnly,
+    bool SupportsCbt,
+    string Status,
+    string? LastError,
+    string? LastSyncedUtc,
+    string CreatedUtc,
+    int HostCount,
+    int VmCount
+);
+
+public sealed record HostDto(
+    string Id,
+    string TargetId,
+    string TargetName,
+    string MoRef,
+    string Name,
+    string Product,
+    string Version,
+    string Build,
+    string ConnectionState,
+    bool ApiReadOnly,
+    string? ReadOnlyReason,
+    string LicenseSummary
+);
+
+public sealed record VmDto(
+    string Id,
+    string TargetId,
+    string TargetName,
+    string MoRef,
+    string Name,
+    string? InstanceUuid,
+    string? GuestOs,
+    string PowerState,
+    bool CbtEnabled,
+    bool HasSnapshot,
+    string? HostMoRef,
+    long CommittedBytes,
+    long UncommittedBytes,
+    long TotalDiskBytes,
+    List<ProxyDiskInfo> Disks,
+    string SyncedUtc
+);
+
+public sealed record DashboardSummaryDto(
+    int TotalTargets,
+    int ConnectedTargets,
+    int TotalHosts,
+    int TotalVms,
+    int PoweredOnVms,
+    int CbtEnabledVms,
+    long TotalProvisionedBytes,
+    long TotalCommittedBytes
+);

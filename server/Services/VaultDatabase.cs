@@ -1,0 +1,492 @@
+using System.Text.Json;
+using DXVault.Server.Models;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Data.Sqlite;
+
+namespace DXVault.Server.Services;
+
+public sealed record TargetSecretRecord(
+    string Id,
+    string Name,
+    string Endpoint,
+    string Username,
+    string PlainPassword,
+    bool InsecureTls
+);
+
+public sealed class VaultDatabase
+{
+    private readonly string _connectionString;
+    private readonly IDataProtector _protector;
+
+    public VaultDatabase(IConfiguration configuration, IHostEnvironment env, IDataProtectionProvider dataProtectionProvider)
+    {
+        var dataRel = configuration["DXVault:DataDirectory"] ?? "data";
+        var dataDir = Path.IsPathRooted(dataRel) ? dataRel : Path.Combine(env.ContentRootPath, dataRel);
+        Directory.CreateDirectory(dataDir);
+
+        var dbPath = Path.Combine(dataDir, "dxvault.db");
+        _connectionString = new SqliteConnectionStringBuilder { DataSource = dbPath }.ToString();
+        _protector = dataProtectionProvider.CreateProtector("DXVault.TargetCredentials.v1");
+
+        InitializeSchema();
+    }
+
+    private SqliteConnection OpenConnection()
+    {
+        var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var pragma = conn.CreateCommand();
+        pragma.CommandText = "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;";
+        pragma.ExecuteNonQuery();
+        return conn;
+    }
+
+    private void InitializeSchema()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS hypervisor_targets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                username TEXT NOT NULL,
+                protected_password TEXT NOT NULL,
+                insecure_tls INTEGER NOT NULL DEFAULT 1,
+                api_type TEXT NOT NULL DEFAULT '',
+                api_version TEXT NOT NULL DEFAULT '',
+                product_name TEXT NOT NULL DEFAULT '',
+                api_read_only INTEGER NOT NULL DEFAULT 0,
+                supports_cbt INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'Pending',
+                last_error TEXT,
+                last_synced_utc TEXT,
+                created_utc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS hosts (
+                id TEXT PRIMARY KEY,
+                target_id TEXT NOT NULL REFERENCES hypervisor_targets(id) ON DELETE CASCADE,
+                moref TEXT NOT NULL,
+                name TEXT NOT NULL,
+                product TEXT NOT NULL DEFAULT '',
+                version TEXT NOT NULL DEFAULT '',
+                build TEXT NOT NULL DEFAULT '',
+                connection_state TEXT NOT NULL DEFAULT '',
+                api_read_only INTEGER NOT NULL DEFAULT 0,
+                read_only_reason TEXT,
+                license_summary TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS vms (
+                id TEXT PRIMARY KEY,
+                target_id TEXT NOT NULL REFERENCES hypervisor_targets(id) ON DELETE CASCADE,
+                moref TEXT NOT NULL,
+                name TEXT NOT NULL,
+                instance_uuid TEXT,
+                guest_os TEXT,
+                power_state TEXT NOT NULL,
+                cbt_enabled INTEGER NOT NULL DEFAULT 0,
+                has_snapshot INTEGER NOT NULL DEFAULT 0,
+                host_moref TEXT,
+                committed_bytes INTEGER NOT NULL DEFAULT 0,
+                uncommitted_bytes INTEGER NOT NULL DEFAULT 0,
+                total_disk_bytes INTEGER NOT NULL DEFAULT 0,
+                disks_json TEXT NOT NULL DEFAULT '[]',
+                synced_utc TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_hosts_target ON hosts(target_id);
+            CREATE INDEX IF NOT EXISTS idx_vms_target ON vms(target_id);
+            CREATE INDEX IF NOT EXISTS idx_vms_name ON vms(name);
+            """;
+        cmd.ExecuteNonQuery();
+    }
+
+    public TargetDto CreateTarget(TargetCreateRequest req)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow.ToString("O");
+        var protectedPwd = _protector.Protect(req.Password ?? string.Empty);
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO hypervisor_targets (id, name, endpoint, username, protected_password, insecure_tls, status, created_utc)
+            VALUES ($id, $name, $endpoint, $username, $pwd, $insecure, 'Pending', $created);
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$name", req.Name.Trim());
+        cmd.Parameters.AddWithValue("$endpoint", req.Endpoint.Trim());
+        cmd.Parameters.AddWithValue("$username", req.Username.Trim());
+        cmd.Parameters.AddWithValue("$pwd", protectedPwd);
+        cmd.Parameters.AddWithValue("$insecure", req.InsecureTls ? 1 : 0);
+        cmd.Parameters.AddWithValue("$created", now);
+        cmd.ExecuteNonQuery();
+
+        return GetTargetById(id)!;
+    }
+
+    public TargetDto? UpdateTarget(string id, TargetUpdateRequest req)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+
+        if (!string.IsNullOrEmpty(req.Password))
+        {
+            var protectedPwd = _protector.Protect(req.Password);
+            cmd.CommandText = """
+                UPDATE hypervisor_targets
+                SET name = $name, endpoint = $endpoint, username = $username,
+                    protected_password = $pwd, insecure_tls = $insecure
+                WHERE id = $id;
+                """;
+            cmd.Parameters.AddWithValue("$pwd", protectedPwd);
+        }
+        else
+        {
+            cmd.CommandText = """
+                UPDATE hypervisor_targets
+                SET name = $name, endpoint = $endpoint, username = $username,
+                    insecure_tls = $insecure
+                WHERE id = $id;
+                """;
+        }
+
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$name", req.Name.Trim());
+        cmd.Parameters.AddWithValue("$endpoint", req.Endpoint.Trim());
+        cmd.Parameters.AddWithValue("$username", req.Username.Trim());
+        cmd.Parameters.AddWithValue("$insecure", req.InsecureTls ? 1 : 0);
+
+        return cmd.ExecuteNonQuery() == 0 ? null : GetTargetById(id);
+    }
+
+    public bool DeleteTarget(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM hypervisor_targets WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public TargetSecretRecord? GetTargetSecret(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, endpoint, username, protected_password, insecure_tls
+            FROM hypervisor_targets WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) return null;
+
+        var protectedPwd = reader.GetString(4);
+        var plainPwd = string.IsNullOrEmpty(protectedPwd) ? string.Empty : _protector.Unprotect(protectedPwd);
+
+        return new TargetSecretRecord(
+            Id: reader.GetString(0),
+            Name: reader.GetString(1),
+            Endpoint: reader.GetString(2),
+            Username: reader.GetString(3),
+            PlainPassword: plainPwd,
+            InsecureTls: reader.GetInt64(5) == 1
+        );
+    }
+
+    public List<TargetDto> ListTargets()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT t.id, t.name, t.endpoint, t.username, t.insecure_tls,
+                   t.api_type, t.api_version, t.product_name, t.api_read_only,
+                   t.supports_cbt, t.status, t.last_error, t.last_synced_utc, t.created_utc,
+                   (SELECT COUNT(*) FROM hosts h WHERE h.target_id = t.id) AS host_count,
+                   (SELECT COUNT(*) FROM vms v WHERE v.target_id = t.id) AS vm_count
+            FROM hypervisor_targets t
+            ORDER BY LOWER(t.name);
+            """;
+        using var reader = cmd.ExecuteReader();
+        var list = new List<TargetDto>();
+        while (reader.Read())
+        {
+            list.Add(ReadTargetDto(reader));
+        }
+        return list;
+    }
+
+    public TargetDto? GetTargetById(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT t.id, t.name, t.endpoint, t.username, t.insecure_tls,
+                   t.api_type, t.api_version, t.product_name, t.api_read_only,
+                   t.supports_cbt, t.status, t.last_error, t.last_synced_utc, t.created_utc,
+                   (SELECT COUNT(*) FROM hosts h WHERE h.target_id = t.id) AS host_count,
+                   (SELECT COUNT(*) FROM vms v WHERE v.target_id = t.id) AS vm_count
+            FROM hypervisor_targets t
+            WHERE t.id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? ReadTargetDto(reader) : null;
+    }
+
+    public void SaveTargetSyncSuccess(string targetId, ProxyInventoryReport report)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        using (var upd = conn.CreateCommand())
+        {
+            upd.Transaction = tx;
+            upd.CommandText = """
+                UPDATE hypervisor_targets
+                SET api_type = $apiType,
+                    api_version = $apiVersion,
+                    product_name = $productName,
+                    api_read_only = $readOnly,
+                    supports_cbt = $cbt,
+                    status = 'Connected',
+                    last_error = NULL,
+                    last_synced_utc = $synced
+                WHERE id = $id;
+                """;
+            upd.Parameters.AddWithValue("$id", targetId);
+            upd.Parameters.AddWithValue("$apiType", report.ApiType ?? string.Empty);
+            upd.Parameters.AddWithValue("$apiVersion", report.ApiVersion ?? string.Empty);
+            upd.Parameters.AddWithValue("$productName", report.ProductName ?? string.Empty);
+            upd.Parameters.AddWithValue("$readOnly", report.Capabilities.SupportsApiWrite ? 0 : 1);
+            upd.Parameters.AddWithValue("$cbt", report.Capabilities.SupportsCbt ? 1 : 0);
+            upd.Parameters.AddWithValue("$synced", now);
+            upd.ExecuteNonQuery();
+        }
+
+        using (var delH = conn.CreateCommand())
+        {
+            delH.Transaction = tx;
+            delH.CommandText = "DELETE FROM hosts WHERE target_id = $id;";
+            delH.Parameters.AddWithValue("$id", targetId);
+            delH.ExecuteNonQuery();
+        }
+
+        foreach (var h in report.Hosts ?? [])
+        {
+            var licText = h.Licenses is { Count: > 0 }
+                ? string.Join("; ", h.Licenses.Select(l => $"{l.Name} ({l.EditionKey})"))
+                : string.Empty;
+
+            using var insH = conn.CreateCommand();
+            insH.Transaction = tx;
+            insH.CommandText = """
+                INSERT INTO hosts (id, target_id, moref, name, product, version, build, connection_state, api_read_only, read_only_reason, license_summary)
+                VALUES ($id, $targetId, $moref, $name, $product, $version, $build, $state, $ro, $reason, $lic);
+                """;
+            insH.Parameters.AddWithValue("$id", $"{targetId}:{h.MoRef}");
+            insH.Parameters.AddWithValue("$targetId", targetId);
+            insH.Parameters.AddWithValue("$moref", h.MoRef);
+            insH.Parameters.AddWithValue("$name", h.Name);
+            insH.Parameters.AddWithValue("$product", h.Product ?? string.Empty);
+            insH.Parameters.AddWithValue("$version", h.Version ?? string.Empty);
+            insH.Parameters.AddWithValue("$build", h.Build ?? string.Empty);
+            insH.Parameters.AddWithValue("$state", h.ConnectionState ?? string.Empty);
+            insH.Parameters.AddWithValue("$ro", h.ApiReadOnly ? 1 : 0);
+            insH.Parameters.AddWithValue("$reason", (object?)h.ReadOnlyReason ?? DBNull.Value);
+            insH.Parameters.AddWithValue("$lic", licText);
+            insH.ExecuteNonQuery();
+        }
+
+        using (var delV = conn.CreateCommand())
+        {
+            delV.Transaction = tx;
+            delV.CommandText = "DELETE FROM vms WHERE target_id = $id;";
+            delV.Parameters.AddWithValue("$id", targetId);
+            delV.ExecuteNonQuery();
+        }
+
+        foreach (var vm in report.Vms ?? [])
+        {
+            var disksJson = JsonSerializer.Serialize(vm.Disks ?? []);
+            using var insV = conn.CreateCommand();
+            insV.Transaction = tx;
+            insV.CommandText = """
+                INSERT INTO vms (id, target_id, moref, name, instance_uuid, guest_os, power_state, cbt_enabled, has_snapshot, host_moref, committed_bytes, uncommitted_bytes, total_disk_bytes, disks_json, synced_utc)
+                VALUES ($id, $targetId, $moref, $name, $uuid, $guest, $power, $cbt, $snap, $hostRef, $comm, $uncomm, $total, $disks, $synced);
+                """;
+            insV.Parameters.AddWithValue("$id", $"{targetId}:{vm.MoRef}");
+            insV.Parameters.AddWithValue("$targetId", targetId);
+            insV.Parameters.AddWithValue("$moref", vm.MoRef);
+            insV.Parameters.AddWithValue("$name", vm.Name);
+            insV.Parameters.AddWithValue("$uuid", (object?)vm.InstanceUuid ?? DBNull.Value);
+            insV.Parameters.AddWithValue("$guest", (object?)vm.GuestOs ?? DBNull.Value);
+            insV.Parameters.AddWithValue("$power", vm.PowerState);
+            insV.Parameters.AddWithValue("$cbt", vm.CbtEnabled ? 1 : 0);
+            insV.Parameters.AddWithValue("$snap", vm.HasSnapshot ? 1 : 0);
+            insV.Parameters.AddWithValue("$hostRef", (object?)vm.HostMoRef ?? DBNull.Value);
+            insV.Parameters.AddWithValue("$comm", vm.CommittedBytes);
+            insV.Parameters.AddWithValue("$uncomm", vm.UncommittedBytes);
+            insV.Parameters.AddWithValue("$total", vm.TotalDiskBytes);
+            insV.Parameters.AddWithValue("$disks", disksJson);
+            insV.Parameters.AddWithValue("$synced", now);
+            insV.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+    }
+
+    public void SaveTargetSyncError(string targetId, string errorMessage)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE hypervisor_targets
+            SET status = 'Error',
+                last_error = $err
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", targetId);
+        cmd.Parameters.AddWithValue("$err", errorMessage);
+        cmd.ExecuteNonQuery();
+    }
+
+    public List<HostDto> ListHosts(string? targetId = null)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT h.id, h.target_id, t.name, h.moref, h.name, h.product, h.version, h.build,
+                   h.connection_state, h.api_read_only, h.read_only_reason, h.license_summary
+            FROM hosts h
+            JOIN hypervisor_targets t ON t.id = h.target_id
+            WHERE ($targetId IS NULL OR h.target_id = $targetId)
+            ORDER BY LOWER(t.name), LOWER(h.name);
+            """;
+        cmd.Parameters.AddWithValue("$targetId", string.IsNullOrWhiteSpace(targetId) ? DBNull.Value : targetId);
+        using var reader = cmd.ExecuteReader();
+        var list = new List<HostDto>();
+        while (reader.Read())
+        {
+            list.Add(new HostDto(
+                Id: reader.GetString(0),
+                TargetId: reader.GetString(1),
+                TargetName: reader.GetString(2),
+                MoRef: reader.GetString(3),
+                Name: reader.GetString(4),
+                Product: reader.GetString(5),
+                Version: reader.GetString(6),
+                Build: reader.GetString(7),
+                ConnectionState: reader.GetString(8),
+                ApiReadOnly: reader.GetInt64(9) == 1,
+                ReadOnlyReason: reader.IsDBNull(10) ? null : reader.GetString(10),
+                LicenseSummary: reader.GetString(11)
+            ));
+        }
+        return list;
+    }
+
+    public List<VmDto> ListVms(string? targetId = null, string? search = null, string? powerState = null, bool? cbtOnly = null)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT v.id, v.target_id, t.name, v.moref, v.name, v.instance_uuid, v.guest_os,
+                   v.power_state, v.cbt_enabled, v.has_snapshot, v.host_moref,
+                   v.committed_bytes, v.uncommitted_bytes, v.total_disk_bytes, v.disks_json, v.synced_utc
+            FROM vms v
+            JOIN hypervisor_targets t ON t.id = v.target_id
+            WHERE ($targetId IS NULL OR v.target_id = $targetId)
+              AND ($powerState IS NULL OR LOWER(v.power_state) = LOWER($powerState))
+              AND ($cbt IS NULL OR v.cbt_enabled = $cbt)
+              AND ($search IS NULL OR LOWER(v.name) LIKE $searchLike OR LOWER(COALESCE(v.guest_os, '')) LIKE $searchLike OR LOWER(v.disks_json) LIKE $searchLike)
+            ORDER BY LOWER(t.name), LOWER(v.name);
+            """;
+        cmd.Parameters.AddWithValue("$targetId", string.IsNullOrWhiteSpace(targetId) ? DBNull.Value : targetId);
+        cmd.Parameters.AddWithValue("$powerState", string.IsNullOrWhiteSpace(powerState) ? DBNull.Value : powerState);
+        cmd.Parameters.AddWithValue("$cbt", cbtOnly.HasValue ? (cbtOnly.Value ? 1 : 0) : DBNull.Value);
+
+        var hasSearch = !string.IsNullOrWhiteSpace(search);
+        cmd.Parameters.AddWithValue("$search", hasSearch ? search!.Trim() : DBNull.Value);
+        cmd.Parameters.AddWithValue("$searchLike", hasSearch ? $"%{search!.Trim().ToLowerInvariant()}%" : DBNull.Value);
+
+        using var reader = cmd.ExecuteReader();
+        var list = new List<VmDto>();
+        while (reader.Read())
+        {
+            var disksJson = reader.GetString(14);
+            var disks = JsonSerializer.Deserialize<List<ProxyDiskInfo>>(disksJson) ?? [];
+            list.Add(new VmDto(
+                Id: reader.GetString(0),
+                TargetId: reader.GetString(1),
+                TargetName: reader.GetString(2),
+                MoRef: reader.GetString(3),
+                Name: reader.GetString(4),
+                InstanceUuid: reader.IsDBNull(5) ? null : reader.GetString(5),
+                GuestOs: reader.IsDBNull(6) ? null : reader.GetString(6),
+                PowerState: reader.GetString(7),
+                CbtEnabled: reader.GetInt64(8) == 1,
+                HasSnapshot: reader.GetInt64(9) == 1,
+                HostMoRef: reader.IsDBNull(10) ? null : reader.GetString(10),
+                CommittedBytes: reader.GetInt64(11),
+                UncommittedBytes: reader.GetInt64(12),
+                TotalDiskBytes: reader.GetInt64(13),
+                Disks: disks,
+                SyncedUtc: reader.GetString(15)
+            ));
+        }
+        return list;
+    }
+
+    public DashboardSummaryDto GetSummary()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT
+                (SELECT COUNT(*) FROM hypervisor_targets),
+                (SELECT COUNT(*) FROM hypervisor_targets WHERE status = 'Connected'),
+                (SELECT COUNT(*) FROM hosts),
+                (SELECT COUNT(*) FROM vms),
+                (SELECT COUNT(*) FROM vms WHERE LOWER(power_state) = 'poweredon'),
+                (SELECT COUNT(*) FROM vms WHERE cbt_enabled = 1),
+                (SELECT COALESCE(SUM(total_disk_bytes), 0) FROM vms),
+                (SELECT COALESCE(SUM(committed_bytes), 0) FROM vms);
+            """;
+        using var reader = cmd.ExecuteReader();
+        reader.Read();
+        return new DashboardSummaryDto(
+            TotalTargets: reader.GetInt32(0),
+            ConnectedTargets: reader.GetInt32(1),
+            TotalHosts: reader.GetInt32(2),
+            TotalVms: reader.GetInt32(3),
+            PoweredOnVms: reader.GetInt32(4),
+            CbtEnabledVms: reader.GetInt32(5),
+            TotalProvisionedBytes: reader.GetInt64(6),
+            TotalCommittedBytes: reader.GetInt64(7)
+        );
+    }
+
+    private static TargetDto ReadTargetDto(SqliteDataReader r) => new(
+        Id: r.GetString(0),
+        Name: r.GetString(1),
+        Endpoint: r.GetString(2),
+        Username: r.GetString(3),
+        InsecureTls: r.GetInt64(4) == 1,
+        ApiType: r.GetString(5),
+        ApiVersion: r.GetString(6),
+        ProductName: r.GetString(7),
+        ApiReadOnly: r.GetInt64(8) == 1,
+        SupportsCbt: r.GetInt64(9) == 1,
+        Status: r.GetString(10),
+        LastError: r.IsDBNull(11) ? null : r.GetString(11),
+        LastSyncedUtc: r.IsDBNull(12) ? null : r.GetString(12),
+        CreatedUtc: r.GetString(13),
+        HostCount: r.GetInt32(14),
+        VmCount: r.GetInt32(15)
+    );
+}
