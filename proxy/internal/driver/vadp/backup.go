@@ -299,3 +299,77 @@ func isNotSupportedErr(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "not supported on the object") || strings.Contains(msg, "notsupported")
 }
+
+// CleanupVM cancels any running cancelable tasks for the VM and removes leftover dxvault-* snapshots.
+func (d *Driver) CleanupVM(ctx context.Context, vmID string) ([]string, error) {
+	if err := d.ensureConnected(); err != nil {
+		return nil, err
+	}
+
+	var actions []string
+
+	// 1. Inspect recent tasks on TaskManager for running tasks targeting this VM.
+	if d.client.ServiceContent.TaskManager != nil {
+		var tm mo.TaskManager
+		if err := d.client.RetrieveOne(ctx, *d.client.ServiceContent.TaskManager, []string{"recentTask"}, &tm); err == nil {
+			for _, tRef := range tm.RecentTask {
+				var t mo.Task
+				if err := d.client.RetrieveOne(ctx, tRef, []string{"info"}, &t); err != nil {
+					continue
+				}
+				state := t.Info.State
+				if state != types.TaskInfoStateRunning && state != types.TaskInfoStateQueued {
+					continue
+				}
+				entityMatch := t.Info.Entity != nil && t.Info.Entity.Value == vmID
+				if !entityMatch {
+					continue
+				}
+				actions = append(actions, fmt.Sprintf("Found active task: %s (%s, cancelable=%v)", t.Info.DescriptionId, state, t.Info.Cancelable))
+				if t.Info.Cancelable {
+					_, cerr := methods.CancelTask(ctx, d.client.Client, &types.CancelTask{This: tRef})
+					if cerr != nil {
+						actions = append(actions, fmt.Sprintf("CancelTask error: %v", cerr))
+					} else {
+						actions = append(actions, fmt.Sprintf("Cancelled task %s", tRef.Value))
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Remove any leftover dxvault-* snapshots on this VM.
+	vmRef := types.ManagedObjectReference{Type: "VirtualMachine", Value: vmID}
+	var vmMO mo.VirtualMachine
+	if err := d.client.RetrieveOne(ctx, vmRef, []string{"snapshot"}, &vmMO); err != nil {
+		return actions, fmt.Errorf("retrieve VM snapshots: %w", err)
+	}
+	if vmMO.Snapshot != nil {
+		var dxSnaps []driver.SnapshotRef
+		collectDXSnapshots(vmMO.Snapshot.RootSnapshotList, &dxSnaps)
+		for _, s := range dxSnaps {
+			if err := d.DeleteSnapshot(ctx, vmID, s); err != nil {
+				actions = append(actions, fmt.Sprintf("DeleteSnapshot %s failed: %v", s.Name, err))
+				return actions, err
+			}
+			actions = append(actions, fmt.Sprintf("Removed snapshot %s (%s)", s.Name, s.MoRef))
+		}
+	}
+
+	if len(actions) == 0 {
+		actions = append(actions, "No active tasks or dxvault snapshots found on VM.")
+	}
+	return actions, nil
+}
+
+func collectDXSnapshots(trees []types.VirtualMachineSnapshotTree, out *[]driver.SnapshotRef) {
+	for _, node := range trees {
+		collectDXSnapshots(node.ChildSnapshotList, out)
+		if strings.HasPrefix(node.Name, "dxvault-") {
+			*out = append(*out, driver.SnapshotRef{
+				MoRef: node.Snapshot.Value,
+				Name:  node.Name,
+			})
+		}
+	}
+}

@@ -292,3 +292,44 @@ func envBool(key string) bool {
 	v := os.Getenv(key)
 	return strings.EqualFold(v, "true") || v == "1"
 }
+
+func runCleanupVM(args []string) error {
+	fs := flag.NewFlagSet("cleanup-vm", flag.ContinueOnError)
+	endpoint := fs.String("endpoint", os.Getenv("DXVAULT_ENDPOINT"), "vCenter/ESXi endpoint")
+	user := fs.String("user", os.Getenv("DXVAULT_USER"), "vSphere username")
+	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "vSphere password")
+	insecure := fs.Bool("insecure", envBool("DXVAULT_INSECURE"), "skip TLS verification")
+	vmIdent := fs.String("vm", "", "VM name or MoRef")
+	timeout := fs.Duration("timeout", 2*time.Minute, "cleanup timeout")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*endpoint) == "" || strings.TrimSpace(*user) == "" || strings.TrimSpace(*vmIdent) == "" {
+		return errors.New("--endpoint, --user and --vm are required")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	drv := vadp.New()
+	if err := drv.Connect(ctx, driver.ConnectionConfig{
+		Endpoint: *endpoint,
+		Username: *user,
+		Password: *password,
+		Insecure: *insecure,
+	}); err != nil {
+		return err
+	}
+	defer func() { _ = drv.Close(context.Background()) }()
+
+	_, vmInfo, err := drv.ResolveVM(ctx, *vmIdent)
+	if err != nil {
+		return err
+	}
+
+	actions, err := drv.CleanupVM(ctx, vmInfo.MoRef)
+	for _, a := range actions {
+		fmt.Println(a)
+	}
+	return err
+}

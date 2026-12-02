@@ -35,6 +35,8 @@ func main() {
 		err = runBackupsList(os.Args[2:])
 	case "restore":
 		err = runRestore(os.Args[2:])
+	case "cleanup-vm":
+		err = runCleanupVM(os.Args[2:])
 	case "version":
 		fmt.Printf("dxvault-proxy %s\n", version)
 		return
@@ -61,7 +63,8 @@ Usage:
   dxvault-proxy repo-init --repo <dir> --passphrase <secret>
   dxvault-proxy backup    --endpoint <host> --user <u> --vm <name|moref> --repo <dir> [flags]
   dxvault-proxy backups   --repo <dir> [--json]
-  dxvault-proxy restore   --repo <dir> --backup-id <id> --out <dir>
+  dxvault-proxy restore    --repo <dir> --backup-id <id> --out <dir>
+  dxvault-proxy cleanup-vm --endpoint <host> --user <u> --vm <name|moref>
   dxvault-proxy version
 
 Environment fallbacks:
