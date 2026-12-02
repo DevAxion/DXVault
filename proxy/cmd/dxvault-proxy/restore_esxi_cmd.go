@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/azure"
 	"github.com/devaxion/dxvault/proxy/internal/driver/proxmox"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
 	"github.com/devaxion/dxvault/proxy/internal/repo"
@@ -134,6 +135,14 @@ func runRestoreESXi(args []string) error {
 }
 
 func fetchResourcesByDriver(ctx context.Context, drvFlag string, cfg driver.ConnectionConfig) (vadp.TargetResources, error) {
+	if azure.IsAzureConfig(drvFlag, cfg.Endpoint, cfg.Username) {
+		drv := azure.New()
+		if err := drv.Connect(ctx, cfg); err != nil {
+			return vadp.TargetResources{}, err
+		}
+		defer func() { _ = drv.Close(context.Background()) }()
+		return drv.ListTargetResources(ctx)
+	}
 	if proxmox.IsProxmoxConfig(drvFlag, cfg.Endpoint, cfg.Username) {
 		drv := proxmox.New()
 		if err := drv.Connect(ctx, cfg); err != nil {
@@ -159,6 +168,14 @@ func restoreHypervisorByDriver(
 	manifest repo.BackupManifest,
 	spec vadp.DirectRestoreSpec,
 ) (vadp.DirectRestoreResult, error) {
+	if azure.IsAzureConfig(drvFlag, cfg.Endpoint, cfg.Username) {
+		drv := azure.New()
+		if err := drv.Connect(ctx, cfg); err != nil {
+			return vadp.DirectRestoreResult{}, err
+		}
+		defer func() { _ = drv.Close(context.Background()) }()
+		return drv.RestoreBackupDirect(ctx, r, manifest, spec)
+	}
 	if proxmox.IsProxmoxConfig(drvFlag, cfg.Endpoint, cfg.Username) {
 		drv := proxmox.New()
 		if err := drv.Connect(ctx, cfg); err != nil {

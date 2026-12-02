@@ -11,7 +11,8 @@ const state = {
   cloudTargets: [],
   security: null,
   mailSettings: null,
-  authStatus: { configured: false, authenticated: true, username: null, totpEnabled: false, destructiveLock: false },
+  users: [],
+  authStatus: { configured: false, authenticated: true, username: null, totpEnabled: false, destructiveLock: false, role: "Admin" },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -105,7 +106,7 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings, users] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
@@ -117,6 +118,7 @@ async function refreshAll() {
     api("/api/cloud-targets"),
     api("/api/security/overview"),
     api("/api/alerts/mail"),
+    api("/api/users").catch(() => []),
   ]);
   state.targets = targets;
   state.hosts = hosts;
@@ -128,6 +130,7 @@ async function refreshAll() {
   state.cloudTargets = cloudTargets;
   state.security = security;
   state.mailSettings = mailSettings;
+  state.users = users || [];
 
   renderSummary(summary);
   renderTargets();
@@ -140,6 +143,7 @@ async function refreshAll() {
   renderCloudTargets();
   renderSecurity();
   renderMailSettings();
+  renderUsers();
   populateTargetFilter();
   populateRepoSelectors();
   populateProxySelector();
@@ -221,11 +225,13 @@ function renderTargets() {
       ? `<span class="badge badge-muted">-</span>`
       : t.apiType === "ProxmoxVE"
       ? `<span class="badge badge-ok">PVE vzdump + API</span>`
+      : t.apiType === "AzureRM"
+      ? `<span class="badge badge-ok">Azure SAS + PageDelta</span>`
       : t.apiReadOnly
       ? `<span class="badge badge-warn">Read-Only (SSH)</span>`
       : `<span class="badge badge-ok">VADP + CBT</span>`;
 
-    const kind = t.apiType === "VirtualCenter" ? "vCenter" : t.apiType === "HostAgent" ? "ESXi" : t.apiType === "ProxmoxVE" ? "Proxmox VE" : "Auto";
+    const kind = t.apiType === "VirtualCenter" ? "vCenter" : t.apiType === "HostAgent" ? "ESXi" : t.apiType === "ProxmoxVE" ? "Proxmox VE" : t.apiType === "AzureRM" ? "Azure" : "Auto";
 
     return `
       <tr>
@@ -694,6 +700,7 @@ function renderRepoBackups() {
       : `<span class="badge badge-muted">Full</span>`;
     const isAgentBackup = b.disk_format === "agent-tar" || b.disk_format === "agent-system" || b.disk_format === "agent-raw";
     const isProxmoxBackup = b.disk_format === "proxmox-qemu" || b.disk_format === "proxmox-lxc";
+    const isAzureBackup = b.disk_format === "azure-vhd";
     const isLocked = b.locked_until_utc && new Date(b.locked_until_utc) > new Date();
     const lockBadge = isLocked
       ? `<span class="badge badge-ok" title="Silinməyə qarşı kilidli: ${formatTime(b.locked_until_utc)}">Immutable</span>`
@@ -705,6 +712,8 @@ function renderRepoBackups() {
       ? `<button class="btn btn-primary btn-sm" onclick="openAgentRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Agent-ə Restore</button>`
       : isProxmoxBackup
       ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'proxmox')">Proxmox-a Restore</button>`
+      : isAzureBackup
+      ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'azure')">Azure-a Restore</button>`
       : `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'vmware')">ESXi-yə Restore</button>`;
     const bmrBtn = (b.disk_format === "agent-raw" || b.disk_format === "agent-system" || isProxmoxBackup)
       ? `<button class="btn btn-secondary btn-sm" onclick="openBmrKitModal('${esc(b.backup_id)}')">BMR Kit</button>`
@@ -949,9 +958,8 @@ window.openRestoreEsxiModal = async (backupId, vmName, driverKind = "vmware") =>
   $("reInfo").textContent = `Mənbə VM: ${vmName} | Backup: ${backupId}`;
   $("reVmName").value = `${vmName}-restored`;
   const sorted = [...state.targets].sort((a, b) => {
-    const aMatch = driverKind === "proxmox" ? a.apiType === "ProxmoxVE" : a.apiType !== "ProxmoxVE";
-    const bMatch = driverKind === "proxmox" ? b.apiType === "ProxmoxVE" : b.apiType !== "ProxmoxVE";
-    return Number(bMatch) - Number(aMatch);
+    const matchFn = (t) => driverKind === "proxmox" ? t.apiType === "ProxmoxVE" : driverKind === "azure" ? t.apiType === "AzureRM" : (t.apiType !== "ProxmoxVE" && t.apiType !== "AzureRM");
+    return Number(matchFn(b)) - Number(matchFn(a));
   });
   $("reTargetId").innerHTML = sorted
     .map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.endpoint)})</option>`)
@@ -1219,6 +1227,7 @@ $("agentBackupForm").addEventListener("submit", async (e) => {
       sourcePath: scope === "path" ? $("abSourcePath").value.trim() : null,
       repositoryId: $("abRepoId").value,
       useSnapshot: $("abSnapshot").checked,
+      appQuiesce: $("abAppQuiesce").value || null,
     };
     await api(`/api/agents/${id}/backup`, { method: "POST", body: JSON.stringify(payload) });
     closeModal("agentBackupModal");
@@ -1575,15 +1584,88 @@ function renderSecurity() {
 }
 
 async function refreshSecurity() {
-  const [sec, mail] = await Promise.all([
+  const [sec, mail, users] = await Promise.all([
     api("/api/security/overview"),
     api("/api/alerts/mail"),
+    api("/api/users").catch(() => []),
   ]);
   state.security = sec;
   state.mailSettings = mail;
+  state.users = users || [];
   renderSecurity();
   renderMailSettings();
+  renderUsers();
 }
+
+function renderUsers() {
+  const role = state.authStatus?.role || "Admin";
+  $("rbacRoleLabel").textContent = `Aktiv Rol: ${role}`;
+  const isAdmin = role === "Admin";
+  $("userAddForm").classList.toggle("hidden", !isAdmin);
+
+  const body = $("usersBody");
+  body.innerHTML = (state.users || []).map((u) => {
+    const roleCls = u.role === "Admin" ? "badge-ok" : u.role === "Operator" ? "badge-warn" : "badge-muted";
+    const delBtn = isAdmin
+      ? `<button class="btn btn-danger btn-sm" onclick="deleteAppUser('${esc(u.id)}', '${esc(u.username)}')">Sil</button>`
+      : "-";
+    return `
+      <tr>
+        <td><strong>${esc(u.username)}</strong></td>
+        <td><span class="badge ${roleCls}">${esc(u.role)}</span></td>
+        <td>${u.totpEnabled ? '<span class="badge badge-ok">2FA</span>' : '<span class="badge badge-muted">Yoxdur</span>'}</td>
+        <td>${formatTime(u.createdUtc)}</td>
+        <td class="right">${delBtn}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+window.deleteAppUser = async (id, name) => {
+  if (!confirm(`İstifadəçi "${name}" silinsin?`)) return;
+  try {
+    await api(`/api/users/${id}`, { method: "DELETE" });
+    await refreshSecurity();
+    showToast(`İstifadəçi "${name}" silindi.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+$("userAddForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnAddUser");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/users", {
+      method: "POST",
+      body: JSON.stringify({
+        username: $("uName").value.trim(),
+        password: $("uPass").value,
+        role: $("uRole").value,
+        enableTotp: $("uTotp").checked,
+        destructiveLock: true,
+      }),
+    });
+    $("uName").value = "";
+    $("uPass").value = "";
+    if (res.totpSecret) {
+      $("secTotpQr").innerHTML = res.qrSvg || "";
+      $("secTotpSecretOut").textContent = res.totpSecret;
+      $("secTotpUriOut").textContent = res.otpAuthUri || "";
+      $("secTotpReveal").classList.remove("hidden");
+    }
+    await refreshSecurity();
+    showToast(`İstifadəçi "${res.user.username}" (${res.user.role}) yaradıldı.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btnExportAuditCsv").addEventListener("click", () => window.open("/api/security/events/export?format=csv", "_blank"));
+$("btnExportAuditJson").addEventListener("click", () => window.open("/api/security/events/export?format=json", "_blank"));
 
 function renderMailSettings() {
   const m = state.mailSettings;

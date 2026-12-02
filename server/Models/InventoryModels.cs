@@ -445,7 +445,8 @@ public sealed record AgentBackupStartRequest(
     string? SourcePath,
     string RepositoryId,
     bool UseSnapshot = true,
-    string Scope = "path"
+    string Scope = "path",
+    string? AppQuiesce = null
 );
 
 public sealed record AgentRestoreRequest(
@@ -529,7 +530,25 @@ public sealed record AuthStatusDto(
     bool Authenticated,
     string? Username,
     bool TotpEnabled,
-    bool DestructiveLockEnabled
+    bool DestructiveLockEnabled,
+    string Role = "Admin"
+);
+
+public sealed record AppUserCreateRequest(
+    string Username,
+    string Password,
+    string Role = "Operator",
+    bool EnableTotp = false,
+    bool DestructiveLock = true
+);
+
+public sealed record AppUserDto(
+    string Id,
+    string Username,
+    string Role,
+    bool TotpEnabled,
+    bool DestructiveLockEnabled,
+    string CreatedUtc
 );
 
 public sealed record AuthSetupRequest(

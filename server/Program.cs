@@ -50,36 +50,38 @@ app.UseStaticFiles();
 
 var sessionProtector = app.Services.GetRequiredService<IDataProtectionProvider>().CreateProtector("DXVault.Session.v1");
 
-static bool IsSessionValid(HttpContext ctx, VaultDatabase db, IDataProtector protector)
+static AdminUserRecord? TryGetSessionUser(HttpContext ctx, VaultDatabase db, IDataProtector protector)
 {
-    var admin = db.GetPrimaryAdmin();
-    if (admin is null) return true; // First-time open mode before admin setup
+    if (!db.HasAdminUser()) return null;
     if (!ctx.Request.Cookies.TryGetValue("dxvault_session", out var cookie) || string.IsNullOrWhiteSpace(cookie))
-        return false;
+        return null;
     try
     {
         var raw = protector.Unprotect(cookie);
         var parts = raw.Split('|');
-        if (parts.Length != 2) return false;
-        if (!string.Equals(parts[0], admin.Username, StringComparison.Ordinal)) return false;
-        if (!long.TryParse(parts[1], out var expTicks)) return false;
-        return DateTimeOffset.UtcNow.Ticks <= expTicks;
+        if (parts.Length != 2) return null;
+        if (!long.TryParse(parts[1], out var expTicks)) return null;
+        if (DateTimeOffset.UtcNow.Ticks > expTicks) return null;
+        return db.GetAdminUserByUsername(parts[0]);
     }
     catch
     {
-        return false;
+        return null;
     }
 }
 
-static bool IsDestructiveConfirmed(HttpContext ctx, VaultDatabase db)
+static bool IsSessionValid(HttpContext ctx, VaultDatabase db, IDataProtector protector) =>
+    !db.HasAdminUser() || TryGetSessionUser(ctx, db, protector) is not null;
+
+static bool IsDestructiveConfirmed(HttpContext ctx, VaultDatabase db, IDataProtector protector)
 {
-    var admin = db.GetPrimaryAdmin();
-    if (admin is null || !admin.DestructiveLockEnabled) return true;
+    var user = TryGetSessionUser(ctx, db, protector) ?? db.GetPrimaryAdmin();
+    if (user is null || !user.DestructiveLockEnabled) return true;
     var code = ctx.Request.Headers["X-DXVault-Confirm"].FirstOrDefault();
     if (string.IsNullOrWhiteSpace(code)) return false;
-    if (admin.TotpEnabled && !string.IsNullOrWhiteSpace(admin.TotpSecret))
-        return SecurityCrypto.VerifyTotp(admin.TotpSecret, code);
-    return SecurityCrypto.VerifyPassword(code, admin.PasswordHash);
+    if (user.TotpEnabled && !string.IsNullOrWhiteSpace(user.TotpSecret))
+        return SecurityCrypto.VerifyTotp(user.TotpSecret, code);
+    return SecurityCrypto.VerifyPassword(code, user.PasswordHash);
 }
 
 static void SetSessionCookie(HttpContext ctx, string username, IDataProtector protector)
@@ -103,11 +105,40 @@ app.Use(async (ctx, next) =>
         !ctx.Request.Path.StartsWithSegments("/api/cloud/oauth/callback"))
     {
         var db = ctx.RequestServices.GetRequiredService<VaultDatabase>();
-        if (db.HasAdminUser() && !IsSessionValid(ctx, db, sessionProtector))
+        if (db.HasAdminUser())
         {
-            ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            await ctx.Response.WriteAsJsonAsync(new { error = "Giriş tələb olunur (Autentifikasiya)." });
-            return;
+            var user = TryGetSessionUser(ctx, db, sessionProtector);
+            if (user is null)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await ctx.Response.WriteAsJsonAsync(new { error = "Giriş tələb olunur (Autentifikasiya)." });
+                return;
+            }
+            var method = ctx.Request.Method;
+            var isWrite = !HttpMethods.IsGet(method) && !HttpMethods.IsHead(method);
+            if (user.Role == "Viewer" && isWrite)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await ctx.Response.WriteAsJsonAsync(new { error = "Viewer rolu yalnız oxuma (read-only) səlahiyyətinə malikdir." });
+                return;
+            }
+            if (user.Role != "Admin")
+            {
+                var p = ctx.Request.Path.Value ?? "";
+                bool adminOnly = p.StartsWith("/api/users", StringComparison.OrdinalIgnoreCase)
+                    || (p.StartsWith("/api/alerts/mail", StringComparison.OrdinalIgnoreCase) && !HttpMethods.IsGet(method))
+                    || (p.StartsWith("/api/security/events", StringComparison.OrdinalIgnoreCase) && HttpMethods.IsDelete(method))
+                    || (HttpMethods.IsDelete(method) && (
+                        p.StartsWith("/api/repositories", StringComparison.OrdinalIgnoreCase) ||
+                        p.StartsWith("/api/targets", StringComparison.OrdinalIgnoreCase) ||
+                        p.StartsWith("/api/schedules", StringComparison.OrdinalIgnoreCase)));
+                if (adminOnly)
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    await ctx.Response.WriteAsJsonAsync(new { error = $"Bu əməliyyat üçün Admin rolu tələb olunur (Sizin rol: {user.Role})." });
+                    return;
+                }
+            }
         }
     }
     await next();
@@ -123,9 +154,11 @@ api.MapGet("/auth/status", (HttpContext ctx, VaultDatabase db) =>
 {
     var admin = db.GetPrimaryAdmin();
     if (admin is null)
-        return Results.Ok(new AuthStatusDto(false, true, null, false, false));
-    var authed = IsSessionValid(ctx, db, sessionProtector);
-    return Results.Ok(new AuthStatusDto(true, authed, admin.Username, admin.TotpEnabled, admin.DestructiveLockEnabled));
+        return Results.Ok(new AuthStatusDto(false, true, null, false, false, "Admin"));
+    var user = TryGetSessionUser(ctx, db, sessionProtector);
+    if (user is null)
+        return Results.Ok(new AuthStatusDto(true, false, admin.Username, admin.TotpEnabled, admin.DestructiveLockEnabled, admin.Role));
+    return Results.Ok(new AuthStatusDto(true, true, user.Username, user.TotpEnabled, user.DestructiveLockEnabled, user.Role));
 });
 
 api.MapPost("/auth/setup", (AuthSetupRequest req, HttpContext ctx, VaultDatabase db) =>
@@ -199,8 +232,8 @@ api.MapPost("/auth/login", (AuthLoginRequest req, HttpContext ctx, VaultDatabase
     }
 
     SetSessionCookie(ctx, admin.Username, sessionProtector);
-    db.RecordSecurityEvent("INFO", "LOGIN_OK", $"İstifadəçi '{admin.Username}' uğurla daxil oldu.");
-    return Results.Ok(new AuthStatusDto(true, true, admin.Username, admin.TotpEnabled, admin.DestructiveLockEnabled));
+    db.RecordSecurityEvent("INFO", "LOGIN_OK", $"İstifadəçi '{admin.Username}' ({admin.Role}) uğurla daxil oldu.");
+    return Results.Ok(new AuthStatusDto(true, true, admin.Username, admin.TotpEnabled, admin.DestructiveLockEnabled, admin.Role));
 });
 
 api.MapPost("/auth/logout", (HttpContext ctx) =>
@@ -265,10 +298,63 @@ api.MapGet("/security/overview", async (VaultDatabase db, IProxyRunner proxy, Ca
 
 api.MapDelete("/security/events", (HttpContext ctx, VaultDatabase db) =>
 {
-    if (!IsDestructiveConfirmed(ctx, db))
+    if (!IsDestructiveConfirmed(ctx, db, sessionProtector))
         return Results.Json(new { error = "Destruktiv əməliyyat kilidi aktivdir. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
     db.ClearSecurityEvents();
     return Results.NoContent();
+});
+
+api.MapGet("/security/events/export", (string? format, VaultDatabase db) =>
+{
+    var events = db.ListSecurityEvents(500);
+    if (string.Equals(format, "csv", StringComparison.OrdinalIgnoreCase))
+    {
+        static string CsvEsc(string? s) => $"\"{(s ?? "").Replace("\"", "\"\"")}\"";
+        var sb = new System.Text.StringBuilder("id,created_utc,severity,category,vm_name,backup_id,message\n");
+        foreach (var e in events)
+        {
+            sb.AppendLine($"{CsvEsc(e.Id)},{CsvEsc(e.CreatedUtc)},{CsvEsc(e.Severity)},{CsvEsc(e.Category)},{CsvEsc(e.VmName)},{CsvEsc(e.BackupId)},{CsvEsc(e.Message)}");
+        }
+        return Results.File(System.Text.Encoding.UTF8.GetBytes(sb.ToString()), "text/csv; charset=utf-8", "dxvault-audit-log.csv");
+    }
+    var json = JsonSerializer.Serialize(events, new JsonSerializerOptions { WriteIndented = true });
+    return Results.File(System.Text.Encoding.UTF8.GetBytes(json), "application/json; charset=utf-8", "dxvault-audit-log.json");
+});
+
+api.MapGet("/users", (VaultDatabase db) => Results.Ok(db.ListAppUsers()));
+
+api.MapPost("/users", (AppUserCreateRequest req, VaultDatabase db) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password) || req.Password.Length < 6)
+        return Results.BadRequest(new { error = "İstifadəçi adı və minimum 6 simvollu şifrə vacibdir." });
+    try
+    {
+        var created = db.CreateAppUser(req, out var secret);
+        var otpUri = secret is null ? null : SecurityCrypto.BuildOtpAuthUri("DXVault", created.Username, secret);
+        return Results.Created($"/api/users/{created.Id}", new
+        {
+            user = created,
+            totpSecret = secret,
+            otpAuthUri = otpUri,
+            qrSvg = otpUri is null ? null : QrCodeSvg.GenerateSvg(otpUri)
+        });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapDelete("/users/{id}", (string id, VaultDatabase db) =>
+{
+    try
+    {
+        return db.DeleteAppUser(id) ? Results.NoContent() : Results.NotFound();
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
 });
 
 api.MapGet("/alerts/mail", (VaultDatabase db) => Results.Ok(db.GetMailSettingsDto()));
@@ -414,7 +500,7 @@ api.MapPost("/repositories", async (RepositoryCreateRequest req, VaultDatabase d
 
 api.MapDelete("/repositories/{id}", (string id, HttpContext ctx, VaultDatabase db) =>
 {
-    if (!IsDestructiveConfirmed(ctx, db))
+    if (!IsDestructiveConfirmed(ctx, db, sessionProtector))
     {
         db.RecordSecurityEvent("WARN", "DESTRUCTIVE_BLOCKED", $"Repository silinməsi bloklandı (təsdiq kodu yoxdur): id={id}");
         return Results.Json(new { error = "Destruktiv əməliyyat kilidi aktivdir. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
@@ -465,7 +551,7 @@ api.MapDelete("/jobs", (VaultDatabase db) =>
 
 api.MapDelete("/repositories/{id}/backups/{backupId}", async (string id, string backupId, HttpContext ctx, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
 {
-    if (!IsDestructiveConfirmed(ctx, db))
+    if (!IsDestructiveConfirmed(ctx, db, sessionProtector))
     {
         db.RecordSecurityEvent("WARN", "DESTRUCTIVE_BLOCKED", $"Backup silinməsi bloklandı (2FA tələb olunur): {backupId}", backupId: backupId);
         return Results.Json(new { error = "Destruktiv əməliyyat kilidi aktivdir. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
@@ -563,7 +649,7 @@ api.MapPost("/schedules/{id}/run-now", async (string id, VaultDatabase db, Sched
 
 api.MapDelete("/schedules/{id}", (string id, HttpContext ctx, VaultDatabase db) =>
 {
-    if (!IsDestructiveConfirmed(ctx, db))
+    if (!IsDestructiveConfirmed(ctx, db, sessionProtector))
     {
         db.RecordSecurityEvent("WARN", "DESTRUCTIVE_BLOCKED", $"Backup planı silinməsi bloklandı (təsdiq kodu yoxdur): id={id}");
         return Results.Json(new { error = "Destruktiv əməliyyat kilidi aktivdir. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);

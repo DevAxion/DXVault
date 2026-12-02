@@ -47,7 +47,8 @@ public sealed record AdminUserRecord(
     string PasswordHash,
     string? TotpSecret,
     bool TotpEnabled,
-    bool DestructiveLockEnabled
+    bool DestructiveLockEnabled,
+    string Role = "Admin"
 );
 
 public sealed record MailSettingsSecretRecord(
@@ -317,6 +318,7 @@ public sealed class VaultDatabase
         EnsureColumn(conn, "backup_schedules", "source_path", "TEXT");
         EnsureColumn(conn, "backup_schedules", "use_snapshot", "INTEGER NOT NULL DEFAULT 1");
         EnsureColumn(conn, "backup_schedules", "auto_cloud_sync", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "app_users", "role", "TEXT NOT NULL DEFAULT 'Admin'");
 
         // Any job left Running/Paused/Cancelling after a server restart is no longer alive.
         using var cleanup = conn.CreateCommand();
@@ -449,6 +451,7 @@ public sealed class VaultDatabase
     private static string NormalizeTargetType(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
     {
         "proxmox" or "pve" => "proxmox",
+        "azure" or "arm" => "azure",
         "vmware" or "vadp" => "vmware",
         _ => "auto"
     };
@@ -1725,8 +1728,8 @@ public sealed class VaultDatabase
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO app_users (id, username, password_hash, totp_secret_protected, totp_enabled, destructive_lock, created_utc)
-            VALUES ($id, $user, $hash, $totp, $ten, $dlock, $created);
+            INSERT INTO app_users (id, username, password_hash, totp_secret_protected, totp_enabled, destructive_lock, role, created_utc)
+            VALUES ($id, $user, $hash, $totp, $ten, $dlock, 'Admin', $created);
             """;
         cmd.Parameters.AddWithValue("$id", id);
         cmd.Parameters.AddWithValue("$user", username.Trim());
@@ -1746,7 +1749,7 @@ public sealed class VaultDatabase
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, username, password_hash, totp_secret_protected, totp_enabled, destructive_lock
+            SELECT id, username, password_hash, totp_secret_protected, totp_enabled, destructive_lock, role
             FROM app_users WHERE LOWER(username) = LOWER($u);
             """;
         cmd.Parameters.AddWithValue("$u", username.Trim());
@@ -1759,7 +1762,8 @@ public sealed class VaultDatabase
             PasswordHash: r.GetString(2),
             TotpSecret: protTotp is null ? null : _protector.Unprotect(protTotp),
             TotpEnabled: r.GetInt64(4) == 1,
-            DestructiveLockEnabled: r.GetInt64(5) == 1
+            DestructiveLockEnabled: r.GetInt64(5) == 1,
+            Role: r.IsDBNull(6) ? "Admin" : r.GetString(6)
         );
     }
 
@@ -1768,8 +1772,8 @@ public sealed class VaultDatabase
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, username, password_hash, totp_secret_protected, totp_enabled, destructive_lock
-            FROM app_users LIMIT 1;
+            SELECT id, username, password_hash, totp_secret_protected, totp_enabled, destructive_lock, role
+            FROM app_users WHERE LOWER(role) = 'admin' LIMIT 1;
             """;
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return null;
@@ -1780,8 +1784,86 @@ public sealed class VaultDatabase
             PasswordHash: r.GetString(2),
             TotpSecret: protTotp is null ? null : _protector.Unprotect(protTotp),
             TotpEnabled: r.GetInt64(4) == 1,
-            DestructiveLockEnabled: r.GetInt64(5) == 1
+            DestructiveLockEnabled: r.GetInt64(5) == 1,
+            Role: r.IsDBNull(6) ? "Admin" : r.GetString(6)
         );
+    }
+
+    public static string NormalizeUserRole(string? role) => (role ?? "").Trim().ToLowerInvariant() switch
+    {
+        "admin" => "Admin",
+        "viewer" or "readonly" => "Viewer",
+        _ => "Operator"
+    };
+
+    public AppUserDto CreateAppUser(AppUserCreateRequest req, out string? plainTotpSecret)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow.ToString("O");
+        var role = NormalizeUserRole(req.Role);
+        var pwdHash = SecurityCrypto.HashPassword(req.Password);
+        plainTotpSecret = req.EnableTotp ? SecurityCrypto.GenerateTotpSecret() : null;
+        var protTotp = plainTotpSecret is not null ? _protector.Protect(plainTotpSecret) : null;
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO app_users (id, username, password_hash, totp_secret_protected, totp_enabled, destructive_lock, role, created_utc)
+            VALUES ($id, $user, $hash, $totp, $ten, $dlock, $role, $created);
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$user", req.Username.Trim());
+        cmd.Parameters.AddWithValue("$hash", pwdHash);
+        cmd.Parameters.AddWithValue("$totp", (object?)protTotp ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$ten", req.EnableTotp ? 1 : 0);
+        cmd.Parameters.AddWithValue("$dlock", req.DestructiveLock ? 1 : 0);
+        cmd.Parameters.AddWithValue("$role", role);
+        cmd.Parameters.AddWithValue("$created", now);
+        cmd.ExecuteNonQuery();
+
+        RecordSecurityEvent("INFO", "RBAC_USER_ADDED", $"Yeni RBAC istifadəçisi yaradıldı: {req.Username.Trim()} (Rol={role}).");
+        return ListAppUsers().First(u => u.Id == id);
+    }
+
+    public List<AppUserDto> ListAppUsers()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, username, role, totp_enabled, destructive_lock, created_utc
+            FROM app_users ORDER BY created_utc;
+            """;
+        using var r = cmd.ExecuteReader();
+        var list = new List<AppUserDto>();
+        while (r.Read())
+        {
+            list.Add(new AppUserDto(
+                Id: r.GetString(0),
+                Username: r.GetString(1),
+                Role: r.IsDBNull(2) ? "Admin" : r.GetString(2),
+                TotpEnabled: r.GetInt64(3) == 1,
+                DestructiveLockEnabled: r.GetInt64(4) == 1,
+                CreatedUtc: r.GetString(5)
+            ));
+        }
+        return list;
+    }
+
+    public bool DeleteAppUser(string id)
+    {
+        var users = ListAppUsers();
+        var target = users.FirstOrDefault(u => u.Id == id);
+        if (target is null) return false;
+        if (target.Role == "Admin" && users.Count(u => u.Role == "Admin") <= 1)
+            throw new InvalidOperationException("Sonuncu Admin istifadəçisi silinə bilməz.");
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM app_users WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        var ok = cmd.ExecuteNonQuery() > 0;
+        if (ok) RecordSecurityEvent("WARN", "RBAC_USER_DELETED", $"İstifadəçi silindi: {target.Username} (Rol={target.Role}).");
+        return ok;
     }
 
     public AdminUserRecord UpdatePrimaryAdminCredentials(

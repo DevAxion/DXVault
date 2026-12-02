@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/azure"
 	"github.com/devaxion/dxvault/proxy/internal/driver/proxmox"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
 )
@@ -197,6 +198,14 @@ func printReport(r driver.InventoryReport) {
 }
 
 func fetchInventoryByDriver(ctx context.Context, drvFlag string, cfg driver.ConnectionConfig) (driver.InventoryReport, error) {
+	if azure.IsAzureConfig(drvFlag, cfg.Endpoint, cfg.Username) {
+		drv := azure.New()
+		if err := drv.Connect(ctx, cfg); err != nil {
+			return driver.InventoryReport{}, err
+		}
+		defer func() { _ = drv.Close(context.Background()) }()
+		return drv.Inventory(ctx)
+	}
 	if proxmox.IsProxmoxConfig(drvFlag, cfg.Endpoint, cfg.Username) {
 		drv := proxmox.New()
 		if err := drv.Connect(ctx, cfg); err != nil {

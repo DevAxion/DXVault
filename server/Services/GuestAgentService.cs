@@ -56,7 +56,8 @@ public sealed class GuestAgentService
             source_path = req.SourcePath ?? "",
             repo_path = repo.Path,
             passphrase = repo.PlainPassphrase,
-            use_snapshot = req.UseSnapshot
+            use_snapshot = req.UseSnapshot,
+            app_quiesce = req.AppQuiesce ?? ""
         });
 
         using var client = CreateClient(agent, TimeSpan.FromSeconds(20));

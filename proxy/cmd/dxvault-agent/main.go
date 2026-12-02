@@ -165,6 +165,7 @@ type backupStartReq struct {
 	RepoPath    string `json:"repo_path"`
 	Passphrase  string `json:"passphrase"`
 	UseSnapshot bool   `json:"use_snapshot"`
+	AppQuiesce  string `json:"app_quiesce,omitempty"` // "" | "auto" | "postgres" | "mysql" | "mssql"
 }
 
 func (d *agentDaemon) handleBackupStart(w http.ResponseWriter, r *http.Request) {
@@ -226,18 +227,33 @@ func (d *agentDaemon) handleBackupStart(w http.ResponseWriter, r *http.Request) 
 		}
 
 		var (
-			man   repo.BackupManifest
-			stats repo.BackupStats
-			tech  string
-			bErr  error
+			man     repo.BackupManifest
+			stats   repo.BackupStats
+			tech    string
+			bErr    error
+			appNote string
 		)
-		switch scope {
-		case "system":
-			man, stats, tech, bErr = agent.BackupSystem(context.Background(), ctrl, rp, host, false, req.UseSnapshot, progressCb)
-		case "system-raw":
-			man, stats, tech, bErr = agent.BackupSystem(context.Background(), ctrl, rp, host, true, true, progressCb)
-		default:
-			man, stats, tech, bErr = agent.BackupPath(context.Background(), ctrl, rp, host, req.SourcePath, req.UseSnapshot, progressCb)
+		if strings.TrimSpace(req.AppQuiesce) != "" {
+			eng, thaw, qErr := agent.PrepareAppQuiesce(context.Background(), agent.QuiesceConfig{Mode: req.AppQuiesce})
+			if qErr != nil {
+				bErr = qErr
+			} else {
+				appNote = eng
+				defer thaw()
+			}
+		}
+		if bErr == nil {
+			switch scope {
+			case "system":
+				man, stats, tech, bErr = agent.BackupSystem(context.Background(), ctrl, rp, host, false, req.UseSnapshot, progressCb)
+			case "system-raw":
+				man, stats, tech, bErr = agent.BackupSystem(context.Background(), ctrl, rp, host, true, true, progressCb)
+			default:
+				man, stats, tech, bErr = agent.BackupPath(context.Background(), ctrl, rp, host, req.SourcePath, req.UseSnapshot, progressCb)
+			}
+		}
+		if appNote != "" {
+			tech = tech + "+" + appNote
 		}
 
 		fin := time.Now().UTC()
@@ -357,6 +373,7 @@ func runBackupCLI(args []string) error {
 	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository path")
 	pass := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository passphrase")
 	snap := fs.Bool("snapshot", true, "use VSS (Windows) or LVM (Linux) snapshot")
+	appQuiesce := fs.String("app-quiesce", "", "optional DB quiesce mode: auto, postgres, mysql, mssql")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -369,6 +386,16 @@ func runBackupCLI(args []string) error {
 		return err
 	}
 	defer rp.Close()
+
+	if strings.TrimSpace(*appQuiesce) != "" {
+		eng, thaw, qErr := agent.PrepareAppQuiesce(context.Background(), agent.QuiesceConfig{Mode: *appQuiesce})
+		if qErr != nil {
+			return qErr
+		}
+		if eng != "" {
+			defer thaw()
+		}
+	}
 
 	host, _ := os.Hostname()
 	var (

@@ -394,6 +394,8 @@
       <section id="tab-security" class="tab-panel">
         <div class="toolbar" style="align-items: center;">
           <h3 class="section-title" style="margin: 0; margin-right: auto;">Ransomware Qoruması, Immutable (WORM) &amp; 2FA Nəzarəti</h3>
+          <button class="btn btn-secondary btn-sm" id="btnExportAuditCsv">CSV Eksport</button>
+          <button class="btn btn-secondary btn-sm" id="btnExportAuditJson">JSON Eksport</button>
           <button class="btn btn-secondary btn-sm" id="btnRefreshSecurity">Yenilə</button>
           <button class="btn btn-danger btn-sm" id="btnClearSecEvents">Hadisələri Təmizlə</button>
         </div>
@@ -563,6 +565,56 @@
           </form>
         </div>
 
+        <div class="card" style="padding: 16px; margin-bottom: 16px;" id="secRbacCard">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <strong>İstifadəçilər &amp; RBAC (Admin / Operator / Viewer)</strong>
+            <span class="muted" style="font-size:12px;" id="rbacRoleLabel">Rol: Admin</span>
+          </div>
+          <form id="userAddForm" style="margin-bottom: 12px;">
+            <div class="grid-2">
+              <label>
+                <span>İstifadəçi Adı</span>
+                <input type="text" id="uName" required placeholder="operator1" />
+              </label>
+              <label>
+                <span>Şifrə (min 6 simvol)</span>
+                <input type="password" id="uPass" minlength="6" required placeholder="••••••••" />
+              </label>
+            </div>
+            <div class="grid-2" style="align-items:end;">
+              <label>
+                <span>Rol</span>
+                <select id="uRole">
+                  <option value="Operator">Operator (Backup / Restore / Sync)</option>
+                  <option value="Viewer">Viewer (Yalnız oxuma — Read-Only)</option>
+                  <option value="Admin">Admin (Tam səlahiyyət)</option>
+                </select>
+              </label>
+              <div style="display:flex; gap:10px; align-items:center; justify-content:space-between;">
+                <label class="checkbox">
+                  <input type="checkbox" id="uTotp" />
+                  <span>2FA Aktiv</span>
+                </label>
+                <button type="submit" class="btn btn-primary btn-sm" id="btnAddUser">+ İstifadəçi</button>
+              </div>
+            </div>
+          </form>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>İstifadəçi</th>
+                  <th>Rol</th>
+                  <th>2FA</th>
+                  <th>Tarix</th>
+                  <th class="right">Əməliyyat</th>
+                </tr>
+              </thead>
+              <tbody id="usersBody"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="card">
           <div class="table-wrap">
             <table>
@@ -606,6 +658,7 @@
               <option value="auto">Avtomatik (vCenter / ESXi / Proxmox :8006)</option>
               <option value="vmware">VMware vCenter / ESXi</option>
               <option value="proxmox">Proxmox VE (API + SSH)</option>
+              <option value="azure">Microsoft Azure VM (ARM + SAS)</option>
             </select>
           </label>
         </div>
@@ -1034,6 +1087,16 @@
         <label>
           <span>Repository</span>
           <select id="abRepoId" required></select>
+        </label>
+        <label>
+          <span>DB Application-Aware Quiesce (PostgreSQL / MySQL / MSSQL)</span>
+          <select id="abAppQuiesce">
+            <option value="">Deaktiv (Standart snapshot)</option>
+            <option value="auto">Avto-aşkarla (psql / mysql / sqlcmd)</option>
+            <option value="postgres">PostgreSQL (pg_backup_start/stop)</option>
+            <option value="mysql">MySQL / MariaDB (FLUSH TABLES)</option>
+            <option value="mssql">Microsoft SQL Server (CHECKPOINT)</option>
+          </select>
         </label>
         <label class="checkbox">
           <input type="checkbox" id="abSnapshot" checked />

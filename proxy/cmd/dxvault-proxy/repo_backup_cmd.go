@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/azure"
 	"github.com/devaxion/dxvault/proxy/internal/driver/proxmox"
 	sshdriver "github.com/devaxion/dxvault/proxy/internal/driver/ssh"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
@@ -132,6 +133,29 @@ func runBackup(args []string) error {
 	defer ctrl.cancel()
 	ctrl.startStdinListener()
 	ctx := ctrl.ctx
+
+	if azure.IsAzureConfig(*drvFlag, *endpoint, *user) {
+		az := azure.New()
+		if err := az.Connect(ctx, driver.ConnectionConfig{
+			Endpoint: *endpoint, Username: *user, Password: *password, Insecure: *insecure,
+		}); err != nil {
+			return err
+		}
+		defer func() { _ = az.Close(context.Background()) }()
+
+		vmInfo, err := az.ResolveVM(ctx, *vmIdent)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "[1/2] Streaming Azure %s (%s) Managed Disks -> FastCDC -> Zstd -> AES-GCM...\n", vmInfo.Name, vmInfo.MoRef)
+		manifest, stats, err := az.StreamVMBackup(ctx, vmInfo, r, func(src io.Reader, idx int, label string, baseOff, totalB int64) io.Reader {
+			return newControlledProgressReader(src, ctrl, idx, label, baseOff, totalB)
+		})
+		if err != nil {
+			return err
+		}
+		return printBackupOutput(manifest, stats, *asJSON)
+	}
 
 	if proxmox.IsProxmoxConfig(*drvFlag, *endpoint, *user) {
 		pve := proxmox.New()
@@ -674,6 +698,8 @@ func restoredFileName(diskFormat string, idx int) string {
 		return fmt.Sprintf("volume-%d.img", idx)
 	case "proxmox-qemu":
 		return fmt.Sprintf("vm-%d.vma", idx)
+	case "azure-vhd":
+		return fmt.Sprintf("disk-%d.vhd", idx)
 	default:
 		return fmt.Sprintf("disk-%d.vmdk", idx)
 	}
