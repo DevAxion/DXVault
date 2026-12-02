@@ -1140,6 +1140,20 @@
               <input type="password" id="cSecretKey" />
             </label>
           </div>
+          <div class="grid-2">
+            <label>
+              <span>S3 Object Lock (WORM)</span>
+              <select id="cObjectLockMode">
+                <option value="">Deaktiv (Standart S3)</option>
+                <option value="GOVERNANCE">GOVERNANCE (Admin bypass icazəli)</option>
+                <option value="COMPLIANCE">COMPLIANCE (Mütləq WORM — silinməz)</option>
+              </select>
+            </label>
+            <label>
+              <span>WORM Saxlama Müddəti (Gün)</span>
+              <input type="number" id="cObjectLockDays" value="14" min="1" max="3650" />
+            </label>
+          </div>
         </div>
 
         <div id="cFieldsOAuth" class="hidden">

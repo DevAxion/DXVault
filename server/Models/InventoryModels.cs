@@ -489,7 +489,9 @@ public sealed record CloudTargetCreateRequest(
     string? ClientSecret = null,
     string? RefreshToken = null,
     string? TenantId = null,
-    string? FolderId = null
+    string? FolderId = null,
+    string? ObjectLockMode = null,
+    int ObjectLockDays = 0
 );
 
 public sealed record CloudTargetDto(

@@ -3,7 +3,9 @@ package cloud
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -25,6 +27,8 @@ type s3Backend struct {
 	accessKey      string
 	secretKey      string
 	forcePathStyle bool
+	objectLockMode string
+	objectLockDays int
 	httpClient     *http.Client
 }
 
@@ -53,6 +57,10 @@ func newS3Backend(cfg Config) (*s3Backend, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 30 * time.Minute}
 	}
+	lockMode := strings.ToUpper(strings.TrimSpace(cfg.ObjectLockMode))
+	if lockMode != "GOVERNANCE" && lockMode != "COMPLIANCE" {
+		lockMode = ""
+	}
 	return &s3Backend{
 		endpoint:       u,
 		region:         reg,
@@ -61,6 +69,8 @@ func newS3Backend(cfg Config) (*s3Backend, error) {
 		accessKey:      cfg.AccessKey,
 		secretKey:      cfg.SecretKey,
 		forcePathStyle: cfg.ForcePathStyle || strings.Contains(u.Host, ":") || strings.HasPrefix(u.Hostname(), "10.") || strings.HasPrefix(u.Hostname(), "192.168.") || u.Hostname() == "localhost",
+		objectLockMode: lockMode,
+		objectLockDays: cfg.ObjectLockDays,
 		httpClient:     hc,
 	}, nil
 }
@@ -79,7 +89,7 @@ func (s *s3Backend) List(ctx context.Context) (map[string]RemoteFile, error) {
 			q.Set("continuation-token", token)
 		}
 
-		req, err := s.newSignedRequest(ctx, http.MethodGet, "", q, nil, 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+		req, err := s.newSignedRequest(ctx, http.MethodGet, "", q, nil, 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", nil)
 		if err != nil {
 			return nil, err
 		}
@@ -126,15 +136,27 @@ func (s *s3Backend) Put(ctx context.Context, relPath, localPath string, size int
 	defer f.Close()
 
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	m := md5.New() //nolint:gosec
+	if _, err := io.Copy(io.MultiWriter(h, m), f); err != nil {
 		return err
 	}
 	payloadHash := hex.EncodeToString(h.Sum(nil))
+	contentMD5 := base64.StdEncoding.EncodeToString(m.Sum(nil))
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 
-	req, err := s.newSignedRequest(ctx, http.MethodPut, s.prefix+relPath, nil, f, size, payloadHash)
+	var extra map[string]string
+	if s.objectLockMode != "" && s.objectLockDays > 0 {
+		retainUntil := time.Now().UTC().Add(time.Duration(s.objectLockDays) * 24 * time.Hour).Format(time.RFC3339)
+		extra = map[string]string{
+			"content-md5":                      contentMD5,
+			"x-amz-object-lock-mode":           s.objectLockMode,
+			"x-amz-object-lock-retain-until-date": retainUntil,
+		}
+	}
+
+	req, err := s.newSignedRequest(ctx, http.MethodPut, s.prefix+relPath, nil, f, size, payloadHash, extra)
 	if err != nil {
 		return err
 	}
@@ -151,7 +173,7 @@ func (s *s3Backend) Put(ctx context.Context, relPath, localPath string, size int
 }
 
 func (s *s3Backend) Get(ctx context.Context, relPath, localPath string) error {
-	req, err := s.newSignedRequest(ctx, http.MethodGet, s.prefix+relPath, nil, nil, 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+	req, err := s.newSignedRequest(ctx, http.MethodGet, s.prefix+relPath, nil, nil, 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", nil)
 	if err != nil {
 		return err
 	}
@@ -183,6 +205,7 @@ func (s *s3Backend) newSignedRequest(
 	body io.Reader,
 	contentLen int64,
 	payloadHash string,
+	extraHeaders map[string]string,
 ) (*http.Request, error) {
 	u := *s.endpoint
 	cleanKey := strings.TrimPrefix(key, "/")
@@ -212,14 +235,44 @@ func (s *s3Backend) newSignedRequest(
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 
-	req.Header.Set("Host", u.Host)
-	req.Header.Set("x-amz-date", amzDate)
-	req.Header.Set("x-amz-content-sha256", payloadHash)
+	hdrs := map[string]string{
+		"host":                 u.Host,
+		"x-amz-content-sha256": payloadHash,
+		"x-amz-date":           amzDate,
+	}
+	for k, v := range extraHeaders {
+		if strings.TrimSpace(v) != "" {
+			hdrs[strings.ToLower(k)] = strings.TrimSpace(v)
+		}
+	}
+	for k, v := range hdrs {
+		if k == "content-md5" {
+			req.Header.Set("Content-MD5", v)
+		} else if k == "host" {
+			req.Header.Set("Host", v)
+		} else {
+			req.Header.Set(k, v)
+		}
+	}
+
+	headerKeys := make([]string, 0, len(hdrs))
+	for k := range hdrs {
+		headerKeys = append(headerKeys, k)
+	}
+	sort.Strings(headerKeys)
+
+	var canonBuf strings.Builder
+	for _, k := range headerKeys {
+		canonBuf.WriteString(k)
+		canonBuf.WriteByte(':')
+		canonBuf.WriteString(hdrs[k])
+		canonBuf.WriteByte('\n')
+	}
 
 	canonicalURI := encodeS3Path(u.Path)
 	canonicalQuery := encodeCanonicalQuery(query)
-	canonicalHeaders := fmt.Sprintf("host:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n", u.Host, payloadHash, amzDate)
-	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
+	canonicalHeaders := canonBuf.String()
+	signedHeaders := strings.Join(headerKeys, ";")
 
 	canonicalReq := strings.Join([]string{method, canonicalURI, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash}, "\n")
 	scope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, s.region)

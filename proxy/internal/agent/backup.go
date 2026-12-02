@@ -308,6 +308,45 @@ func RestoreToDir(r *repo.Repo, backupID, outDir string) (repo.ManifestDisk, err
 	return lastDisk, nil
 }
 
+// RestoreRawVolume streams a raw volume/disk image from backupID[diskIdx] straight to a target block device
+// (e.g. /dev/sda2, \\.\E:) or file path for Bare-Metal Recovery (BMR).
+func RestoreRawVolume(r *repo.Repo, backupID string, diskIdx int, targetDeviceOrFile string) (repo.ManifestDisk, error) {
+	if strings.TrimSpace(targetDeviceOrFile) == "" {
+		return repo.ManifestDisk{}, errors.New("target block device or output file path is required")
+	}
+	m, err := r.FindBackup(backupID)
+	if err != nil {
+		return repo.ManifestDisk{}, err
+	}
+	if diskIdx < 0 || diskIdx >= len(m.Disks) {
+		return repo.ManifestDisk{}, fmt.Errorf("disk index %d out of range (0..%d)", diskIdx, len(m.Disks)-1)
+	}
+
+	var f *os.File
+	if _, statErr := os.Stat(targetDeviceOrFile); statErr == nil {
+		f, err = os.OpenFile(targetDeviceOrFile, os.O_WRONLY, 0o640)
+	} else {
+		if pErr := os.MkdirAll(filepath.Dir(targetDeviceOrFile), 0o750); pErr != nil {
+			return repo.ManifestDisk{}, pErr
+		}
+		f, err = os.OpenFile(targetDeviceOrFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	}
+	if err != nil {
+		return repo.ManifestDisk{}, fmt.Errorf("open target %s: %w", targetDeviceOrFile, err)
+	}
+
+	diskMeta, rErr := r.RestoreDisk(backupID, diskIdx, f)
+	_ = f.Sync()
+	cErr := f.Close()
+	if rErr != nil {
+		return repo.ManifestDisk{}, rErr
+	}
+	if cErr != nil {
+		return repo.ManifestDisk{}, cErr
+	}
+	return diskMeta, nil
+}
+
 func extractTarDisk(r *repo.Repo, backupID string, diskIdx int, outDir string) (repo.ManifestDisk, error) {
 	cleanBase, err := filepath.Abs(outDir)
 	if err != nil {

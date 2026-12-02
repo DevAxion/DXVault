@@ -59,6 +59,8 @@ func main() {
 		err = runBackupCLI(os.Args[2:])
 	case "restore":
 		err = runRestoreCLI(os.Args[2:])
+	case "restore-raw":
+		err = runRestoreRawCLI(os.Args[2:])
 	case "version":
 		fmt.Printf("dxvault-agent %s\n", agentVersion)
 		return
@@ -81,7 +83,8 @@ func printUsage() {
 Usage:
   dxvault-agent serve   --listen :8444 --token <secret> [--tls-cert c --tls-key k]
   dxvault-agent backup  --path <dir> --repo <dir> [--passphrase <p>] [--snapshot=true]
-  dxvault-agent restore --repo <dir> --backup-id <id> --out <dir> [--passphrase <p>]
+  dxvault-agent restore     --repo <dir> --backup-id <id> --out <dir> [--passphrase <p>]
+  dxvault-agent restore-raw --repo <dir> --backup-id <id> --disk-index 0 --target <device_or_img> [--passphrase <p>]
   dxvault-agent version
 `, agentVersion)
 }
@@ -412,6 +415,33 @@ func runRestoreCLI(args []string) error {
 		return err
 	}
 	fmt.Printf("Restored %d bytes to %s\n", disk.StreamBytes, *outDir)
+	return nil
+}
+
+func runRestoreRawCLI(args []string) error {
+	fs := flag.NewFlagSet("restore-raw", flag.ContinueOnError)
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository path")
+	pass := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository passphrase")
+	backupID := fs.String("backup-id", "", "backup ID")
+	diskIdx := fs.Int("disk-index", 0, "disk/volume index")
+	target := fs.String("target", "", "target block device (e.g. /dev/sda2 or \\\\.\\E:) or image path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *repoPath == "" || *pass == "" || *backupID == "" || *target == "" {
+		return errors.New("--repo, --passphrase, --backup-id and --target are required")
+	}
+	rp, err := repo.Open(*repoPath, *pass)
+	if err != nil {
+		return err
+	}
+	defer rp.Close()
+
+	disk, err := agent.RestoreRawVolume(rp, *backupID, *diskIdx, *target)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("BMR restored %d bytes (%s) to %s (SHA-256 verified)\n", disk.StreamBytes, disk.Label, *target)
 	return nil
 }
 

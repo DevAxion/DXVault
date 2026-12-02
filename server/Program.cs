@@ -721,10 +721,16 @@ api.MapPost("/cloud-targets", (CloudTargetCreateRequest req, VaultDatabase db) =
         return Results.BadRequest(new { error = "Ad, Repository və Provider vacibdir." });
 
     var prov = req.Provider.Trim().ToLowerInvariant();
+    var lockMode = req.ObjectLockMode?.Trim().ToUpperInvariant() is "GOVERNANCE" or "COMPLIANCE"
+        ? req.ObjectLockMode.Trim().ToUpperInvariant()
+        : null;
+    var lockDays = lockMode is not null && req.ObjectLockDays > 0 ? Math.Min(req.ObjectLockDays, 3650) : 0;
+    var lockDesc = lockMode is not null && lockDays > 0 ? $" [WORM: {lockMode} {lockDays}g]" : "";
+
     var summary = prov switch
     {
         "local-copy" => req.DestPath?.Trim() ?? "",
-        "s3" => $"{req.Endpoint} / {req.Bucket}/{req.Prefix}".Trim('/'),
+        "s3" => $"{req.Endpoint} / {req.Bucket}/{req.Prefix}".Trim('/') + lockDesc,
         "gdrive" => $"Google Drive (folder={req.FolderId ?? "root"})",
         "onedrive" => $"OneDrive ({req.FolderId ?? "DXVaultRepo"})",
         _ => prov
@@ -740,6 +746,8 @@ api.MapPost("/cloud-targets", (CloudTargetCreateRequest req, VaultDatabase db) =
         prefix = req.Prefix?.Trim(),
         access_key = req.AccessKey?.Trim(),
         secret_key = req.SecretKey,
+        object_lock_mode = lockMode,
+        object_lock_days = lockDays,
         client_id = req.ClientId?.Trim(),
         client_secret = req.ClientSecret,
         refresh_token = req.RefreshToken,
@@ -795,6 +803,68 @@ api.MapPost("/cloud-targets/{id}/pull", async (string id, CloudPullRequest req, 
 
 api.MapDelete("/cloud-targets/{id}", (string id, VaultDatabase db) =>
     db.DeleteCloudTarget(id) ? Results.NoContent() : Results.NotFound());
+
+api.MapGet("/enterprise/readiness", (VaultDatabase db) =>
+{
+    var proxies = db.ListProxyServers();
+    var targets = db.ListTargets();
+    var clouds = db.ListCloudTargets();
+    return Results.Ok(new
+    {
+        vddkProxiesCount = proxies.Count(p => p.VddkAvailable),
+        totalProxiesCount = proxies.Count,
+        proxmoxTargetsCount = targets.Count(t => t.ApiType == "ProxmoxVE" || t.TargetType == "proxmox"),
+        s3ObjectLockTargetsCount = clouds.Count(c => c.Summary.Contains("[WORM:", StringComparison.OrdinalIgnoreCase)),
+        agentsCount = db.ListGuestAgents().Count,
+        vddkBuildScript = "deploy/build-vddk-linux.sh"
+    });
+});
+
+api.MapGet("/repositories/{id}/backups/{backupId}/bmr-kit", async (string id, string backupId, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    var repo = db.GetRepositorySecret(id);
+    if (repo is null) return Results.NotFound(new { error = "Repository tapılmadı." });
+
+    var list = await proxy.ListBackupsAsync(repo.Path, repo.PlainPassphrase, ct);
+    var b = list.FirstOrDefault(x => x.BackupId == backupId);
+    if (b is null) return Results.NotFound(new { error = "Backup tapılmadı." });
+
+    var disks = b.Disks ?? [];
+    var linuxLines = new List<string>
+    {
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        $"# DXVault Bare-Metal Recovery (Linux Live ISO / SystemRescue) - Backup {backupId} ({b.VmName})",
+        $"REPO_DIR=\"{repo.Path}\"",
+        "read -rsp 'Repository Passphrase: ' DXVAULT_REPO_PASSPHRASE; echo",
+        "export DXVAULT_REPO_PASSPHRASE"
+    };
+    var winLines = new List<string>
+    {
+        $"# DXVault Bare-Metal Recovery (Windows PE / Admin) - Backup {backupId} ({b.VmName})",
+        $"$repo = \"{repo.Path}\"",
+        "$env:DXVAULT_REPO_PASSPHRASE = Read-Host -AsSecureString 'Repository Passphrase' | ForEach-Object { [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($_)) }"
+    };
+
+    for (int i = 0; i < Math.Max(1, disks.Count); i++)
+    {
+        var label = i < disks.Count ? disks[i].Label : $"Disk {i}";
+        linuxLines.Add($"# Volume/Disk {i}: {label}");
+        linuxLines.Add($"./dxvault-agent-linux restore-raw --repo \"$REPO_DIR\" --backup-id \"{backupId}\" --disk-index {i} --target \"/dev/sdX{i + 1}\"");
+        winLines.Add($"# Volume/Disk {i}: {label}");
+        winLines.Add($".\\dxvault-agent.exe restore-raw --repo $repo --backup-id \"{backupId}\" --disk-index {i} --target \"\\\\.\\PhysicalDrive{i}\"");
+    }
+
+    return Results.Ok(new
+    {
+        backupId,
+        vmName = b.VmName,
+        diskFormat = b.DiskFormat ?? "unknown",
+        diskCount = disks.Count,
+        linuxScript = string.Join("\n", linuxLines),
+        winPeScript = string.Join("\n", winLines)
+    });
+});
 
 var pendingOAuth = new ConcurrentDictionary<string, (string Provider, string ClientId, string ClientSecret, string TenantId, string RedirectUri, DateTimeOffset ExpiresUtc)>();
 

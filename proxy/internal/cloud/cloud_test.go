@@ -150,6 +150,8 @@ func TestS3SigV4MockSync(t *testing.T) {
 		AccessKey:      "AKIAEXAMPLE",
 		SecretKey:      "SECRETKEY",
 		ForcePathStyle: true,
+		ObjectLockMode: "COMPLIANCE",
+		ObjectLockDays: 14,
 		HTTPClient:     client,
 	}
 	st, err := SyncRepo(context.Background(), srcRepo, cfg)
@@ -163,4 +165,49 @@ func TestS3SigV4MockSync(t *testing.T) {
 		t.Fatalf("missing dxvault/repo.json in mock S3 bucket: %v", len(objects))
 	}
 	_ = os.RemoveAll(srcRepo)
+}
+
+func TestS3ObjectLockHeaders(t *testing.T) {
+	var gotMode, gotUntil, gotMD5, gotAuth string
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rr := httptest.NewRecorder()
+			if req.Method == http.MethodGet {
+				rr.WriteHeader(http.StatusOK)
+				_, _ = rr.WriteString(`<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`)
+				return rr.Result(), nil
+			}
+			gotMode = req.Header.Get("x-amz-object-lock-mode")
+			gotUntil = req.Header.Get("x-amz-object-lock-retain-until-date")
+			gotMD5 = req.Header.Get("Content-MD5")
+			gotAuth = req.Header.Get("Authorization")
+			rr.WriteHeader(http.StatusOK)
+			return rr.Result(), nil
+		}),
+	}
+	srcRepo := filepath.Join(t.TempDir(), "s3lockrepo")
+	r, err := repo.Init(srcRepo, "S3Lock!123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	_, err = SyncRepo(context.Background(), srcRepo, Config{
+		Provider:       ProviderS3,
+		Endpoint:       "http://s3.local:9000",
+		Bucket:         "worm",
+		AccessKey:      "AKIA",
+		SecretKey:      "SEC",
+		ObjectLockMode: "GOVERNANCE",
+		ObjectLockDays: 30,
+		HTTPClient:     client,
+	})
+	if err != nil {
+		t.Fatalf("SyncRepo object lock failed: %v", err)
+	}
+	if gotMode != "GOVERNANCE" || gotUntil == "" || gotMD5 == "" {
+		t.Fatalf("missing object lock headers: mode=%q until=%q md5=%q", gotMode, gotUntil, gotMD5)
+	}
+	if !strings.Contains(gotAuth, "x-amz-object-lock-mode") || !strings.Contains(gotAuth, "content-md5") {
+		t.Fatalf("expected object-lock headers inside SigV4 SignedHeaders: %s", gotAuth)
+	}
 }

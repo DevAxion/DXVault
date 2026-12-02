@@ -113,3 +113,40 @@ func TestAgentMultiVolumeSystemBackupAndRestore(t *testing.T) {
 		t.Fatalf("restored db.dat mismatch: %q err=%v", string(gotDB), err)
 	}
 }
+
+func TestAgentRawRestoreToTarget(t *testing.T) {
+	repoDir := filepath.Join(t.TempDir(), "bmrrepo")
+	outImg := filepath.Join(t.TempDir(), "restored-vol.img")
+	payload := bytes.Repeat([]byte("DXVAULT-BMR-SECTOR-DATA-"), 4096)
+
+	r, err := repo.Init(repoDir, "BmrPass!123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	s, err := r.BeginBackup("bmr-host", "agent-bmr-host", "agent://bmr", "VSS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetChainMetadata("full", "", "agent-raw")
+	if _, err := s.WriteDisk(0, `C:\ (Raw)`, `C:\`, int64(len(payload)), bytes.NewReader(payload)); err != nil {
+		t.Fatal(err)
+	}
+	man, _, err := s.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	disk, err := RestoreRawVolume(r, man.BackupID, 0, outImg)
+	if err != nil {
+		t.Fatalf("RestoreRawVolume failed: %v", err)
+	}
+	if disk.StreamBytes != int64(len(payload)) {
+		t.Fatalf("expected %d bytes restored, got %d", len(payload), disk.StreamBytes)
+	}
+	got, err := os.ReadFile(outImg)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("raw volume payload mismatch after BMR restore (err=%v)", err)
+	}
+}

@@ -32,8 +32,10 @@ type Config struct {
 	Prefix         string `json:"prefix,omitempty"`          // s3/cloud folder prefix
 	AccessKey      string `json:"access_key,omitempty"`      // s3 access key
 	SecretKey      string `json:"secret_key,omitempty"`      // s3 secret key
-	ForcePathStyle bool   `json:"force_path_style,omitempty"`
-	ClientID       string `json:"client_id,omitempty"`       // gdrive / onedrive OAuth2 client ID
+	ForcePathStyle bool         `json:"force_path_style,omitempty"`
+	ObjectLockMode string       `json:"object_lock_mode,omitempty"` // "" | "GOVERNANCE" | "COMPLIANCE"
+	ObjectLockDays int          `json:"object_lock_days,omitempty"` // WORM retention period in days
+	ClientID       string       `json:"client_id,omitempty"`        // gdrive / onedrive OAuth2 client ID
 	ClientSecret   string `json:"client_secret,omitempty"`   // gdrive / onedrive OAuth2 client secret
 	RefreshToken   string `json:"refresh_token,omitempty"`   // gdrive / onedrive OAuth2 refresh token
 	TenantID       string `json:"tenant_id,omitempty"`       // onedrive tenant (default "common")

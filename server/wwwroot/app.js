@@ -706,6 +706,9 @@ function renderRepoBackups() {
       : isProxmoxBackup
       ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'proxmox')">Proxmox-a Restore</button>`
       : `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'vmware')">ESXi-yə Restore</button>`;
+    const bmrBtn = (b.disk_format === "agent-raw" || b.disk_format === "agent-system" || isProxmoxBackup)
+      ? `<button class="btn btn-secondary btn-sm" onclick="openBmrKitModal('${esc(b.backup_id)}')">BMR Kit</button>`
+      : "";
     return `
       <tr>
         <td><code>${esc(b.backup_id)}</code> ${kind} ${lockBadge} ${entropyBadge}</td>
@@ -715,6 +718,7 @@ function renderRepoBackups() {
         <td>${formatBytes(total)}</td>
         <td class="right">
           ${restoreAction}
+          ${bmrBtn}
           <button class="btn btn-secondary btn-sm" onclick="lockRepoBackup('${esc(b.backup_id)}', 14)">Kilidlə (14g)</button>
           <button class="btn btn-secondary btn-sm" onclick="openRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Lokal Restore</button>
           <button class="btn btn-danger btn-sm" onclick="deleteRepoBackup('${esc(b.backup_id)}')">Sil</button>
@@ -750,6 +754,21 @@ window.runRepoGC = async (repoId, name) => {
     showToast(`${name}: Garbage Collection & Repack gedir...`);
     const st = await api(`/api/repositories/${repoId}/gc`, { method: "POST" });
     showToast(`${name}: ${st.dead_chunks_removed} ölü chunk silindi, ${formatBytes(st.bytes_reclaimed)} yer boşaldı.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.openBmrKitModal = async (backupId) => {
+  const repoId = $("restoreRepoSelect").value;
+  try {
+    const kit = await api(`/api/repositories/${repoId}/backups/${backupId}/bmr-kit`);
+    $("logModalPre").textContent =
+      `=== BARE-METAL RECOVERY KIT (${kit.vmName} | Format: ${kit.diskFormat} | Disks: ${kit.diskCount}) ===\n\n` +
+      `${kit.linuxScript}\n\n` +
+      `--------------------------------------------------\n` +
+      `${kit.winPeScript}\n`;
+    $("logModal").classList.remove("hidden");
   } catch (err) {
     showToast(err.message, "err");
   }
@@ -1358,6 +1377,8 @@ $("cloudForm").addEventListener("submit", async (e) => {
       prefix: prov === "s3" ? $("cPrefix").value.trim() : null,
       accessKey: prov === "s3" ? $("cAccessKey").value.trim() : null,
       secretKey: prov === "s3" ? $("cSecretKey").value : null,
+      objectLockMode: prov === "s3" ? ($("cObjectLockMode").value || null) : null,
+      objectLockDays: prov === "s3" && $("cObjectLockMode").value ? (parseInt($("cObjectLockDays").value, 10) || 14) : 0,
       clientId: (prov === "gdrive" || prov === "onedrive") ? $("cClientId").value.trim() : null,
       clientSecret: (prov === "gdrive" || prov === "onedrive") ? $("cClientSecret").value : null,
       refreshToken: (prov === "gdrive" || prov === "onedrive") ? $("cRefreshToken").value : null,
