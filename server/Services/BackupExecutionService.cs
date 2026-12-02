@@ -1,12 +1,20 @@
+using System.Collections.Concurrent;
 using DXVault.Server.Models;
 
 namespace DXVault.Server.Services;
 
 public sealed class BackupExecutionService
 {
+    private sealed class ActiveJobState
+    {
+        public IProxyJobHandle? Handle { get; set; }
+        public volatile bool CancelRequested;
+    }
+
     private readonly VaultDatabase _db;
     private readonly IProxyRunner _proxy;
     private readonly ILogger<BackupExecutionService> _logger;
+    private readonly ConcurrentDictionary<string, ActiveJobState> _active = new();
 
     public BackupExecutionService(VaultDatabase db, IProxyRunner proxy, ILogger<BackupExecutionService> logger)
     {
@@ -25,6 +33,8 @@ public sealed class BackupExecutionService
             ?? throw new InvalidOperationException("VM tapılmadı. Əvvəlcə target-i sinxronlaşdırın.");
 
         var job = _db.CreateBackupJob(target.Id, target.Name, vm.MoRef, vm.Name, repo.Id, repo.Name);
+        var state = new ActiveJobState();
+        _active[job.Id] = state;
 
         _ = Task.Run(async () =>
         {
@@ -32,19 +42,94 @@ public sealed class BackupExecutionService
             {
                 _logger.LogInformation("Starting backup job {JobId} for VM {VmName} -> {RepoName}",
                     job.Id, vm.Name, repo.Name);
-                var result = await _proxy.RunBackupAsync(
-                    target, vm.MoRef, repo.Path, repo.PlainPassphrase, req.Quiesce, CancellationToken.None);
+
+                var result = await _proxy.RunBackupControlledAsync(
+                    target,
+                    vm.MoRef,
+                    repo.Path,
+                    repo.PlainPassphrase,
+                    req.Quiesce,
+                    prog => _db.UpdateBackupJobProgress(job.Id, prog.BytesProcessed, prog.TotalBytes, prog.Percent, prog.SpeedMbS),
+                    handle =>
+                    {
+                        state.Handle = handle;
+                        if (state.CancelRequested) _ = handle.SendCommandAsync("cancel");
+                    },
+                    CancellationToken.None);
+
                 _db.CompleteBackupJobSuccess(job.Id, result);
                 _logger.LogInformation("Backup job {JobId} succeeded: backupId={BackupId}",
                     job.Id, result.Stats.BackupId);
             }
+            catch (ProxyCommandException ex) when (state.CancelRequested)
+            {
+                _db.CompleteBackupJobCancelled(job.Id, ex.LogOutput);
+                _logger.LogInformation("Backup job {JobId} cancelled cleanly.", job.Id);
+            }
+            catch (ProxyCommandException ex)
+            {
+                _logger.LogWarning("Backup job {JobId} failed: {Message}", job.Id, ex.Message);
+                _db.CompleteBackupJobError(job.Id, ex.Message, ex.LogOutput);
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Backup job {JobId} failed", job.Id);
-                _db.CompleteBackupJobError(job.Id, ex.Message);
+                if (state.CancelRequested)
+                    _db.CompleteBackupJobCancelled(job.Id);
+                else
+                    _db.CompleteBackupJobError(job.Id, ex.Message);
+            }
+            finally
+            {
+                _active.TryRemove(job.Id, out _);
             }
         });
 
         return job;
+    }
+
+    public async Task<BackupJobDto?> PauseJobAsync(string jobId)
+    {
+        if (!_active.TryGetValue(jobId, out var state) || state.Handle is null)
+            return null;
+
+        await state.Handle.SendCommandAsync("pause");
+        _db.UpdateBackupJobStatus(jobId, "Paused");
+        return _db.GetBackupJob(jobId);
+    }
+
+    public async Task<BackupJobDto?> ResumeJobAsync(string jobId)
+    {
+        if (!_active.TryGetValue(jobId, out var state) || state.Handle is null)
+            return null;
+
+        await state.Handle.SendCommandAsync("resume");
+        _db.UpdateBackupJobStatus(jobId, "Running");
+        return _db.GetBackupJob(jobId);
+    }
+
+    public async Task<BackupJobDto?> CancelJobAsync(string jobId)
+    {
+        if (!_active.TryGetValue(jobId, out var state))
+            return null;
+
+        state.CancelRequested = true;
+        _db.UpdateBackupJobStatus(jobId, "Cancelling");
+
+        if (state.Handle is not null)
+        {
+            await state.Handle.SendCommandAsync("cancel");
+            // Give proxy 20s to remove ESXi snapshot gracefully before force-killing.
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(20));
+                if (_active.ContainsKey(jobId))
+                {
+                    state.Handle?.ForceKill();
+                }
+            });
+        }
+
+        return _db.GetBackupJob(jobId);
     }
 }

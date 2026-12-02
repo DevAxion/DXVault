@@ -184,6 +184,10 @@ public sealed record BackupJobDto(
     string RepositoryId,
     string RepositoryName,
     string Status,
+    double ProgressPercent,
+    long BytesProcessed,
+    long TotalBytes,
+    double SpeedMbS,
     string? BackupId,
     long RawBytes,
     long StoredBytes,
@@ -194,6 +198,15 @@ public sealed record BackupJobDto(
     string? LogOutput,
     string StartedUtc,
     string? FinishedUtc
+);
+
+public sealed record ProxyProgressUpdate(
+    [property: JsonPropertyName("disk_index")] int DiskIndex,
+    [property: JsonPropertyName("disk_label")] string DiskLabel,
+    [property: JsonPropertyName("bytes_processed")] long BytesProcessed,
+    [property: JsonPropertyName("total_bytes")] long TotalBytes,
+    [property: JsonPropertyName("percent")] double Percent,
+    [property: JsonPropertyName("speed_mb_s")] double SpeedMbS
 );
 
 public sealed record ProxyManifestDisk(

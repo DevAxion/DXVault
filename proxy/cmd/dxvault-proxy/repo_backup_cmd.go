@@ -113,8 +113,13 @@ func runBackup(args []string) error {
 	}
 	defer r.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
-	defer cancel()
+	baseCtx, baseCancel := context.WithTimeout(context.Background(), *timeout)
+	defer baseCancel()
+
+	ctrl := newJobController(baseCtx)
+	defer ctrl.cancel()
+	ctrl.startStdinListener()
+	ctx := ctrl.ctx
 
 	drv := vadp.New()
 	if err := drv.Connect(ctx, driver.ConnectionConfig{
@@ -166,6 +171,12 @@ func runBackup(args []string) error {
 		}
 	}()
 
+	estimatedTotal := vmInfo.CommittedB
+	if estimatedTotal <= 0 {
+		estimatedTotal = vmInfo.TotalDiskB
+	}
+	var processedOffset int64
+
 	fmt.Fprintf(os.Stderr, "[2/4] Streaming disks via HttpNfcLease -> FastCDC -> Zstd -> AES-GCM...\n")
 	err = drv.ExportSnapshotDisks(ctx, vmInfo.MoRef, snap, func(idx int, itemPath string, reportedBytes int64, body io.Reader) error {
 		var diskKey int32
@@ -182,11 +193,18 @@ func runBackup(args []string) error {
 			capBytes = reportedBytes
 		}
 
+		totalForBar := estimatedTotal
+		if totalForBar <= 0 {
+			totalForBar = reportedBytes
+		}
+		wrappedBody := newControlledProgressReader(body, ctrl, idx, label, processedOffset, totalForBar)
+
 		fmt.Fprintf(os.Stderr, "  -> Streaming %s (%s, stream est %s)...\n", label, itemPath, formatBytes(reportedBytes))
-		diskMeta, wErr := session.WriteDisk(diskKey, label, fileName, capBytes, body)
+		diskMeta, wErr := session.WriteDisk(diskKey, label, fileName, capBytes, wrappedBody)
 		if wErr != nil {
 			return wErr
 		}
+		processedOffset += diskMeta.StreamBytes
 		fmt.Fprintf(os.Stderr, "     Done: %s (%d chunks, sha256=%s...)\n",
 			formatBytes(diskMeta.StreamBytes), len(diskMeta.Chunks), diskMeta.StreamSHA256[:12])
 		return nil

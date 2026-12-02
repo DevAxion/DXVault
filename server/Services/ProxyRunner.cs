@@ -1,15 +1,30 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using DXVault.Server.Models;
 
 namespace DXVault.Server.Services;
+
+public interface IProxyJobHandle
+{
+    Task SendCommandAsync(string command);
+    void ForceKill();
+}
 
 public interface IProxyRunner
 {
     Task<ProxyInventoryReport> FetchInventoryAsync(TargetSecretRecord target, CancellationToken ct);
     Task InitRepositoryAsync(string repoPath, string passphrase, CancellationToken ct);
     Task<List<ProxyBackupManifest>> ListBackupsAsync(string repoPath, string passphrase, CancellationToken ct);
-    Task<ProxyBackupResult> RunBackupAsync(TargetSecretRecord target, string vmMoRef, string repoPath, string repoPassphrase, bool quiesce, CancellationToken ct);
+    Task<ProxyBackupResult> RunBackupControlledAsync(
+        TargetSecretRecord target,
+        string vmMoRef,
+        string repoPath,
+        string repoPassphrase,
+        bool quiesce,
+        Action<ProxyProgressUpdate> onProgress,
+        Action<IProxyJobHandle> onStarted,
+        CancellationToken ct);
     Task<string> RestoreBackupAsync(string repoPath, string repoPassphrase, string backupId, string outDir, CancellationToken ct);
 }
 
@@ -65,44 +80,102 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         return JsonSerializer.Deserialize<List<ProxyBackupManifest>>(stdout) ?? [];
     }
 
-    public async Task<ProxyBackupResult> RunBackupAsync(
+    public async Task<ProxyBackupResult> RunBackupControlledAsync(
         TargetSecretRecord target,
         string vmMoRef,
         string repoPath,
         string repoPassphrase,
         bool quiesce,
+        Action<ProxyProgressUpdate> onProgress,
+        Action<IProxyJobHandle> onStarted,
         CancellationToken ct)
     {
-        var args = new List<string>
+        if (!File.Exists(_proxyBinaryPath))
         {
-            "backup",
-            "--endpoint", target.Endpoint,
-            "--user", target.Username,
-            "--vm", vmMoRef,
-            "--repo", repoPath,
-            "--timeout", "120m",
-            "--json"
-        };
-        if (target.InsecureTls) args.Add("--insecure");
-        if (quiesce) args.Add("--quiesce");
+            throw new InvalidOperationException($"Go proxy binary not found at '{_proxyBinaryPath}'.");
+        }
 
-        var env = new Dictionary<string, string>
+        var psi = new ProcessStartInfo
         {
-            ["DXVAULT_PASSWORD"] = target.PlainPassword,
-            ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase
+            FileName = _proxyBinaryPath,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
         };
 
-        var (stdout, stderr) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(125), ct);
+        psi.ArgumentList.Add("backup");
+        psi.ArgumentList.Add("--endpoint");
+        psi.ArgumentList.Add(target.Endpoint);
+        psi.ArgumentList.Add("--user");
+        psi.ArgumentList.Add(target.Username);
+        psi.ArgumentList.Add("--vm");
+        psi.ArgumentList.Add(vmMoRef);
+        psi.ArgumentList.Add("--repo");
+        psi.ArgumentList.Add(repoPath);
+        psi.ArgumentList.Add("--timeout");
+        psi.ArgumentList.Add("180m");
+        if (target.InsecureTls) psi.ArgumentList.Add("--insecure");
+        if (quiesce) psi.ArgumentList.Add("--quiesce");
+        psi.ArgumentList.Add("--json");
+
+        psi.Environment["DXVAULT_PASSWORD"] = target.PlainPassword;
+        psi.Environment["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase;
+
+        using var proc = new Process { StartInfo = psi };
+        if (!proc.Start())
+        {
+            throw new InvalidOperationException("Failed to start dxvault-proxy process.");
+        }
+
+        var handle = new ProcessJobHandle(proc);
+        onStarted(handle);
+
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+        var logBuilder = new StringBuilder();
+        var stderrTask = Task.Run(async () =>
+        {
+            while (await proc.StandardError.ReadLineAsync(ct) is { } line)
+            {
+                if (line.StartsWith("PROGRESS ", StringComparison.Ordinal))
+                {
+                    var json = line["PROGRESS ".Length..];
+                    try
+                    {
+                        var prog = JsonSerializer.Deserialize<ProxyProgressUpdate>(json);
+                        if (prog is not null) onProgress(prog);
+                    }
+                    catch { /* ignore malformed progress line */ }
+                }
+                else
+                {
+                    logBuilder.AppendLine(line);
+                }
+            }
+        }, ct);
+
+        await proc.WaitForExitAsync(ct);
+        await stderrTask;
+        var stdout = await stdoutTask;
+        var logs = logBuilder.ToString().Trim();
+
+        if (proc.ExitCode != 0)
+        {
+            var errMsg = string.IsNullOrWhiteSpace(logs) ? $"Proxy exited with code {proc.ExitCode}" : logs;
+            throw new ProxyCommandException(errMsg, logs);
+        }
+
         var parsed = JsonSerializer.Deserialize<ProxyBackupResult>(stdout)
             ?? throw new InvalidOperationException("Proxy returned empty backup JSON.");
-        return parsed with { LogOutput = stderr.Trim() };
+        return parsed with { LogOutput = logs };
     }
 
     public async Task<string> RestoreBackupAsync(string repoPath, string repoPassphrase, string backupId, string outDir, CancellationToken ct)
     {
         var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase };
         var args = new[] { "restore", "--repo", repoPath, "--backup-id", backupId, "--out", outDir };
-        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(125), ct);
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(180), ct);
         return stdout.Trim();
     }
 
@@ -176,4 +249,41 @@ public sealed class LocalCliProxyRunner : IProxyRunner
 
         return fromContentRoot;
     }
+
+    private sealed class ProcessJobHandle(Process proc) : IProxyJobHandle
+    {
+        private readonly SemaphoreSlim _writeLock = new(1, 1);
+
+        public async Task SendCommandAsync(string command)
+        {
+            await _writeLock.WaitAsync();
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    await proc.StandardInput.WriteLineAsync(command);
+                    await proc.StandardInput.FlushAsync();
+                }
+            }
+            catch { /* process may have exited */ }
+            finally
+            {
+                _writeLock.Release();
+            }
+        }
+
+        public void ForceKill()
+        {
+            try
+            {
+                if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+            }
+            catch { /* ignore */ }
+        }
+    }
+}
+
+public sealed class ProxyCommandException(string message, string logOutput) : InvalidOperationException(message)
+{
+    public string LogOutput { get; } = logOutput;
 }

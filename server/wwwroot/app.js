@@ -82,18 +82,22 @@ async function refreshAll() {
   scheduleJobPollIfRunning();
 }
 
+function isJobActive(j) {
+  return j.status === "Running" || j.status === "Paused" || j.status === "Cancelling";
+}
+
 function scheduleJobPollIfRunning() {
   clearTimeout(window._jobPollT);
-  if (state.jobs.some((j) => j.status === "Running")) {
+  if (state.jobs.some(isJobActive)) {
     window._jobPollT = setTimeout(async () => {
       state.jobs = await api("/api/jobs");
       renderJobs();
       $("navJobsCount").textContent = state.jobs.length;
-      if (!state.jobs.some((j) => j.status === "Running")) {
+      if (!state.jobs.some(isJobActive)) {
         await loadRepoBackups();
       }
       scheduleJobPollIfRunning();
-    }, 2000);
+    }, 1000);
   }
 }
 
@@ -244,28 +248,72 @@ function renderJobs() {
   body.innerHTML = state.jobs.map((j, idx) => {
     const st =
       j.status === "Succeeded" ? `<span class="badge badge-ok">Succeeded</span>`
-      : j.status === "Running" ? `<span class="badge badge-warn">Running...</span>`
+      : j.status === "Running" ? `<span class="badge badge-warn">Running</span>`
+      : j.status === "Paused" ? `<span class="badge badge-warn">Paused</span>`
+      : j.status === "Cancelling" ? `<span class="badge badge-warn">Cancelling...</span>`
+      : j.status === "Cancelled" ? `<span class="badge badge-muted">Cancelled</span>`
       : `<span class="badge badge-err" title="${esc(j.errorMessage)}">Failed</span>`;
 
-    const statsText = j.status === "Succeeded"
-      ? `${formatBytes(j.rawBytes)} &rarr; <strong>${formatBytes(j.storedBytes)}</strong> <div class="muted" style="font-size:11px;">${j.uniqueChunks} unique / ${j.dedupedChunks} dedup</div>`
-      : j.errorMessage ? `<span style="color:#fca5a5;font-size:12px;">${esc(j.errorMessage)}</span>` : "-";
+    let middleHtml = "";
+    if (isJobActive(j)) {
+      const pct = (j.progressPercent || 0).toFixed(1);
+      const speed = j.status === "Paused" ? "Pauza (snapshot açıqdır)" : `${(j.speedMbS || 0).toFixed(1)} MB/s`;
+      middleHtml = `
+        <div class="prog-wrap">
+          <div class="prog-bar"><div class="prog-fill ${j.status === "Paused" ? "paused" : ""}" style="width:${pct}%"></div></div>
+          <div class="prog-meta"><strong>${pct}%</strong> • ${formatBytes(j.bytesProcessed)} / ${formatBytes(j.totalBytes)} • ${speed}</div>
+        </div>
+      `;
+    } else if (j.status === "Succeeded") {
+      middleHtml = `${formatBytes(j.rawBytes)} &rarr; <strong>${formatBytes(j.storedBytes)}</strong> <div class="muted" style="font-size:11px;">${j.uniqueChunks} unique / ${j.dedupedChunks} dedup</div>`;
+    } else {
+      middleHtml = j.errorMessage ? `<span style="color:#fca5a5;font-size:12px;">${esc(j.errorMessage)}</span>` : "-";
+    }
+
+    let actionsHtml = "";
+    if (j.status === "Running") {
+      actionsHtml = `
+        <button class="btn btn-secondary btn-sm" title="Qısa fasilə üçün (snapshot açıq qalır)" onclick="controlJob('${j.id}', 'pause')">Pause</button>
+        <button class="btn btn-danger btn-sm" onclick="controlJob('${j.id}', 'cancel')">Ləğv Et</button>
+      `;
+    } else if (j.status === "Paused") {
+      actionsHtml = `
+        <button class="btn btn-primary btn-sm" onclick="controlJob('${j.id}', 'resume')">Davam Et</button>
+        <button class="btn btn-danger btn-sm" onclick="controlJob('${j.id}', 'cancel')">Ləğv Et</button>
+      `;
+    } else if (j.logOutput) {
+      actionsHtml = `<button class="btn btn-secondary btn-sm" onclick="openJobLog(${idx})">Log</button>`;
+    } else {
+      actionsHtml = "-";
+    }
 
     return `
       <tr>
         <td><strong>${esc(j.vmName)}</strong> <span class="muted">(${esc(j.vmMoRef)})</span></td>
         <td>${esc(j.targetName)} &rarr; ${esc(j.repositoryName)}</td>
         <td>${st}</td>
-        <td>${statsText}</td>
+        <td>${middleHtml}</td>
         <td><code>${esc(j.backupId || "-")}</code></td>
         <td>${formatTime(j.startedUtc)}</td>
-        <td class="right">
-          ${j.logOutput ? `<button class="btn btn-secondary btn-sm" onclick="openJobLog(${idx})">Log</button>` : "-"}
-        </td>
+        <td class="right">${actionsHtml}</td>
       </tr>
     `;
   }).join("");
 }
+
+window.controlJob = async (jobId, action) => {
+  try {
+    await api(`/api/jobs/${jobId}/${action}`, { method: "POST" });
+    state.jobs = await api("/api/jobs");
+    renderJobs();
+    scheduleJobPollIfRunning();
+    if (action === "cancel") showToast("Backup ləğv edilir, ESXi snapshot təmizlənir...", "ok");
+    if (action === "pause") showToast("Backup pauzaya alındı (uzun müddət saxlamayın).", "ok");
+    if (action === "resume") showToast("Backup davam etdirilir.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
 
 function renderRepoBackups() {
   const body = $("repoBackupsBody");

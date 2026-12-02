@@ -125,6 +125,10 @@ public sealed class VaultDatabase
                 repository_id TEXT NOT NULL,
                 repository_name TEXT NOT NULL,
                 status TEXT NOT NULL,
+                progress_percent REAL NOT NULL DEFAULT 0,
+                bytes_processed INTEGER NOT NULL DEFAULT 0,
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                speed_mb_s REAL NOT NULL DEFAULT 0,
                 backup_id TEXT,
                 raw_bytes INTEGER NOT NULL DEFAULT 0,
                 stored_bytes INTEGER NOT NULL DEFAULT 0,
@@ -138,6 +142,26 @@ public sealed class VaultDatabase
             );
             """;
         cmd.ExecuteNonQuery();
+
+        EnsureColumn(conn, "backup_jobs", "progress_percent", "REAL NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "backup_jobs", "bytes_processed", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "backup_jobs", "total_bytes", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "backup_jobs", "speed_mb_s", "REAL NOT NULL DEFAULT 0");
+    }
+
+    private static void EnsureColumn(SqliteConnection conn, string table, string col, string definition)
+    {
+        using var check = conn.CreateCommand();
+        check.CommandText = $"PRAGMA table_info({table});";
+        using var r = check.ExecuteReader();
+        while (r.Read())
+        {
+            if (string.Equals(r.GetString(1), col, StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+        using var alter = conn.CreateCommand();
+        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {col} {definition};";
+        alter.ExecuteNonQuery();
     }
 
     public TargetDto CreateTarget(TargetCreateRequest req)
@@ -616,6 +640,36 @@ public sealed class VaultDatabase
         return GetBackupJob(id)!;
     }
 
+    public void UpdateBackupJobProgress(string jobId, long bytesProcessed, long totalBytes, double percent, double speedMbS)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE backup_jobs
+            SET bytes_processed = $bp,
+                total_bytes = $tb,
+                progress_percent = $pct,
+                speed_mb_s = $spd
+            WHERE id = $id AND status IN ('Running', 'Paused', 'Cancelling');
+            """;
+        cmd.Parameters.AddWithValue("$id", jobId);
+        cmd.Parameters.AddWithValue("$bp", bytesProcessed);
+        cmd.Parameters.AddWithValue("$tb", totalBytes);
+        cmd.Parameters.AddWithValue("$pct", Math.Clamp(percent, 0, 100));
+        cmd.Parameters.AddWithValue("$spd", speedMbS);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void UpdateBackupJobStatus(string jobId, string status)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE backup_jobs SET status = $st WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", jobId);
+        cmd.Parameters.AddWithValue("$st", status);
+        cmd.ExecuteNonQuery();
+    }
+
     public void CompleteBackupJobSuccess(string jobId, ProxyBackupResult res)
     {
         var finished = DateTime.UtcNow.ToString("O");
@@ -624,6 +678,10 @@ public sealed class VaultDatabase
         cmd.CommandText = """
             UPDATE backup_jobs
             SET status = 'Succeeded',
+                progress_percent = 100,
+                bytes_processed = $raw,
+                total_bytes = $raw,
+                speed_mb_s = 0,
                 backup_id = $bid,
                 raw_bytes = $raw,
                 stored_bytes = $stored,
@@ -646,6 +704,26 @@ public sealed class VaultDatabase
         cmd.ExecuteNonQuery();
     }
 
+    public void CompleteBackupJobCancelled(string jobId, string? logOutput = null)
+    {
+        var finished = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE backup_jobs
+            SET status = 'Cancelled',
+                speed_mb_s = 0,
+                error_message = 'İstifadəçi tərəfindən ləğv edildi (snapshot təmizləndi).',
+                log_output = $log,
+                finished_utc = $fin
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", jobId);
+        cmd.Parameters.AddWithValue("$log", (object?)logOutput ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$fin", finished);
+        cmd.ExecuteNonQuery();
+    }
+
     public void CompleteBackupJobError(string jobId, string error, string? logOutput = null)
     {
         var finished = DateTime.UtcNow.ToString("O");
@@ -654,6 +732,7 @@ public sealed class VaultDatabase
         cmd.CommandText = """
             UPDATE backup_jobs
             SET status = 'Failed',
+                speed_mb_s = 0,
                 error_message = $err,
                 log_output = $log,
                 finished_utc = $fin
@@ -672,7 +751,8 @@ public sealed class VaultDatabase
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT id, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
-                   status, backup_id, raw_bytes, stored_bytes, total_chunks, unique_chunks, deduped_chunks,
+                   status, progress_percent, bytes_processed, total_bytes, speed_mb_s,
+                   backup_id, raw_bytes, stored_bytes, total_chunks, unique_chunks, deduped_chunks,
                    error_message, log_output, started_utc, finished_utc
             FROM backup_jobs
             ORDER BY started_utc DESC
@@ -691,7 +771,8 @@ public sealed class VaultDatabase
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT id, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
-                   status, backup_id, raw_bytes, stored_bytes, total_chunks, unique_chunks, deduped_chunks,
+                   status, progress_percent, bytes_processed, total_bytes, speed_mb_s,
+                   backup_id, raw_bytes, stored_bytes, total_chunks, unique_chunks, deduped_chunks,
                    error_message, log_output, started_utc, finished_utc
             FROM backup_jobs WHERE id = $id;
             """;
@@ -709,15 +790,19 @@ public sealed class VaultDatabase
         RepositoryId: r.GetString(5),
         RepositoryName: r.GetString(6),
         Status: r.GetString(7),
-        BackupId: r.IsDBNull(8) ? null : r.GetString(8),
-        RawBytes: r.GetInt64(9),
-        StoredBytes: r.GetInt64(10),
-        TotalChunks: r.GetInt32(11),
-        UniqueChunks: r.GetInt32(12),
-        DedupedChunks: r.GetInt32(13),
-        ErrorMessage: r.IsDBNull(14) ? null : r.GetString(14),
-        LogOutput: r.IsDBNull(15) ? null : r.GetString(15),
-        StartedUtc: r.GetString(16),
-        FinishedUtc: r.IsDBNull(17) ? null : r.GetString(17)
+        ProgressPercent: r.GetDouble(8),
+        BytesProcessed: r.GetInt64(9),
+        TotalBytes: r.GetInt64(10),
+        SpeedMbS: r.GetDouble(11),
+        BackupId: r.IsDBNull(12) ? null : r.GetString(12),
+        RawBytes: r.GetInt64(13),
+        StoredBytes: r.GetInt64(14),
+        TotalChunks: r.GetInt32(15),
+        UniqueChunks: r.GetInt32(16),
+        DedupedChunks: r.GetInt32(17),
+        ErrorMessage: r.IsDBNull(18) ? null : r.GetString(18),
+        LogOutput: r.IsDBNull(19) ? null : r.GetString(19),
+        StartedUtc: r.GetString(20),
+        FinishedUtc: r.IsDBNull(21) ? null : r.GetString(21)
     );
 }

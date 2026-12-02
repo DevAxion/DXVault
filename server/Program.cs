@@ -127,6 +127,24 @@ api.MapGet("/repositories/{id}/backups", async (string id, VaultDatabase db, IPr
 
 api.MapGet("/jobs", (VaultDatabase db) => Results.Ok(db.ListBackupJobs()));
 
+api.MapPost("/jobs/{id}/pause", async (string id, BackupExecutionService svc) =>
+{
+    var job = await svc.PauseJobAsync(id);
+    return job is null ? Results.NotFound(new { error = "Aktiv job tapılmadı." }) : Results.Ok(job);
+});
+
+api.MapPost("/jobs/{id}/resume", async (string id, BackupExecutionService svc) =>
+{
+    var job = await svc.ResumeJobAsync(id);
+    return job is null ? Results.NotFound(new { error = "Aktiv job tapılmadı." }) : Results.Ok(job);
+});
+
+api.MapPost("/jobs/{id}/cancel", async (string id, BackupExecutionService svc) =>
+{
+    var job = await svc.CancelJobAsync(id);
+    return job is null ? Results.NotFound(new { error = "Aktiv job tapılmadı." }) : Results.Ok(job);
+});
+
 api.MapPost("/backups/start", (StartBackupRequest req, BackupExecutionService svc) =>
 {
     if (string.IsNullOrWhiteSpace(req.TargetId) || string.IsNullOrWhiteSpace(req.VmMoRef) || string.IsNullOrWhiteSpace(req.RepositoryId))
