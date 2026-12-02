@@ -555,11 +555,13 @@ function renderSchedules() {
     const badge = s.enabled
       ? `<span class="badge badge-ok">Aktiv</span>`
       : `<span class="badge badge-muted">Dayandırılıb</span>`;
+    const kindBadge = s.sourceKind === "agent" ? `<span class="badge badge-ok">Agent</span> ` : "";
+    const syncBadge = s.autoCloudSync ? `<span class="badge badge-ok" title="Backup sonrası Bulud/Disk Sync">Auto-Sync</span>` : "";
     return `
       <tr>
-        <td><strong>${esc(s.name)}</strong></td>
+        <td><strong>${esc(s.name)}</strong> ${kindBadge}</td>
         <td>${esc(s.vmName)} <div class="muted" style="font-size:11px;">${esc(s.targetName)}</div></td>
-        <td>${esc(s.repositoryName)} <span class="badge badge-muted">${esc(s.mode)}</span></td>
+        <td>${esc(s.repositoryName)} <span class="badge badge-muted">${esc(s.mode)}</span> ${syncBadge}</td>
         <td>${schedDesc}</td>
         <td><code>L:${s.keepLast} D:${s.keepDaily} W:${s.keepWeekly} M:${s.keepMonthly}</code></td>
         <td>${formatTime(s.nextRunUtc)}</td>
@@ -770,6 +772,16 @@ window.deleteRepoBackup = async (backupId) => {
   }
 };
 
+function toggleScheduleSourceUI() {
+  const isAgent = $("sSourceKind").value === "agent";
+  $("sVmWrap").classList.toggle("hidden", isAgent);
+  $("sVmModeWrap").classList.toggle("hidden", isAgent);
+  $("sAgentWrap").classList.toggle("hidden", !isAgent);
+  const isPath = isAgent && $("sAgentScope").value === "path";
+  $("sAgentPathWrap").classList.toggle("hidden", !isPath);
+  $("sSourcePath").required = isPath;
+}
+
 async function openScheduleModal() {
   if (state.repos.length === 0) {
     showToast("Əvvəlcə Repository yaradın.", "err");
@@ -777,13 +789,22 @@ async function openScheduleModal() {
     return;
   }
   const allVms = await api("/api/vms");
-  if (allVms.length === 0) {
-    showToast("Əvvəlcə vCenter/ESXi qoşub sinxronlaşdırın.", "err");
+  if (allVms.length === 0 && state.agents.length === 0) {
+    showToast("Əvvəlcə vCenter/ESXi və ya In-Guest Agent qoşun.", "err");
     return;
   }
-  $("sVmKey").innerHTML = allVms.map((v) =>
-    `<option value="${esc(v.targetId)}|${esc(v.moRef)}">${esc(v.name)} (${esc(v.targetName)})</option>`
-  ).join("");
+  $("sVmKey").innerHTML = allVms.length > 0
+    ? allVms.map((v) => `<option value="${esc(v.targetId)}|${esc(v.moRef)}">${esc(v.name)} (${esc(v.targetName)})</option>`).join("")
+    : `<option value="">VM yoxdur</option>`;
+  $("sAgentId").innerHTML = state.agents.length > 0
+    ? state.agents.map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.hostname || a.baseUrl)})</option>`).join("")
+    : `<option value="">Agent yoxdur</option>`;
+
+  $("sSourceKind").value = (allVms.length === 0 && state.agents.length > 0) ? "agent" : "vm";
+  $("sAgentScope").value = "system";
+  $("sUseSnapshot").checked = true;
+  $("sAutoCloudSync").checked = state.cloudTargets.length > 0;
+  toggleScheduleSourceUI();
   $("scheduleModal").classList.remove("hidden");
 }
 
@@ -1321,6 +1342,8 @@ $("cloudPullForm").addEventListener("submit", async (e) => {
 });
 $("btnAddSchedule").addEventListener("click", openScheduleModal);
 $("btnAddSchedule2").addEventListener("click", openScheduleModal);
+$("sSourceKind").addEventListener("change", toggleScheduleSourceUI);
+$("sAgentScope").addEventListener("change", toggleScheduleSourceUI);
 $("sType").addEventListener("change", () => {
   const isInt = $("sType").value === "interval";
   $("sIntervalWrap").classList.toggle("hidden", !isInt);
@@ -1332,13 +1355,36 @@ $("scheduleForm").addEventListener("submit", async (e) => {
   const btn = $("btnSaveSchedule");
   btn.disabled = true;
   try {
-    const [targetId, vmMoRef] = $("sVmKey").value.split("|");
+    const sourceKind = $("sSourceKind").value;
+    const isAgent = sourceKind === "agent";
+    let targetId = "";
+    let vmMoRef = null;
+    let mode = $("sMode").value;
+    let sourcePath = null;
+    let useSnapshot = true;
+
+    if (isAgent) {
+      targetId = $("sAgentId").value;
+      if (!targetId) throw new Error("Agent seçilməyib.");
+      mode = $("sAgentScope").value;
+      sourcePath = mode === "path" ? $("sSourcePath").value.trim() : null;
+      useSnapshot = $("sUseSnapshot").checked;
+    } else {
+      const vmVal = $("sVmKey").value;
+      if (!vmVal || !vmVal.includes("|")) throw new Error("VM seçilməyib.");
+      [targetId, vmMoRef] = vmVal.split("|");
+    }
+
     const payload = {
       name: $("sName").value.trim(),
+      sourceKind,
       targetId,
       vmMoRef,
       repositoryId: $("sRepoId").value,
-      mode: $("sMode").value,
+      mode,
+      sourcePath,
+      useSnapshot,
+      autoCloudSync: $("sAutoCloudSync").checked,
       scheduleType: $("sType").value,
       intervalHours: parseInt($("sIntervalHours").value, 10) || 6,
       runTimeLocal: $("sRunTime").value.trim() || "02:00",

@@ -282,7 +282,7 @@ public sealed record ProxyRetentionResult(
 public sealed record ScheduleCreateRequest(
     string Name,
     string TargetId,
-    string VmMoRef,
+    string? VmMoRef,
     string RepositoryId,
     string Mode = "cbt",
     bool Quiesce = false,
@@ -293,7 +293,11 @@ public sealed record ScheduleCreateRequest(
     int KeepDaily = 7,
     int KeepWeekly = 4,
     int KeepMonthly = 6,
-    bool Enabled = true
+    bool Enabled = true,
+    string SourceKind = "vm",
+    string? SourcePath = null,
+    bool UseSnapshot = true,
+    bool AutoCloudSync = false
 );
 
 public sealed record ScheduleDto(
@@ -317,7 +321,11 @@ public sealed record ScheduleDto(
     bool Enabled,
     string? LastRunUtc,
     string NextRunUtc,
-    string CreatedUtc
+    string CreatedUtc,
+    string SourceKind = "vm",
+    string? SourcePath = null,
+    bool UseSnapshot = true,
+    bool AutoCloudSync = false
 );
 
 // === Direct ESXi Restore ===

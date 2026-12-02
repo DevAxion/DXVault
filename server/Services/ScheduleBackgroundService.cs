@@ -6,17 +6,20 @@ public sealed class ScheduleBackgroundService : BackgroundService
 {
     private readonly VaultDatabase _db;
     private readonly BackupExecutionService _backups;
+    private readonly GuestAgentService _agents;
     private readonly IProxyRunner _proxy;
     private readonly ILogger<ScheduleBackgroundService> _logger;
 
     public ScheduleBackgroundService(
         VaultDatabase db,
         BackupExecutionService backups,
+        GuestAgentService agents,
         IProxyRunner proxy,
         ILogger<ScheduleBackgroundService> logger)
     {
         _db = db;
         _backups = backups;
+        _agents = agents;
         _proxy = proxy;
         _logger = logger;
     }
@@ -51,25 +54,36 @@ public sealed class ScheduleBackgroundService : BackgroundService
     {
         _db.MarkScheduleExecuted(sched, utcNow);
 
-        var job = _backups.StartBackup(new StartBackupRequest(
-            TargetId: sched.TargetId,
-            VmMoRef: sched.VmMoRef,
-            RepositoryId: sched.RepositoryId,
-            Quiesce: sched.Quiesce,
-            Mode: sched.Mode
-        ));
+        BackupJobDto job = string.Equals(sched.SourceKind, "agent", StringComparison.OrdinalIgnoreCase)
+            ? await _agents.StartBackupAsync(sched.TargetId, new AgentBackupStartRequest(
+                Scope: sched.Mode,
+                SourcePath: sched.SourcePath,
+                RepositoryId: sched.RepositoryId,
+                UseSnapshot: sched.UseSnapshot
+            ), ct)
+            : _backups.StartBackup(new StartBackupRequest(
+                TargetId: sched.TargetId,
+                VmMoRef: sched.VmMoRef,
+                RepositoryId: sched.RepositoryId,
+                Quiesce: sched.Quiesce,
+                Mode: sched.Mode
+            ));
 
-        // Watch job completion in background, then apply GFS retention + GC automatically.
+        // Watch job completion in background, then apply GFS retention + GC + optional Auto Cloud Sync.
         _ = Task.Run(async () =>
         {
-            while (!ct.IsCancellationRequested)
+            while (true)
             {
-                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                await Task.Delay(TimeSpan.FromSeconds(5));
                 var current = _db.GetBackupJob(job.Id);
                 if (current is null) return;
                 if (current.Status is "Succeeded")
                 {
-                    await ApplyScheduleRetentionAsync(sched, ct);
+                    await ApplyScheduleRetentionAsync(sched, current.VmMoRef, CancellationToken.None);
+                    if (sched.AutoCloudSync)
+                    {
+                        await RunScheduleCloudSyncAsync(sched, CancellationToken.None);
+                    }
                     return;
                 }
                 if (current.Status is "Failed" or "Cancelled" or "Interrupted")
@@ -77,12 +91,12 @@ public sealed class ScheduleBackgroundService : BackgroundService
                     return;
                 }
             }
-        }, ct);
+        });
 
         return job;
     }
 
-    public async Task<ProxyRetentionResult?> ApplyScheduleRetentionAsync(ScheduleDto sched, CancellationToken ct)
+    public async Task<ProxyRetentionResult?> ApplyScheduleRetentionAsync(ScheduleDto sched, string? vmMoRefOverride, CancellationToken ct)
     {
         var repo = _db.GetRepositorySecret(sched.RepositoryId);
         if (repo is null) return null;
@@ -90,7 +104,7 @@ public sealed class ScheduleBackgroundService : BackgroundService
         var res = await _proxy.ApplyRetentionAndGCAsync(
             repo.Path,
             repo.PlainPassphrase,
-            sched.VmMoRef,
+            string.IsNullOrWhiteSpace(vmMoRefOverride) ? sched.VmMoRef : vmMoRefOverride,
             sched.KeepLast,
             sched.KeepDaily,
             sched.KeepWeekly,
@@ -105,5 +119,26 @@ public sealed class ScheduleBackgroundService : BackgroundService
             res.Gc?.BytesReclaimed ?? 0);
 
         return res;
+    }
+
+    private async Task RunScheduleCloudSyncAsync(ScheduleDto sched, CancellationToken ct)
+    {
+        var targets = _db.ListCloudTargetsForRepository(sched.RepositoryId);
+        foreach (var target in targets)
+        {
+            try
+            {
+                var stats = await _proxy.SyncCloudAsync(target.RepositoryPath, target.ConfigJson, ct);
+                _db.SaveCloudSyncSuccess(target.Id, stats);
+                _logger.LogInformation(
+                    "Auto cloud sync for schedule {ScheduleName} -> {CloudTarget} ({Provider}): uploaded={Uploaded}files",
+                    sched.Name, target.Name, target.Provider, stats.FilesUploaded);
+            }
+            catch (Exception ex)
+            {
+                _db.SaveCloudSyncError(target.Id, ex.Message);
+                _logger.LogWarning(ex, "Auto cloud sync failed for {CloudTarget}", target.Name);
+            }
+        }
     }
 }

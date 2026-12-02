@@ -445,10 +445,11 @@ api.MapGet("/schedules", (VaultDatabase db) => Results.Ok(db.ListSchedules()));
 
 api.MapPost("/schedules", (ScheduleCreateRequest req, VaultDatabase db) =>
 {
+    var isAgent = string.Equals(req.SourceKind, "agent", StringComparison.OrdinalIgnoreCase);
     if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.TargetId) ||
-        string.IsNullOrWhiteSpace(req.VmMoRef) || string.IsNullOrWhiteSpace(req.RepositoryId))
+        string.IsNullOrWhiteSpace(req.RepositoryId) || (!isAgent && string.IsNullOrWhiteSpace(req.VmMoRef)))
     {
-        return Results.BadRequest(new { error = "Ad, VM və Repository vacibdir." });
+        return Results.BadRequest(new { error = "Ad, Mənbə (VM/Agent) və Repository vacibdir." });
     }
     try
     {

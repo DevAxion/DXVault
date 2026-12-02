@@ -278,6 +278,11 @@ public sealed class VaultDatabase
         EnsureColumn(conn, "backup_jobs", "speed_mb_s", "REAL NOT NULL DEFAULT 0");
         EnsureColumn(conn, "backup_jobs", "backup_type", "TEXT NOT NULL DEFAULT 'full'");
 
+        EnsureColumn(conn, "backup_schedules", "source_kind", "TEXT NOT NULL DEFAULT 'vm'");
+        EnsureColumn(conn, "backup_schedules", "source_path", "TEXT");
+        EnsureColumn(conn, "backup_schedules", "use_snapshot", "INTEGER NOT NULL DEFAULT 1");
+        EnsureColumn(conn, "backup_schedules", "auto_cloud_sync", "INTEGER NOT NULL DEFAULT 0");
+
         // Any job left Running/Paused/Cancelling after a server restart is no longer alive.
         using var cleanup = conn.CreateCommand();
         cleanup.CommandText = """
@@ -977,6 +982,7 @@ public sealed class VaultDatabase
             UPDATE backup_jobs
             SET status = 'Succeeded',
                 backup_type = $btype,
+                vm_moref = COALESCE(NULLIF($vmoref, ''), vm_moref),
                 progress_percent = 100,
                 bytes_processed = $raw,
                 total_bytes = $raw,
@@ -993,6 +999,7 @@ public sealed class VaultDatabase
             """;
         cmd.Parameters.AddWithValue("$id", jobId);
         cmd.Parameters.AddWithValue("$btype", string.IsNullOrWhiteSpace(res.Manifest.BackupType) ? "full" : res.Manifest.BackupType);
+        cmd.Parameters.AddWithValue("$vmoref", res.Manifest.VmMoRef ?? "");
         cmd.Parameters.AddWithValue("$bid", res.Stats.BackupId);
         cmd.Parameters.AddWithValue("$raw", res.Stats.RawBytes);
         cmd.Parameters.AddWithValue("$stored", res.Stats.StoredBytes);
@@ -1128,9 +1135,50 @@ public sealed class VaultDatabase
 
     public ScheduleDto CreateSchedule(ScheduleCreateRequest req)
     {
-        var target = GetTargetById(req.TargetId) ?? throw new InvalidOperationException("Target tapılmadı.");
         var repo = GetRepositorySecret(req.RepositoryId) ?? throw new InvalidOperationException("Repository tapılmadı.");
-        var vm = GetVmByTargetAndMoRef(req.TargetId, req.VmMoRef) ?? throw new InvalidOperationException("VM tapılmadı.");
+        var isAgent = string.Equals(req.SourceKind, "agent", StringComparison.OrdinalIgnoreCase);
+
+        string targetId;
+        string targetName;
+        string vmMoRef;
+        string vmName;
+        string mode;
+
+        if (isAgent)
+        {
+            var agent = GetGuestAgentById(req.TargetId) ?? throw new InvalidOperationException("In-Guest Agent tapılmadı.");
+            var scope = req.Mode?.Trim().ToLowerInvariant() switch
+            {
+                "system" => "system",
+                "system-raw" => "system-raw",
+                _ => "path"
+            };
+            if (scope == "path" && string.IsNullOrWhiteSpace(req.SourcePath))
+                throw new InvalidOperationException("Qovluq seçimi üçün mənbə yolu (SourcePath) vacibdir.");
+
+            var hostKey = !string.IsNullOrWhiteSpace(agent.Hostname) ? agent.Hostname : agent.Name;
+            var scopeLabel = scope switch
+            {
+                "system" => "Tam Sistem",
+                "system-raw" => "Tam Sistem (Raw)",
+                _ => req.SourcePath!.Trim()
+            };
+            targetId = agent.Id;
+            targetName = $"Agent: {agent.Name}";
+            vmMoRef = $"agent-{hostKey}";
+            vmName = $"{agent.Name} ({scopeLabel})";
+            mode = scope;
+        }
+        else
+        {
+            var target = GetTargetById(req.TargetId) ?? throw new InvalidOperationException("Target tapılmadı.");
+            var vm = GetVmByTargetAndMoRef(req.TargetId, req.VmMoRef ?? "") ?? throw new InvalidOperationException("VM tapılmadı.");
+            targetId = target.Id;
+            targetName = target.Name;
+            vmMoRef = vm.MoRef;
+            vmName = vm.Name;
+            mode = string.IsNullOrWhiteSpace(req.Mode) ? "cbt" : req.Mode.ToLowerInvariant();
+        }
 
         var id = Guid.NewGuid().ToString("N");
         var now = DateTime.UtcNow;
@@ -1142,22 +1190,24 @@ public sealed class VaultDatabase
             INSERT INTO backup_schedules (
                 id, name, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
                 mode, quiesce, schedule_type, interval_hours, run_time_local,
-                keep_last, keep_daily, keep_weekly, keep_monthly, enabled, next_run_utc, created_utc
+                keep_last, keep_daily, keep_weekly, keep_monthly, enabled, next_run_utc, created_utc,
+                source_kind, source_path, use_snapshot, auto_cloud_sync
             ) VALUES (
                 $id, $name, $tid, $tname, $vref, $vname, $rid, $rname,
                 $mode, $q, $stype, $ihours, $rtime,
-                $kl, $kd, $kw, $km, $en, $next, $created
+                $kl, $kd, $kw, $km, $en, $next, $created,
+                $skind, $spath, $usnap, $acs
             );
             """;
         cmd.Parameters.AddWithValue("$id", id);
         cmd.Parameters.AddWithValue("$name", req.Name.Trim());
-        cmd.Parameters.AddWithValue("$tid", target.Id);
-        cmd.Parameters.AddWithValue("$tname", target.Name);
-        cmd.Parameters.AddWithValue("$vref", vm.MoRef);
-        cmd.Parameters.AddWithValue("$vname", vm.Name);
+        cmd.Parameters.AddWithValue("$tid", targetId);
+        cmd.Parameters.AddWithValue("$tname", targetName);
+        cmd.Parameters.AddWithValue("$vref", vmMoRef);
+        cmd.Parameters.AddWithValue("$vname", vmName);
         cmd.Parameters.AddWithValue("$rid", repo.Id);
         cmd.Parameters.AddWithValue("$rname", repo.Name);
-        cmd.Parameters.AddWithValue("$mode", string.IsNullOrWhiteSpace(req.Mode) ? "cbt" : req.Mode.ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$mode", mode);
         cmd.Parameters.AddWithValue("$q", req.Quiesce ? 1 : 0);
         cmd.Parameters.AddWithValue("$stype", req.ScheduleType == "interval" ? "interval" : "daily");
         cmd.Parameters.AddWithValue("$ihours", Math.Max(1, req.IntervalHours));
@@ -1169,6 +1219,10 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$en", req.Enabled ? 1 : 0);
         cmd.Parameters.AddWithValue("$next", nextRun.ToString("O"));
         cmd.Parameters.AddWithValue("$created", now.ToString("O"));
+        cmd.Parameters.AddWithValue("$skind", isAgent ? "agent" : "vm");
+        cmd.Parameters.AddWithValue("$spath", string.IsNullOrWhiteSpace(req.SourcePath) ? DBNull.Value : req.SourcePath.Trim());
+        cmd.Parameters.AddWithValue("$usnap", req.UseSnapshot ? 1 : 0);
+        cmd.Parameters.AddWithValue("$acs", req.AutoCloudSync ? 1 : 0);
         cmd.ExecuteNonQuery();
 
         return GetScheduleById(id)!;
@@ -1182,7 +1236,8 @@ public sealed class VaultDatabase
             SELECT id, name, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
                    mode, quiesce, schedule_type, interval_hours, run_time_local,
                    keep_last, keep_daily, keep_weekly, keep_monthly, enabled,
-                   last_run_utc, next_run_utc, created_utc
+                   last_run_utc, next_run_utc, created_utc,
+                   source_kind, source_path, use_snapshot, auto_cloud_sync
             FROM backup_schedules
             ORDER BY LOWER(name);
             """;
@@ -1200,7 +1255,8 @@ public sealed class VaultDatabase
             SELECT id, name, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
                    mode, quiesce, schedule_type, interval_hours, run_time_local,
                    keep_last, keep_daily, keep_weekly, keep_monthly, enabled,
-                   last_run_utc, next_run_utc, created_utc
+                   last_run_utc, next_run_utc, created_utc,
+                   source_kind, source_path, use_snapshot, auto_cloud_sync
             FROM backup_schedules WHERE id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -1286,7 +1342,11 @@ public sealed class VaultDatabase
         Enabled: r.GetInt64(17) == 1,
         LastRunUtc: r.IsDBNull(18) ? null : r.GetString(18),
         NextRunUtc: r.GetString(19),
-        CreatedUtc: r.GetString(20)
+        CreatedUtc: r.GetString(20),
+        SourceKind: r.GetString(21),
+        SourcePath: r.IsDBNull(22) ? null : r.GetString(22),
+        UseSnapshot: r.GetInt64(23) == 1,
+        AutoCloudSync: r.GetInt64(24) == 1
     );
 
     // === In-Guest Agents ===
@@ -1488,6 +1548,33 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$id", id);
         using var r = cmd.ExecuteReader();
         return r.Read() ? ReadCloudTargetDto(r) : null;
+    }
+
+    public List<CloudTargetSecretRecord> ListCloudTargetsForRepository(string repositoryId)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT c.id, c.name, c.repository_id, r.path, c.provider, c.protected_config_json
+            FROM cloud_targets c
+            JOIN repositories r ON r.id = c.repository_id
+            WHERE c.repository_id = $rid;
+            """;
+        cmd.Parameters.AddWithValue("$rid", repositoryId);
+        using var r = cmd.ExecuteReader();
+        var list = new List<CloudTargetSecretRecord>();
+        while (r.Read())
+        {
+            list.Add(new CloudTargetSecretRecord(
+                Id: r.GetString(0),
+                Name: r.GetString(1),
+                RepositoryId: r.GetString(2),
+                RepositoryPath: r.GetString(3),
+                Provider: r.GetString(4),
+                ConfigJson: _protector.Unprotect(r.GetString(5))
+            ));
+        }
+        return list;
     }
 
     public CloudTargetSecretRecord? GetCloudTargetSecret(string id)

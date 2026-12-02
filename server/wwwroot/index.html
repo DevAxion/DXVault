@@ -669,20 +669,56 @@
         <button class="icon-btn" onclick="closeModal('scheduleModal')">&times;</button>
       </div>
       <form id="scheduleForm">
-        <label>
-          <span>Plan Adı</span>
-          <input type="text" id="sName" required placeholder="Gündəlik-Prod-Backup" />
-        </label>
-        <label>
+        <div class="grid-2">
+          <label>
+            <span>Plan Adı</span>
+            <input type="text" id="sName" required placeholder="Gündəlik-Prod-Backup" />
+          </label>
+          <label>
+            <span>Mənbə Növü</span>
+            <select id="sSourceKind">
+              <option value="vm">vCenter / ESXi VM</option>
+              <option value="agent">In-Guest Agent (Fiziki / Proxmox / Azure VM)</option>
+            </select>
+          </label>
+        </div>
+
+        <label id="sVmWrap">
           <span>VM Seçin</span>
-          <select id="sVmKey" required></select>
+          <select id="sVmKey"></select>
         </label>
+
+        <div id="sAgentWrap" class="hidden">
+          <div class="grid-2">
+            <label>
+              <span>Agent Seçin</span>
+              <select id="sAgentId"></select>
+            </label>
+            <label>
+              <span>Yedəkləmə Növü</span>
+              <select id="sAgentScope">
+                <option value="system">Tam Sistem — Bütün Disklər (Fayl + VSS/LVM)</option>
+                <option value="system-raw">Tam Sistem — Raw Disk İmic (Bare-Metal)</option>
+                <option value="path">Seçilmiş Qovluq / Disk</option>
+              </select>
+            </label>
+          </div>
+          <label id="sAgentPathWrap" class="hidden">
+            <span>Qovluq / Disk Yolu</span>
+            <input type="text" id="sSourcePath" placeholder="C:\Data və ya /var/lib/app" />
+          </label>
+          <label class="checkbox" style="margin-top:4px;">
+            <input type="checkbox" id="sUseSnapshot" checked />
+            <span>VSS (Windows) / LVM (Linux) snapshot istifadə et</span>
+          </label>
+        </div>
+
         <div class="grid-2">
           <label>
             <span>Repository</span>
             <select id="sRepoId" required></select>
           </label>
-          <label>
+          <label id="sVmModeWrap">
             <span>Backup Rejimi</span>
             <select id="sMode">
               <option value="cbt">CBT Incremental (Avto)</option>
@@ -691,6 +727,10 @@
             </select>
           </label>
         </div>
+        <label class="checkbox">
+          <input type="checkbox" id="sAutoCloudSync" />
+          <span>Backup bitdikdən sonra Bulud / 2-ci Disk kopyasını (Sync) avtomatik işlət</span>
+        </label>
         <div class="grid-2">
           <label>
             <span>Cədvəl Növü</span>
