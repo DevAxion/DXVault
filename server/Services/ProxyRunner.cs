@@ -162,7 +162,7 @@ public sealed class LocalCliProxyRunner : IProxyRunner
 
         if (proc.ExitCode != 0)
         {
-            var errMsg = string.IsNullOrWhiteSpace(logs) ? $"Proxy exited with code {proc.ExitCode}" : logs;
+            var errMsg = ExtractConciseError(logs, proc.ExitCode);
             throw new ProxyCommandException(errMsg, logs);
         }
 
@@ -248,6 +248,20 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         if (File.Exists(fromAppBase)) return fromAppBase;
 
         return fromContentRoot;
+    }
+
+    private static string ExtractConciseError(string logs, int exitCode)
+    {
+        if (string.IsNullOrWhiteSpace(logs))
+            return $"Proxy exited with code {exitCode}";
+
+        var lines = logs.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (var i = lines.Length - 1; i >= 0; i--)
+        {
+            if (lines[i].StartsWith("error:", StringComparison.OrdinalIgnoreCase))
+                return lines[i];
+        }
+        return lines.Length > 0 ? lines[^1] : $"Proxy exited with code {exitCode}";
     }
 
     private sealed class ProcessJobHandle(Process proc) : IProxyJobHandle

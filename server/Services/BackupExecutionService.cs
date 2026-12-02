@@ -7,6 +7,8 @@ public sealed class BackupExecutionService
 {
     private sealed class ActiveJobState
     {
+        public string TargetId { get; init; } = "";
+        public string VmMoRef { get; init; } = "";
         public IProxyJobHandle? Handle { get; set; }
         public volatile bool CancelRequested;
     }
@@ -32,8 +34,13 @@ public sealed class BackupExecutionService
         var vm = _db.GetVmByTargetAndMoRef(req.TargetId, req.VmMoRef)
             ?? throw new InvalidOperationException("VM tapılmadı. Əvvəlcə target-i sinxronlaşdırın.");
 
+        if (_active.Values.Any(s => s.TargetId == target.Id && s.VmMoRef == vm.MoRef))
+        {
+            throw new InvalidOperationException($"{vm.Name} üçün artıq aktiv backup gedir.");
+        }
+
         var job = _db.CreateBackupJob(target.Id, target.Name, vm.MoRef, vm.Name, repo.Id, repo.Name);
-        var state = new ActiveJobState();
+        var state = new ActiveJobState { TargetId = target.Id, VmMoRef = vm.MoRef };
         _active[job.Id] = state;
 
         _ = Task.Run(async () =>
@@ -111,7 +118,16 @@ public sealed class BackupExecutionService
     public async Task<BackupJobDto?> CancelJobAsync(string jobId)
     {
         if (!_active.TryGetValue(jobId, out var state))
+        {
+            // Handle orphaned jobs left in DB from an interrupted server session.
+            var existing = _db.GetBackupJob(jobId);
+            if (existing is not null && existing.Status is "Running" or "Paused" or "Cancelling")
+            {
+                _db.CompleteBackupJobCancelled(jobId, existing.LogOutput);
+                return _db.GetBackupJob(jobId);
+            }
             return null;
+        }
 
         state.CancelRequested = true;
         _db.UpdateBackupJobStatus(jobId, "Cancelling");

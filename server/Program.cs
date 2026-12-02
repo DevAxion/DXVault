@@ -145,6 +145,12 @@ api.MapPost("/jobs/{id}/cancel", async (string id, BackupExecutionService svc) =
     return job is null ? Results.NotFound(new { error = "Aktiv job tapılmadı." }) : Results.Ok(job);
 });
 
+api.MapDelete("/jobs/{id}", (string id, VaultDatabase db) =>
+    db.DeleteBackupJob(id) ? Results.NoContent() : Results.BadRequest(new { error = "Aktiv job silinə bilməz və ya tapılmadı." }));
+
+api.MapDelete("/jobs", (VaultDatabase db) =>
+    Results.Ok(new { deleted = db.ClearFinishedBackupJobs() }));
+
 api.MapPost("/backups/start", (StartBackupRequest req, BackupExecutionService svc) =>
 {
     if (string.IsNullOrWhiteSpace(req.TargetId) || string.IsNullOrWhiteSpace(req.VmMoRef) || string.IsNullOrWhiteSpace(req.RepositoryId))

@@ -281,10 +281,9 @@ function renderJobs() {
         <button class="btn btn-primary btn-sm" onclick="controlJob('${j.id}', 'resume')">Davam Et</button>
         <button class="btn btn-danger btn-sm" onclick="controlJob('${j.id}', 'cancel')">Ləğv Et</button>
       `;
-    } else if (j.logOutput) {
-      actionsHtml = `<button class="btn btn-secondary btn-sm" onclick="openJobLog(${idx})">Log</button>`;
     } else {
-      actionsHtml = "-";
+      const logBtn = j.logOutput ? `<button class="btn btn-secondary btn-sm" onclick="openJobLog(${idx})">Log</button> ` : "";
+      actionsHtml = `${logBtn}<button class="btn btn-danger btn-sm" onclick="deleteJob('${j.id}')">Sil</button>`;
     }
 
     return `
@@ -300,6 +299,29 @@ function renderJobs() {
     `;
   }).join("");
 }
+
+window.deleteJob = async (jobId) => {
+  try {
+    await api(`/api/jobs/${jobId}`, { method: "DELETE" });
+    state.jobs = await api("/api/jobs");
+    renderJobs();
+    $("navJobsCount").textContent = state.jobs.length;
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+$("btnClearJobs").addEventListener("click", async () => {
+  try {
+    await api("/api/jobs", { method: "DELETE" });
+    state.jobs = await api("/api/jobs");
+    renderJobs();
+    $("navJobsCount").textContent = state.jobs.length;
+    showToast("Bitmiş/xətalı job tarixçəsi təmizləndi.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+});
 
 window.controlJob = async (jobId, action) => {
   try {

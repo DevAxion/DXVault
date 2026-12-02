@@ -147,6 +147,19 @@ public sealed class VaultDatabase
         EnsureColumn(conn, "backup_jobs", "bytes_processed", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(conn, "backup_jobs", "total_bytes", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(conn, "backup_jobs", "speed_mb_s", "REAL NOT NULL DEFAULT 0");
+
+        // Any job left Running/Paused/Cancelling after a server restart is no longer alive.
+        using var cleanup = conn.CreateCommand();
+        cleanup.CommandText = """
+            UPDATE backup_jobs
+            SET status = 'Interrupted',
+                speed_mb_s = 0,
+                error_message = 'Server yenidən başladıldığı üçün yarımçıq qaldı.',
+                finished_utc = COALESCE(finished_utc, $now)
+            WHERE status IN ('Running', 'Paused', 'Cancelling');
+            """;
+        cleanup.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        cleanup.ExecuteNonQuery();
     }
 
     private static void EnsureColumn(SqliteConnection conn, string table, string col, string definition)
@@ -779,6 +792,23 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$id", id);
         using var r = cmd.ExecuteReader();
         return r.Read() ? ReadJobDto(r) : null;
+    }
+
+    public bool DeleteBackupJob(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM backup_jobs WHERE id = $id AND status NOT IN ('Running', 'Paused', 'Cancelling');";
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public int ClearFinishedBackupJobs()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM backup_jobs WHERE status NOT IN ('Running', 'Paused', 'Cancelling');";
+        return cmd.ExecuteNonQuery();
     }
 
     private static BackupJobDto ReadJobDto(SqliteDataReader r) => new(
