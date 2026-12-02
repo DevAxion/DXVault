@@ -41,6 +41,8 @@ func main() {
 		err = runResources(os.Args[2:])
 	case "delete-backup":
 		err = runDeleteBackup(os.Args[2:])
+	case "lock-backup":
+		err = runLockBackup(os.Args[2:])
 	case "retention":
 		err = runRetention(os.Args[2:])
 	case "gc":
@@ -83,6 +85,7 @@ Usage:
   dxvault-proxy restore-esxi  --endpoint <host> --user <u> --repo <dir> --backup-id <id> --vm-name <name> --datastore <ds>
   dxvault-proxy resources     --endpoint <host> --user <u> [--json]
   dxvault-proxy delete-backup --repo <dir> --backup-id <id>
+  dxvault-proxy lock-backup   --repo <dir> --backup-id <id> --days 14
   dxvault-proxy retention     --repo <dir> --keep-last 3 --keep-daily 7 --keep-weekly 4 --keep-monthly 6
   dxvault-proxy gc            --repo <dir>
   dxvault-proxy cleanup-vm    --endpoint <host> --user <u> --vm <name|moref>

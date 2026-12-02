@@ -227,6 +227,11 @@ public sealed record ProxyManifestDisk(
 public sealed record ProxyBackupManifest(
     [property: JsonPropertyName("backup_id")] string BackupId,
     [property: JsonPropertyName("created_utc")] string CreatedUtc,
+    [property: JsonPropertyName("locked_until_utc")] string? LockedUntilUtc,
+    [property: JsonPropertyName("entropy_score")] double EntropyScore,
+    [property: JsonPropertyName("compress_ratio")] double CompressRatio,
+    [property: JsonPropertyName("entropy_alert")] bool EntropyAlert,
+    [property: JsonPropertyName("anomaly_reason")] string? AnomalyReason,
     [property: JsonPropertyName("backup_type")] string? BackupType,
     [property: JsonPropertyName("parent_backup_id")] string? ParentBackupId,
     [property: JsonPropertyName("disk_format")] string? DiskFormat,
@@ -243,7 +248,11 @@ public sealed record ProxyBackupStats(
     [property: JsonPropertyName("stored_bytes")] long StoredBytes,
     [property: JsonPropertyName("total_chunks")] int TotalChunks,
     [property: JsonPropertyName("unique_chunks")] int UniqueChunks,
-    [property: JsonPropertyName("deduped_chunks")] int DedupedChunks
+    [property: JsonPropertyName("deduped_chunks")] int DedupedChunks,
+    [property: JsonPropertyName("entropy_score")] double EntropyScore,
+    [property: JsonPropertyName("compress_ratio")] double CompressRatio,
+    [property: JsonPropertyName("entropy_alert")] bool EntropyAlert,
+    [property: JsonPropertyName("anomaly_reason")] string? AnomalyReason
 );
 
 public sealed record ProxyBackupResult(
@@ -487,6 +496,54 @@ public sealed record CloudTargetDto(
 );
 
 public sealed record CloudPullRequest(string LocalDir);
+
+// === Ransomware Protection, Auth & 2FA ===
+
+public sealed record LockBackupRequest(int Days = 14);
+
+public sealed record SecurityEventDto(
+    string Id,
+    string Severity,
+    string Category,
+    string Message,
+    string? VmName,
+    string? BackupId,
+    string CreatedUtc
+);
+
+public sealed record AuthStatusDto(
+    bool AuthConfigured,
+    bool Authenticated,
+    string? Username,
+    bool TotpEnabled,
+    bool DestructiveLockEnabled
+);
+
+public sealed record AuthSetupRequest(
+    string Username,
+    string Password,
+    bool EnableTotp = true,
+    bool DestructiveLock = true
+);
+
+public sealed record AuthLoginRequest(
+    string Username,
+    string Password,
+    string? TotpCode = null
+);
+
+public sealed record SecurityOverviewDto(
+    int SecurityScore,
+    bool AuthConfigured,
+    bool TotpEnabled,
+    bool DestructiveLockEnabled,
+    int CloudTargetsCount,
+    int RepositoriesCount,
+    int EncryptedReposCount,
+    int ImmutableBackupsCount,
+    int EntropyAlertsCount,
+    List<SecurityEventDto> Events
+);
 
 
 

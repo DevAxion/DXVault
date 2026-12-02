@@ -75,6 +75,11 @@ public sealed class BackupExecutionService
                 _db.CompleteBackupJobSuccess(job.Id, result);
                 _logger.LogInformation("Backup job {JobId} succeeded: backupId={BackupId}",
                     job.Id, result.Stats.BackupId);
+
+                if (result.Stats.EntropyAlert)
+                {
+                    await HandleRansomwareAlertAsync(repo, vm.MoRef, vm.Name, result);
+                }
             }
             catch (ProxyCommandException ex) when (state.CancelRequested)
             {
@@ -155,5 +160,40 @@ public sealed class BackupExecutionService
         }
 
         return _db.GetBackupJob(jobId);
+    }
+
+    private async Task HandleRansomwareAlertAsync(RepositorySecretRecord repo, string vmMoRef, string vmName, ProxyBackupResult res)
+    {
+        var msg = res.Stats.AnomalyReason ?? "Yüksək entropiya aşkarlandı — mümkün ransomware aktivliyi!";
+        _db.RecordSecurityEvent("CRITICAL", "RANSOMWARE_ENTROPY", msg, vmName, res.Stats.BackupId);
+
+        // Auto-freeze previous healthy backups of this VM for 14 days so retention cannot purge them.
+        try
+        {
+            var all = await _proxy.ListBackupsAsync(repo.Path, repo.PlainPassphrase, CancellationToken.None);
+            var healthy = all
+                .Where(b => b.VmMoRef == vmMoRef && b.BackupId != res.Stats.BackupId && !b.EntropyAlert)
+                .OrderByDescending(b => b.CreatedUtc)
+                .Take(3)
+                .ToList();
+
+            foreach (var prev in healthy)
+            {
+                await _proxy.LockBackupAsync(repo.Path, repo.PlainPassphrase, prev.BackupId, 14, CancellationToken.None);
+            }
+            if (healthy.Count > 0)
+            {
+                _db.RecordSecurityEvent(
+                    "INFO",
+                    "AUTO_FREEZE",
+                    $"Ransomware şübhəsi səbəbilə {healthy.Count} əvvəlki sağlam backup 14 gün müddətinə kilidləndi (Immutable).",
+                    vmName,
+                    healthy[0].BackupId);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to auto-freeze prior backups for {VmName}", vmName);
+        }
     }
 }

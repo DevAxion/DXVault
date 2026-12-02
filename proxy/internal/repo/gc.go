@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 )
 
 // RetentionPolicy defines GFS (Grandfather-Father-Son) retention counts per VM.
@@ -56,8 +57,12 @@ func (r *Repo) DeleteBackup(backupID string) error {
 	if target == nil {
 		return fmt.Errorf("backup %q not found", backupID)
 	}
+	if isBackupLocked(*target, time.Now().UTC()) {
+		return fmt.Errorf("%w until %s", ErrBackupLocked, target.LockedUntilUTC.Format(time.RFC3339))
+	}
 
 	manPath := filepath.Join(r.root, "manifests", sanitizePathPart(target.VMMoRef), target.BackupID+".manifest.enc")
+	_ = os.Chmod(manPath, 0o640)
 	if err := os.Remove(manPath); err != nil {
 		return fmt.Errorf("remove manifest %s: %w", manPath, err)
 	}
@@ -87,7 +92,13 @@ func (r *Repo) ApplyRetention(policy RetentionPolicy, vmMoRef string, runGC bool
 		}
 	}
 
+	now := time.Now().UTC()
 	keepSet := make(map[string]bool)
+	for _, m := range all {
+		if isBackupLocked(m, now) {
+			keepSet[m.BackupID] = true
+		}
+	}
 	for _, vmBackups := range byVM {
 		for _, id := range selectGFSKeptIDs(vmBackups, policy) {
 			keepSet[id] = true
@@ -235,6 +246,7 @@ func (r *Repo) GC() (GCStats, error) {
 	r.index = newIndex
 
 	for _, p := range packsToDelete {
+		_ = os.Chmod(p, 0o640)
 		_ = os.Remove(p)
 	}
 	return stats, nil

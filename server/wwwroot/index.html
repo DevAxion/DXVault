@@ -54,6 +54,10 @@
           <span>Bulud &amp; Copy</span>
           <span class="nav-pill" id="navCloudCount">0</span>
         </button>
+        <button class="nav-item" data-tab="security">
+          <span>Təhlükəsizlik</span>
+          <span class="nav-pill" id="navAlertsCount">0</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -73,6 +77,7 @@
           <button class="btn btn-secondary" id="btnAddSchedule">+ Backup Planı</button>
           <button class="btn btn-secondary" id="btnAddRepo">+ Repository</button>
           <button class="btn btn-primary" id="btnAddTarget">+ vCenter / ESXi Əlavə Et</button>
+          <button class="btn btn-secondary hidden" id="btnLogout">Çıxış</button>
         </div>
       </header>
 
@@ -381,6 +386,98 @@
           </div>
           <div id="cloudEmpty" class="empty hidden">
             Hələ Bulud (Google Drive, OneDrive, S3) və ya 2-ci İşçi Disk kopyası əlavə edilməyib.
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: SECURITY & RANSOMWARE -->
+      <section id="tab-security" class="tab-panel">
+        <div class="toolbar" style="align-items: center;">
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">Ransomware Qoruması, Immutable (WORM) &amp; 2FA Nəzarəti</h3>
+          <button class="btn btn-secondary btn-sm" id="btnRefreshSecurity">Yenilə</button>
+          <button class="btn btn-danger btn-sm" id="btnClearSecEvents">Hadisələri Təmizlə</button>
+        </div>
+
+        <div class="grid-2" style="margin-bottom: 16px;">
+          <div class="card" style="padding: 16px;">
+            <div class="sec-score-row">
+              <div>
+                <div class="muted" style="font-size: 12px;">Təhlükəsizlik Balı</div>
+                <div style="font-size: 28px; font-weight: 700;" id="secScoreVal">0 / 100</div>
+              </div>
+              <div style="text-align: right;">
+                <div class="muted" style="font-size: 12px;">Immutable Backup / Entropiya Xəbərdarlığı</div>
+                <div><strong id="secImmutableCount">0</strong> kilidli • <strong id="secEntropyCount">0</strong> həyəcan</div>
+              </div>
+            </div>
+            <div class="prog-bar" style="margin: 10px 0 12px 0;">
+              <div class="prog-fill" id="secScoreBar" style="width: 0%"></div>
+            </div>
+            <div class="sec-checklist">
+              <span class="badge badge-muted" id="secChkRepo">AES-256 Repo</span>
+              <span class="badge badge-muted" id="secChkAuth">Admin Girişi</span>
+              <span class="badge badge-muted" id="secChk2fa">TOTP 2FA</span>
+              <span class="badge badge-muted" id="secChkCloud">3-2-1 Offsite</span>
+              <span class="badge badge-muted" id="secChkLock">WORM / Silmə Kilidi</span>
+            </div>
+          </div>
+
+          <div class="card" style="padding: 16px;" id="secAuthCard">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+              <strong>Konsol Girişi &amp; TOTP 2FA</strong>
+              <span class="badge badge-warn" id="secAuthStatusBadge">Konfiqurasiya edilməyib</span>
+            </div>
+
+            <form id="secSetupForm">
+              <div class="grid-2">
+                <label>
+                  <span>Admin İstifadəçi Adı</span>
+                  <input type="text" id="secUser" value="admin" required />
+                </label>
+                <label>
+                  <span>Güclü Şifrə (min 6 simvol)</span>
+                  <input type="password" id="secPass" minlength="6" required placeholder="••••••••" />
+                </label>
+              </div>
+              <label class="checkbox">
+                <input type="checkbox" id="secTotp" checked />
+                <span>2FA (Google Authenticator / TOTP) aktiv et</span>
+              </label>
+              <label class="checkbox">
+                <input type="checkbox" id="secDestructiveLock" checked />
+                <span>Destruktiv əməliyyat kilidi (Backup/Repo silərkən 2FA/Şifrə tələb et)</span>
+              </label>
+              <div class="modal-actions" style="margin-top: 2px;">
+                <button type="submit" class="btn btn-primary btn-sm" id="btnSetupAuth">Qorumaları Aktiv Et</button>
+              </div>
+            </form>
+
+            <div id="secAuthConfiguredInfo" class="hidden muted" style="font-size: 13px; line-height: 1.6;"></div>
+            <div id="secTotpReveal" class="hidden" style="margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: rgba(16,185,129,0.08);">
+              <div style="font-size: 12px; color: #6ee7b7; margin-bottom: 4px;">Authenticator tətbiqinizə (Google Authenticator / Authy) bu açarı əlavə edin:</div>
+              <div>Secret: <code id="secTotpSecretOut"></code></div>
+              <div class="muted" style="font-size: 11px; word-break: break-all; margin-top: 4px;" id="secTotpUriOut"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Tarix</th>
+                  <th>Səviyyə</th>
+                  <th>Kateqoriya</th>
+                  <th>VM / Backup</th>
+                  <th>Təsvir</th>
+                </tr>
+              </thead>
+              <tbody id="secEventsBody"></tbody>
+            </table>
+          </div>
+          <div id="secEventsEmpty" class="empty hidden">
+            Hələ təhlükəsizlik hadisəsi qeyd edilməyib.
           </div>
         </div>
       </section>
@@ -948,6 +1045,54 @@
     </div>
   </div>
 
-  <script src="/app.js?v=4"></script>
+  <!-- MODAL: DESTRUCTIVE ACTION CONFIRM -->
+  <div id="confirmModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Təhlükəsizlik Təsdiqi</h2>
+        <button class="icon-btn" id="btnCancelConfirmX">&times;</button>
+      </div>
+      <form id="confirmForm">
+        <div id="confirmPromptMsg" class="muted" style="font-size: 13px;"></div>
+        <label>
+          <span id="confirmPromptLabel">2FA (TOTP) kodu və ya Admin şifrəsi</span>
+          <input type="password" id="cfmCode" required autocomplete="off" placeholder="6 rəqəmli kod və ya şifrə" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="btnCancelConfirm">Ləğv et</button>
+          <button type="submit" class="btn btn-danger" id="btnOkConfirm">Təsdiqlə</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- OVERLAY: LOGIN GATE -->
+  <div id="loginOverlay" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>DXVault — Təhlükəsiz Giriş</h2>
+      </div>
+      <form id="loginForm">
+        <label>
+          <span>İstifadəçi Adı</span>
+          <input type="text" id="lUser" required autocomplete="username" value="admin" />
+        </label>
+        <label>
+          <span>Şifrə</span>
+          <input type="password" id="lPass" required autocomplete="current-password" />
+        </label>
+        <label id="lTotpWrap" class="hidden">
+          <span>2FA (Authenticator) Kodu</span>
+          <input type="text" id="lTotpCode" inputmode="numeric" maxlength="6" placeholder="123456" />
+        </label>
+        <div id="loginError" class="hidden" style="color:#fca5a5; font-size:13px;"></div>
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary" id="btnLogin">Daxil Ol</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js?v=5"></script>
 </body>
 </html>

@@ -65,6 +65,11 @@ type ManifestDisk struct {
 type BackupManifest struct {
 	BackupID       string         `json:"backup_id"`
 	CreatedUTC     time.Time      `json:"created_utc"`
+	LockedUntilUTC *time.Time     `json:"locked_until_utc,omitempty"`
+	EntropyScore   float64        `json:"entropy_score,omitempty"`
+	CompressRatio  float64        `json:"compress_ratio,omitempty"`
+	EntropyAlert   bool           `json:"entropy_alert,omitempty"`
+	AnomalyReason  string         `json:"anomaly_reason,omitempty"`
 	BackupType     string         `json:"backup_type,omitempty"`
 	ParentBackupID string         `json:"parent_backup_id,omitempty"`
 	DiskFormat     string         `json:"disk_format,omitempty"`
@@ -75,12 +80,16 @@ type BackupManifest struct {
 	Disks          []ManifestDisk `json:"disks"`
 }
 
-// BackupStats summarizes deduplication, compression, and throughput for a backup run.
+// BackupStats summarizes deduplication, compression, entropy, and throughput for a backup run.
 type BackupStats struct {
-	BackupID      string `json:"backup_id"`
-	RawBytes      int64  `json:"raw_bytes"`
-	StoredBytes   int64  `json:"stored_bytes"`
-	TotalChunks   int    `json:"total_chunks"`
-	UniqueChunks  int    `json:"unique_chunks"`
-	DedupedChunks int    `json:"deduped_chunks"`
+	BackupID      string  `json:"backup_id"`
+	RawBytes      int64   `json:"raw_bytes"`
+	StoredBytes   int64   `json:"stored_bytes"`
+	TotalChunks   int     `json:"total_chunks"`
+	UniqueChunks  int     `json:"unique_chunks"`
+	DedupedChunks int     `json:"deduped_chunks"`
+	EntropyScore  float64 `json:"entropy_score"`
+	CompressRatio float64 `json:"compress_ratio"`
+	EntropyAlert  bool    `json:"entropy_alert"`
+	AnomalyReason string  `json:"anomaly_reason,omitempty"`
 }

@@ -250,6 +250,9 @@ public sealed class RoutingProxyRunner(
     public Task<CloudSyncStatsDto> PullCloudAsync(string localDir, string cloudConfigJson, CancellationToken ct) =>
         local.PullCloudAsync(localDir, cloudConfigJson, ct);
 
+    public Task<ProxyBackupManifest> LockBackupAsync(string repoPath, string passphrase, string backupId, int days, CancellationToken ct) =>
+        local.LockBackupAsync(repoPath, passphrase, backupId, days, ct);
+
     // Repository-local operations stay on local CLI runner.
     public Task InitRepositoryAsync(string repoPath, string passphrase, CancellationToken ct) =>
         local.InitRepositoryAsync(repoPath, passphrase, ct);

@@ -816,3 +816,38 @@ func runGC(args []string) error {
 		stats.ManifestsScanned, stats.LiveChunks, stats.DeadChunksRemoved, formatBytes(stats.BytesReclaimed))
 	return nil
 }
+
+func runLockBackup(args []string) error {
+	fs := flag.NewFlagSet("lock-backup", flag.ContinueOnError)
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
+	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
+	backupID := fs.String("backup-id", "", "backup ID to lock as immutable")
+	days := fs.Int("days", 14, "number of days to lock backup against deletion")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*repoPath) == "" || strings.TrimSpace(*passphrase) == "" || strings.TrimSpace(*backupID) == "" {
+		return errors.New("--repo, --passphrase and --backup-id are required")
+	}
+	if *days < 1 {
+		*days = 1
+	}
+
+	r, err := repo.Open(*repoPath, *passphrase)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	until := time.Now().UTC().Add(time.Duration(*days) * 24 * time.Hour)
+	m, err := r.LockBackup(*backupID, until)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(m)
+	}
+	fmt.Printf("Locked backup %s until %s\n", m.BackupID, until.Format(time.RFC3339))
+	return nil
+}

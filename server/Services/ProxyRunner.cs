@@ -34,6 +34,7 @@ public interface IProxyRunner
     Task<DirectRestoreResult> RestoreToEsxiAsync(TargetSecretRecord target, string repoPath, string repoPassphrase, RestoreToEsxiRequest req, CancellationToken ct);
     Task<CloudSyncStatsDto> SyncCloudAsync(string repoPath, string cloudConfigJson, CancellationToken ct);
     Task<CloudSyncStatsDto> PullCloudAsync(string localDir, string cloudConfigJson, CancellationToken ct);
+    Task<ProxyBackupManifest> LockBackupAsync(string repoPath, string passphrase, string backupId, int days, CancellationToken ct);
 }
 
 public sealed class LocalCliProxyRunner : IProxyRunner
@@ -311,6 +312,15 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(180), ct);
         return JsonSerializer.Deserialize<CloudSyncStatsDto>(stdout)
             ?? new CloudSyncStatsDto(0, 0, 0, 0, 0);
+    }
+
+    public async Task<ProxyBackupManifest> LockBackupAsync(string repoPath, string passphrase, string backupId, int days, CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = passphrase };
+        var args = new[] { "lock-backup", "--repo", repoPath, "--backup-id", backupId, "--days", Math.Max(1, days).ToString(), "--json" };
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromSeconds(30), ct);
+        return JsonSerializer.Deserialize<ProxyBackupManifest>(stdout)
+            ?? throw new InvalidOperationException("Proxy returned empty lock-backup JSON.");
     }
 
     private async Task<(string Stdout, string Stderr)> RunProxyAsync(

@@ -97,6 +97,15 @@ public sealed class GuestAgentService
                     {
                         var res = new ProxyBackupResult(state.Manifest, state.Stats, $"Snapshot: {state.SnapshotTech}");
                         _db.CompleteBackupJobSuccess(job.Id, res);
+                        if (state.Stats.EntropyAlert)
+                        {
+                            _db.RecordSecurityEvent(
+                                "CRITICAL",
+                                "RANSOMWARE_ENTROPY",
+                                $"Agent backup-da ransomware şübhəsi ({agent.Name}): entropiya={state.Stats.EntropyScore:F2}, sıxılma={state.Stats.CompressRatio:P0}. {state.Stats.AnomalyReason}",
+                                job.VmName,
+                                state.Manifest.BackupId);
+                        }
                         break;
                     }
                     if (state.Status == "Cancelled")

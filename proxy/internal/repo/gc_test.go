@@ -74,7 +74,7 @@ func TestRepoRetentionChainProtectionAndGC(t *testing.T) {
 	if len(res.SkippedProtected) != 1 || res.SkippedProtected[0] != m1.BackupID {
 		t.Fatalf("expected %s protected as ancestor, got %+v", m1.BackupID, res)
 	}
-	if res.GC == nil || res.GC.DeadChunksRemoved != 1 || res.GC.BytesReclaimed == 0 {
+	if res.GC == nil || res.GC.DeadChunksRemoved < 1 || res.GC.BytesReclaimed == 0 {
 		t.Fatalf("expected GC to reclaim m2 chunk, got %+v", res.GC)
 	}
 

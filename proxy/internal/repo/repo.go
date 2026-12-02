@@ -216,15 +216,17 @@ func (r *Repo) loadIndex() error {
 
 // BackupSession streams one or more disks into encrypted pack files and writes a manifest on Commit.
 type BackupSession struct {
-	repo       *Repo
-	manifest   BackupManifest
-	stats      BackupStats
-	packID     string
-	packTmp    string
-	packFile   *os.File
-	packOffset int64
-	pendingIdx []ChunkIndexEntry
-	closed     bool
+	repo           *Repo
+	manifest       BackupManifest
+	stats          BackupStats
+	packID         string
+	packTmp        string
+	packFile       *os.File
+	packOffset     int64
+	pendingIdx     []ChunkIndexEntry
+	rawUniqueBytes int64
+	entropySum     float64
+	closed         bool
 }
 
 // BeginBackup starts a new backup session for a VM.
@@ -318,6 +320,14 @@ func (s *BackupSession) ingestChunk(chunk []byte) (ManifestChunkRef, error) {
 	if exists {
 		s.stats.DedupedChunks++
 	} else {
+		// Sample up to 64 KiB for fast Shannon entropy estimation.
+		sample := chunk
+		if len(sample) > 64*1024 {
+			sample = sample[:64*1024]
+		}
+		s.entropySum += shannonEntropy(sample)
+		s.rawUniqueBytes += int64(len(chunk))
+
 		if err := s.writeNewChunk(hashHex, chunk); err != nil {
 			return ManifestChunkRef{}, err
 		}
@@ -481,6 +491,18 @@ func (s *BackupSession) Commit() (BackupManifest, BackupStats, error) {
 		_ = f.Close()
 		s.repo.mu.Unlock()
 	}
+
+	avgEnt, compRatio, entAlert, entReason := evaluateRansomwareRisk(
+		s.rawUniqueBytes, s.stats.StoredBytes, s.stats.UniqueChunks, s.entropySum,
+	)
+	s.stats.EntropyScore = avgEnt
+	s.stats.CompressRatio = compRatio
+	s.stats.EntropyAlert = entAlert
+	s.stats.AnomalyReason = entReason
+	s.manifest.EntropyScore = avgEnt
+	s.manifest.CompressRatio = compRatio
+	s.manifest.EntropyAlert = entAlert
+	s.manifest.AnomalyReason = entReason
 
 	rawManifest, err := json.MarshalIndent(s.manifest, "", "  ")
 	if err != nil {

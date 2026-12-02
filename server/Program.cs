@@ -31,9 +31,190 @@ var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
+var sessionProtector = app.Services.GetRequiredService<IDataProtectionProvider>().CreateProtector("DXVault.Session.v1");
+
+static bool IsSessionValid(HttpContext ctx, VaultDatabase db, IDataProtector protector)
+{
+    var admin = db.GetPrimaryAdmin();
+    if (admin is null) return true; // First-time open mode before admin setup
+    if (!ctx.Request.Cookies.TryGetValue("dxvault_session", out var cookie) || string.IsNullOrWhiteSpace(cookie))
+        return false;
+    try
+    {
+        var raw = protector.Unprotect(cookie);
+        var parts = raw.Split('|');
+        if (parts.Length != 2) return false;
+        if (!string.Equals(parts[0], admin.Username, StringComparison.Ordinal)) return false;
+        if (!long.TryParse(parts[1], out var expTicks)) return false;
+        return DateTimeOffset.UtcNow.Ticks <= expTicks;
+    }
+    catch
+    {
+        return false;
+    }
+}
+
+static bool IsDestructiveConfirmed(HttpContext ctx, VaultDatabase db)
+{
+    var admin = db.GetPrimaryAdmin();
+    if (admin is null || !admin.DestructiveLockEnabled) return true;
+    var code = ctx.Request.Headers["X-DXVault-Confirm"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(code)) return false;
+    if (admin.TotpEnabled && !string.IsNullOrWhiteSpace(admin.TotpSecret))
+        return SecurityCrypto.VerifyTotp(admin.TotpSecret, code);
+    return SecurityCrypto.VerifyPassword(code, admin.PasswordHash);
+}
+
+static void SetSessionCookie(HttpContext ctx, string username, IDataProtector protector)
+{
+    var exp = DateTimeOffset.UtcNow.AddDays(7);
+    var token = protector.Protect($"{username}|{exp.Ticks}");
+    ctx.Response.Cookies.Append("dxvault_session", token, new CookieOptions
+    {
+        HttpOnly = true,
+        SameSite = SameSiteMode.Lax,
+        Expires = exp,
+        Path = "/"
+    });
+}
+
+app.Use(async (ctx, next) =>
+{
+    if (ctx.Request.Path.StartsWithSegments("/api") &&
+        !ctx.Request.Path.StartsWithSegments("/api/health") &&
+        !ctx.Request.Path.StartsWithSegments("/api/auth"))
+    {
+        var db = ctx.RequestServices.GetRequiredService<VaultDatabase>();
+        if (db.HasAdminUser() && !IsSessionValid(ctx, db, sessionProtector))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await ctx.Response.WriteAsJsonAsync(new { error = "Giriş tələb olunur (Autentifikasiya)." });
+            return;
+        }
+    }
+    await next();
+});
+
 var api = app.MapGroup("/api");
 
 api.MapGet("/health", () => Results.Ok(new { status = "ok", service = "dxvault-server" }));
+
+// === Auth, 2FA & Ransomware Security ===
+
+api.MapGet("/auth/status", (HttpContext ctx, VaultDatabase db) =>
+{
+    var admin = db.GetPrimaryAdmin();
+    if (admin is null)
+        return Results.Ok(new AuthStatusDto(false, true, null, false, false));
+    var authed = IsSessionValid(ctx, db, sessionProtector);
+    return Results.Ok(new AuthStatusDto(true, authed, admin.Username, admin.TotpEnabled, admin.DestructiveLockEnabled));
+});
+
+api.MapPost("/auth/setup", (AuthSetupRequest req, HttpContext ctx, VaultDatabase db) =>
+{
+    if (db.HasAdminUser())
+        return Results.Conflict(new { error = "Admin hesabı artıq konfiqurasiya edilib." });
+    if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password) || req.Password.Length < 6)
+        return Results.BadRequest(new { error = "İstifadəçi adı və minimum 6 simvollu şifrə vacibdir." });
+
+    var user = db.CreateAdminUser(req.Username, req.Password, req.EnableTotp, req.DestructiveLock, out var totpSecret);
+    SetSessionCookie(ctx, user.Username, sessionProtector);
+    db.RecordSecurityEvent("INFO", "AUTH_SETUP", $"Admin hesabı ({user.Username}) aktiv edildi. 2FA={user.TotpEnabled}, DestructiveLock={user.DestructiveLockEnabled}");
+    return Results.Ok(new
+    {
+        status = new AuthStatusDto(true, true, user.Username, user.TotpEnabled, user.DestructiveLockEnabled),
+        totpSecret,
+        otpAuthUri = totpSecret is null ? null : SecurityCrypto.BuildOtpAuthUri("DXVault", user.Username, totpSecret)
+    });
+});
+
+api.MapPost("/auth/login", (AuthLoginRequest req, HttpContext ctx, VaultDatabase db) =>
+{
+    var admin = db.GetAdminUserByUsername(req.Username ?? "");
+    if (admin is null || !SecurityCrypto.VerifyPassword(req.Password ?? "", admin.PasswordHash))
+    {
+        db.RecordSecurityEvent("WARN", "LOGIN_FAILED", $"Uğursuz giriş cəhdi: istifadəçi '{req.Username}'");
+        return Results.Json(new { error = "İstifadəçi adı və ya şifrə yanlışdır." }, statusCode: 401);
+    }
+    if (admin.TotpEnabled && !string.IsNullOrWhiteSpace(admin.TotpSecret) &&
+        !SecurityCrypto.VerifyTotp(admin.TotpSecret, req.TotpCode))
+    {
+        db.RecordSecurityEvent("WARN", "TOTP_FAILED", $"Yanlış 2FA (TOTP) kodu: istifadəçi '{admin.Username}'");
+        return Results.Json(new { error = "2FA (TOTP) kodu yanlışdır." }, statusCode: 401);
+    }
+
+    SetSessionCookie(ctx, admin.Username, sessionProtector);
+    db.RecordSecurityEvent("INFO", "LOGIN_OK", $"İstifadəçi '{admin.Username}' uğurla daxil oldu.");
+    return Results.Ok(new AuthStatusDto(true, true, admin.Username, admin.TotpEnabled, admin.DestructiveLockEnabled));
+});
+
+api.MapPost("/auth/logout", (HttpContext ctx) =>
+{
+    ctx.Response.Cookies.Delete("dxvault_session", new CookieOptions { Path = "/" });
+    return Results.Ok(new { status = "logged_out" });
+});
+
+api.MapGet("/security/overview", async (VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    var admin = db.GetPrimaryAdmin();
+    var repos = db.ListRepositories();
+    var cloudTargets = db.ListCloudTargets();
+    var events = db.ListSecurityEvents(50);
+
+    int immutableCount = 0;
+    int manifestAlerts = 0;
+    var now = DateTime.UtcNow;
+    foreach (var r in repos)
+    {
+        var sec = db.GetRepositorySecret(r.Id);
+        if (sec is null) continue;
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(5));
+            var backups = await proxy.ListBackupsAsync(sec.Path, sec.PlainPassphrase, cts.Token);
+            foreach (var b in backups)
+            {
+                if (!string.IsNullOrWhiteSpace(b.LockedUntilUtc) &&
+                    DateTime.TryParse(b.LockedUntilUtc, out var lockedUntil) &&
+                    lockedUntil.ToUniversalTime() > now)
+                {
+                    immutableCount++;
+                }
+                if (b.EntropyAlert) manifestAlerts++;
+            }
+        }
+        catch { /* skip offline or unreachable repo during overview */ }
+    }
+
+    int eventAlerts = events.Count(e => e.Severity == "CRITICAL" && e.Category == "RANSOMWARE_ENTROPY");
+    int score = 0;
+    if (repos.Count > 0) score += 25;
+    if (admin is not null) score += 25;
+    if (admin?.TotpEnabled == true) score += 20;
+    if (cloudTargets.Count > 0) score += 15;
+    if (immutableCount > 0 || admin?.DestructiveLockEnabled == true) score += 15;
+
+    return Results.Ok(new SecurityOverviewDto(
+        SecurityScore: Math.Min(score, 100),
+        AuthConfigured: admin is not null,
+        TotpEnabled: admin?.TotpEnabled ?? false,
+        DestructiveLockEnabled: admin?.DestructiveLockEnabled ?? false,
+        CloudTargetsCount: cloudTargets.Count,
+        RepositoriesCount: repos.Count,
+        EncryptedReposCount: repos.Count,
+        ImmutableBackupsCount: immutableCount,
+        EntropyAlertsCount: Math.Max(eventAlerts, manifestAlerts),
+        Events: events));
+});
+
+api.MapDelete("/security/events", (HttpContext ctx, VaultDatabase db) =>
+{
+    if (!IsDestructiveConfirmed(ctx, db))
+        return Results.Json(new { error = "Destruktiv əməliyyat kilidi aktivdir. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
+    db.ClearSecurityEvents();
+    return Results.NoContent();
+});
 
 api.MapGet("/summary", (VaultDatabase db) => Results.Ok(db.GetSummary()));
 
@@ -153,8 +334,15 @@ api.MapPost("/repositories", async (RepositoryCreateRequest req, VaultDatabase d
     return Results.Created($"/api/repositories/{created.Id}", created);
 });
 
-api.MapDelete("/repositories/{id}", (string id, VaultDatabase db) =>
-    db.DeleteRepository(id) ? Results.NoContent() : Results.NotFound());
+api.MapDelete("/repositories/{id}", (string id, HttpContext ctx, VaultDatabase db) =>
+{
+    if (!IsDestructiveConfirmed(ctx, db))
+    {
+        db.RecordSecurityEvent("WARN", "DESTRUCTIVE_BLOCKED", $"Repository silinməsi bloklandı (təsdiq kodu yoxdur): id={id}");
+        return Results.Json(new { error = "Destruktiv əməliyyat kilidi aktivdir. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
+    }
+    return db.DeleteRepository(id) ? Results.NoContent() : Results.NotFound();
+});
 
 api.MapGet("/repositories/{id}/backups", async (string id, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
 {
@@ -197,14 +385,38 @@ api.MapDelete("/jobs/{id}", (string id, VaultDatabase db) =>
 api.MapDelete("/jobs", (VaultDatabase db) =>
     Results.Ok(new { deleted = db.ClearFinishedBackupJobs() }));
 
-api.MapDelete("/repositories/{id}/backups/{backupId}", async (string id, string backupId, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+api.MapDelete("/repositories/{id}/backups/{backupId}", async (string id, string backupId, HttpContext ctx, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
 {
+    if (!IsDestructiveConfirmed(ctx, db))
+    {
+        db.RecordSecurityEvent("WARN", "DESTRUCTIVE_BLOCKED", $"Backup silinməsi bloklandı (2FA tələb olunur): {backupId}", backupId: backupId);
+        return Results.Json(new { error = "Destruktiv əməliyyat kilidi aktivdir. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
+    }
     var secret = db.GetRepositorySecret(id);
     if (secret is null) return Results.NotFound(new { error = "Repository tapılmadı." });
     try
     {
         await proxy.DeleteBackupAsync(secret.Path, secret.PlainPassphrase, backupId, ct);
         return Results.NoContent();
+    }
+    catch (Exception ex)
+    {
+        if (ex.Message.Contains("immutable", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("locked", StringComparison.OrdinalIgnoreCase))
+            db.RecordSecurityEvent("WARN", "IMMUTABLE_BLOCKED", $"Kilidlənmiş backup-ı silmək cəhdi bloklandı: {backupId}", backupId: backupId);
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPost("/repositories/{id}/backups/{backupId}/lock", async (string id, string backupId, LockBackupRequest? req, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    var secret = db.GetRepositorySecret(id);
+    if (secret is null) return Results.NotFound(new { error = "Repository tapılmadı." });
+    var days = req is not null && req.Days > 0 ? Math.Min(req.Days, 3650) : 14;
+    try
+    {
+        var manifest = await proxy.LockBackupAsync(secret.Path, secret.PlainPassphrase, backupId, days, ct);
+        db.RecordSecurityEvent("INFO", "IMMUTABLE_LOCK", $"Backup {backupId} ({manifest.VmName}) {days} gün müddətinə Immutable kilidləndi.", manifest.VmName, backupId);
+        return Results.Ok(manifest);
     }
     catch (Exception ex)
     {
@@ -270,8 +482,15 @@ api.MapPost("/schedules/{id}/run-now", async (string id, VaultDatabase db, Sched
     }
 });
 
-api.MapDelete("/schedules/{id}", (string id, VaultDatabase db) =>
-    db.DeleteSchedule(id) ? Results.NoContent() : Results.NotFound());
+api.MapDelete("/schedules/{id}", (string id, HttpContext ctx, VaultDatabase db) =>
+{
+    if (!IsDestructiveConfirmed(ctx, db))
+    {
+        db.RecordSecurityEvent("WARN", "DESTRUCTIVE_BLOCKED", $"Backup planı silinməsi bloklandı (təsdiq kodu yoxdur): id={id}");
+        return Results.Json(new { error = "Destruktiv əməliyyat kilidi aktivdir. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
+    }
+    return db.DeleteSchedule(id) ? Results.NoContent() : Results.NotFound();
+});
 
 // === Remote Proxy Daemons ===
 

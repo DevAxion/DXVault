@@ -40,6 +40,15 @@ public sealed record CloudTargetSecretRecord(
     string ConfigJson
 );
 
+public sealed record AdminUserRecord(
+    string Id,
+    string Username,
+    string PasswordHash,
+    string? TotpSecret,
+    bool TotpEnabled,
+    bool DestructiveLockEnabled
+);
+
 public sealed record RepositorySecretRecord(
     string Id,
     string Name,
@@ -236,6 +245,26 @@ public sealed class VaultDatabase
                 last_sync_utc TEXT,
                 last_stats_json TEXT,
                 last_error TEXT,
+                created_utc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS app_users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                totp_secret_protected TEXT,
+                totp_enabled INTEGER NOT NULL DEFAULT 0,
+                destructive_lock INTEGER NOT NULL DEFAULT 1,
+                created_utc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS security_events (
+                id TEXT PRIMARY KEY,
+                severity TEXT NOT NULL,
+                category TEXT NOT NULL,
+                message TEXT NOT NULL,
+                vm_name TEXT,
+                backup_id TEXT,
                 created_utc TEXT NOT NULL
             );
             """;
@@ -1536,4 +1565,141 @@ public sealed class VaultDatabase
         LastError: r.IsDBNull(9) ? null : r.GetString(9),
         CreatedUtc: r.GetString(10)
     );
+
+    // === Admin Auth, TOTP & Security Events ===
+
+    public bool HasAdminUser()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM app_users;";
+        return Convert.ToInt64(cmd.ExecuteScalar()) > 0;
+    }
+
+    public AdminUserRecord CreateAdminUser(string username, string password, bool enableTotp, bool destructiveLock, out string? plainTotpSecret)
+    {
+        if (HasAdminUser())
+            throw new InvalidOperationException("Admin istifadəçisi artıq yaradılıb.");
+
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow.ToString("O");
+        var pwdHash = SecurityCrypto.HashPassword(password);
+        plainTotpSecret = enableTotp ? SecurityCrypto.GenerateTotpSecret() : null;
+        var protectedTotp = plainTotpSecret is not null ? _protector.Protect(plainTotpSecret) : null;
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO app_users (id, username, password_hash, totp_secret_protected, totp_enabled, destructive_lock, created_utc)
+            VALUES ($id, $user, $hash, $totp, $ten, $dlock, $created);
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$user", username.Trim());
+        cmd.Parameters.AddWithValue("$hash", pwdHash);
+        cmd.Parameters.AddWithValue("$totp", (object?)protectedTotp ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$ten", enableTotp ? 1 : 0);
+        cmd.Parameters.AddWithValue("$dlock", destructiveLock ? 1 : 0);
+        cmd.Parameters.AddWithValue("$created", now);
+        cmd.ExecuteNonQuery();
+
+        RecordSecurityEvent("INFO", "AUTH_SETUP", $"Admin girişi aktivləşdirildi (istifadəçi: {username.Trim()}, 2FA={enableTotp}, Silmə Kilidi={destructiveLock}).", null, null);
+        return GetAdminUserByUsername(username.Trim())!;
+    }
+
+    public AdminUserRecord? GetAdminUserByUsername(string username)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, username, password_hash, totp_secret_protected, totp_enabled, destructive_lock
+            FROM app_users WHERE LOWER(username) = LOWER($u);
+            """;
+        cmd.Parameters.AddWithValue("$u", username.Trim());
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        var protTotp = r.IsDBNull(3) ? null : r.GetString(3);
+        return new AdminUserRecord(
+            Id: r.GetString(0),
+            Username: r.GetString(1),
+            PasswordHash: r.GetString(2),
+            TotpSecret: protTotp is null ? null : _protector.Unprotect(protTotp),
+            TotpEnabled: r.GetInt64(4) == 1,
+            DestructiveLockEnabled: r.GetInt64(5) == 1
+        );
+    }
+
+    public AdminUserRecord? GetPrimaryAdmin()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, username, password_hash, totp_secret_protected, totp_enabled, destructive_lock
+            FROM app_users LIMIT 1;
+            """;
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        var protTotp = r.IsDBNull(3) ? null : r.GetString(3);
+        return new AdminUserRecord(
+            Id: r.GetString(0),
+            Username: r.GetString(1),
+            PasswordHash: r.GetString(2),
+            TotpSecret: protTotp is null ? null : _protector.Unprotect(protTotp),
+            TotpEnabled: r.GetInt64(4) == 1,
+            DestructiveLockEnabled: r.GetInt64(5) == 1
+        );
+    }
+
+    public void RecordSecurityEvent(string severity, string category, string message, string? vmName = null, string? backupId = null)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO security_events (id, severity, category, message, vm_name, backup_id, created_utc)
+            VALUES ($id, $sev, $cat, $msg, $vm, $bid, $created);
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$sev", severity);
+        cmd.Parameters.AddWithValue("$cat", category);
+        cmd.Parameters.AddWithValue("$msg", message);
+        cmd.Parameters.AddWithValue("$vm", (object?)vmName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$bid", (object?)backupId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$created", now);
+        cmd.ExecuteNonQuery();
+    }
+
+    public List<SecurityEventDto> ListSecurityEvents(int limit = 100)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, severity, category, message, vm_name, backup_id, created_utc
+            FROM security_events ORDER BY created_utc DESC LIMIT $lim;
+            """;
+        cmd.Parameters.AddWithValue("$lim", limit);
+        using var r = cmd.ExecuteReader();
+        var list = new List<SecurityEventDto>();
+        while (r.Read())
+        {
+            list.Add(new SecurityEventDto(
+                Id: r.GetString(0),
+                Severity: r.GetString(1),
+                Category: r.GetString(2),
+                Message: r.GetString(3),
+                VmName: r.IsDBNull(4) ? null : r.GetString(4),
+                BackupId: r.IsDBNull(5) ? null : r.GetString(5),
+                CreatedUtc: r.GetString(6)
+            ));
+        }
+        return list;
+    }
+
+    public int ClearSecurityEvents()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM security_events;";
+        return cmd.ExecuteNonQuery();
+    }
 }

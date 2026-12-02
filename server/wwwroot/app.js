@@ -9,6 +9,8 @@ const state = {
   proxies: [],
   agents: [],
   cloudTargets: [],
+  security: null,
+  authStatus: { configured: false, authenticated: true, username: null, totpEnabled: false, destructiveLock: false },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -44,13 +46,57 @@ function showToast(msg, type = "ok") {
   showToast._t = setTimeout(() => el.classList.add("hidden"), 6000);
 }
 
+function askDestructiveConfirm(msg) {
+  return new Promise((resolve, reject) => {
+    $("confirmPromptMsg").textContent = msg || "Bu silmə əməliyyatını təsdiqləyin.";
+    $("confirmPromptLabel").textContent = state.authStatus?.totpEnabled
+      ? "2FA (Authenticator) 6 rəqəmli kodu"
+      : "Admin şifrəsi";
+    $("cfmCode").value = "";
+    $("confirmModal").classList.remove("hidden");
+    setTimeout(() => $("cfmCode").focus(), 30);
+
+    const cleanup = () => {
+      $("confirmModal").classList.add("hidden");
+      $("confirmForm").onsubmit = null;
+      $("btnCancelConfirm").onclick = null;
+      $("btnCancelConfirmX").onclick = null;
+    };
+    $("confirmForm").onsubmit = (e) => {
+      e.preventDefault();
+      const val = $("cfmCode").value.trim();
+      cleanup();
+      resolve(val);
+    };
+    const cancel = () => {
+      cleanup();
+      reject(new Error("Əməliyyat ləğv edildi."));
+    };
+    $("btnCancelConfirm").onclick = cancel;
+    $("btnCancelConfirmX").onclick = cancel;
+  });
+}
+
 async function api(url, options = {}) {
+  const { headers: extraHeaders, _retried, ...rest } = options;
   const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
+    ...rest,
+    headers: { "Content-Type": "application/json", ...(extraHeaders || {}) },
   });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
+  if (res.status === 401 && !url.startsWith("/api/auth/")) {
+    showLoginGate();
+    throw new Error(data?.error || "Giriş tələb olunur.");
+  }
+  if (res.status === 403 && data?.requireConfirm && !_retried) {
+    const code = await askDestructiveConfirm(data.error);
+    return api(url, {
+      ...options,
+      _retried: true,
+      headers: { ...(extraHeaders || {}), "X-DXVault-Confirm": code },
+    });
+  }
   if (!res.ok) {
     throw new Error(data?.error || `HTTP ${res.status}`);
   }
@@ -58,7 +104,7 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
@@ -68,6 +114,7 @@ async function refreshAll() {
     api("/api/proxies"),
     api("/api/agents"),
     api("/api/cloud-targets"),
+    api("/api/security/overview"),
   ]);
   state.targets = targets;
   state.hosts = hosts;
@@ -77,6 +124,7 @@ async function refreshAll() {
   state.proxies = proxies;
   state.agents = agents;
   state.cloudTargets = cloudTargets;
+  state.security = security;
 
   renderSummary(summary);
   renderTargets();
@@ -87,6 +135,7 @@ async function refreshAll() {
   renderProxies();
   renderAgents();
   renderCloudTargets();
+  renderSecurity();
   populateTargetFilter();
   populateRepoSelectors();
   populateProxySelector();
@@ -636,18 +685,26 @@ function renderRepoBackups() {
       ? `<span class="badge badge-ok">Incremental</span>`
       : `<span class="badge badge-muted">Full</span>`;
     const isAgentBackup = b.disk_format === "agent-tar" || b.disk_format === "agent-system" || b.disk_format === "agent-raw";
+    const isLocked = b.locked_until_utc && new Date(b.locked_until_utc) > new Date();
+    const lockBadge = isLocked
+      ? `<span class="badge badge-ok" title="Silinməyə qarşı kilidli: ${formatTime(b.locked_until_utc)}">Immutable</span>`
+      : "";
+    const entropyBadge = b.entropy_alert
+      ? `<span class="badge badge-err" title="${esc(b.anomaly_reason || "Yüksək entropiya aşkarlandı")}">Ransomware Şübhəsi (H:${Number(b.entropy_score || 0).toFixed(2)})</span>`
+      : "";
     const restoreAction = isAgentBackup
       ? `<button class="btn btn-primary btn-sm" onclick="openAgentRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Agent-ə Restore</button>`
       : `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">ESXi-yə Restore</button>`;
     return `
       <tr>
-        <td><code>${esc(b.backup_id)}</code> ${kind}</td>
+        <td><code>${esc(b.backup_id)}</code> ${kind} ${lockBadge} ${entropyBadge}</td>
         <td><strong>${esc(b.vm_name)}</strong> <span class="muted">(${esc(b.vm_moref)})</span></td>
         <td>${formatTime(b.created_utc)}</td>
         <td>${disks.length}</td>
         <td>${formatBytes(total)}</td>
         <td class="right">
           ${restoreAction}
+          <button class="btn btn-secondary btn-sm" onclick="lockRepoBackup('${esc(b.backup_id)}', 14)">Kilidlə (14g)</button>
           <button class="btn btn-secondary btn-sm" onclick="openRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Lokal Restore</button>
           <button class="btn btn-danger btn-sm" onclick="deleteRepoBackup('${esc(b.backup_id)}')">Sil</button>
         </td>
@@ -682,6 +739,20 @@ window.runRepoGC = async (repoId, name) => {
     showToast(`${name}: Garbage Collection & Repack gedir...`);
     const st = await api(`/api/repositories/${repoId}/gc`, { method: "POST" });
     showToast(`${name}: ${st.dead_chunks_removed} ölü chunk silindi, ${formatBytes(st.bytes_reclaimed)} yer boşaldı.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.lockRepoBackup = async (backupId, days = 14) => {
+  const repoId = $("restoreRepoSelect").value;
+  try {
+    await api(`/api/repositories/${repoId}/backups/${backupId}/lock`, {
+      method: "POST",
+      body: JSON.stringify({ days }),
+    });
+    await Promise.all([loadRepoBackups(), refreshSecurity()]);
+    showToast(`Backup ${backupId} ${days} gün müddətinə Immutable kilidləndi.`, "ok");
   } catch (err) {
     showToast(err.message, "err");
   }
@@ -1314,4 +1385,165 @@ window.addEventListener("hashchange", () => {
   if (h) switchTab(h);
 });
 
-refreshAll().catch((e) => showToast(e.message, "err"));
+function setChk(id, ok) {
+  const el = $(id);
+  el.classList.toggle("badge-ok", !!ok);
+  el.classList.toggle("badge-muted", !ok);
+}
+
+function renderSecurity() {
+  const sec = state.security;
+  if (!sec) return;
+  $("secScoreVal").textContent = `${sec.securityScore} / 100`;
+  $("secScoreBar").style.width = `${sec.securityScore}%`;
+  $("secImmutableCount").textContent = sec.immutableBackupsCount;
+  $("secEntropyCount").textContent = sec.entropyAlertsCount;
+
+  const pill = $("navAlertsCount");
+  const alertCnt = sec.entropyAlertsCount > 0 ? sec.entropyAlertsCount : (sec.events?.length || 0);
+  pill.textContent = sec.entropyAlertsCount > 0 ? `${sec.entropyAlertsCount}!` : alertCnt;
+  pill.style.background = sec.entropyAlertsCount > 0 ? "rgba(239,68,68,0.3)" : "";
+  pill.style.color = sec.entropyAlertsCount > 0 ? "#fca5a5" : "";
+
+  setChk("secChkRepo", sec.encryptedReposCount > 0);
+  setChk("secChkAuth", sec.authConfigured);
+  setChk("secChk2fa", sec.totpEnabled);
+  setChk("secChkCloud", sec.cloudTargetsCount > 0);
+  setChk("secChkLock", sec.immutableBackupsCount > 0 || sec.destructiveLockEnabled);
+
+  const badge = $("secAuthStatusBadge");
+  if (sec.authConfigured) {
+    badge.className = "badge badge-ok";
+    badge.textContent = sec.totpEnabled ? "Admin + 2FA Aktiv" : "Admin Aktiv";
+    $("secSetupForm").classList.add("hidden");
+    $("secAuthConfiguredInfo").classList.remove("hidden");
+    $("secAuthConfiguredInfo").innerHTML = `
+      <div>İstifadəçi: <strong>${esc(state.authStatus.username || "admin")}</strong></div>
+      <div>2FA (TOTP): <strong>${sec.totpEnabled ? "Aktiv" : "Deaktiv"}</strong></div>
+      <div>Destruktiv Əməliyyat Kilidi: <strong>${sec.destructiveLockEnabled ? "Aktiv (silmə üçün təsdiq tələb olunur)" : "Deaktiv"}</strong></div>
+    `;
+  } else {
+    badge.className = "badge badge-warn";
+    badge.textContent = "Açıq Konsol (Quraşdırılmayıb)";
+    $("secSetupForm").classList.remove("hidden");
+    $("secAuthConfiguredInfo").classList.add("hidden");
+  }
+
+  const events = sec.events || [];
+  $("secEventsEmpty").classList.toggle("hidden", events.length > 0);
+  $("secEventsBody").innerHTML = events.map((ev) => {
+    const sevCls = ev.severity === "CRITICAL" ? "badge-err" : ev.severity === "WARN" ? "badge-warn" : "badge-ok";
+    const ref = [ev.vmName, ev.backupId].filter(Boolean).join(" / ") || "-";
+    return `
+      <tr>
+        <td>${formatTime(ev.createdUtc)}</td>
+        <td><span class="badge ${sevCls}">${esc(ev.severity)}</span></td>
+        <td><code>${esc(ev.category)}</code></td>
+        <td>${esc(ref)}</td>
+        <td>${esc(ev.message)}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+async function refreshSecurity() {
+  state.security = await api("/api/security/overview");
+  renderSecurity();
+}
+
+function showLoginGate() {
+  $("lTotpWrap").classList.toggle("hidden", !state.authStatus.totpEnabled);
+  $("lTotpCode").required = !!state.authStatus.totpEnabled;
+  $("loginError").classList.add("hidden");
+  $("loginOverlay").classList.remove("hidden");
+}
+
+$("btnRefreshSecurity").addEventListener("click", () => refreshSecurity().catch((e) => showToast(e.message, "err")));
+$("btnClearSecEvents").addEventListener("click", async () => {
+  if (!confirm("Bütün təhlükəsizlik hadisələri təmizlənsin?")) return;
+  try {
+    await api("/api/security/events", { method: "DELETE" });
+    await refreshSecurity();
+    showToast("Təhlükəsizlik jurnalı təmizləndi.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+});
+
+$("secSetupForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnSetupAuth");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/auth/setup", {
+      method: "POST",
+      body: JSON.stringify({
+        username: $("secUser").value.trim(),
+        password: $("secPass").value,
+        enableTotp: $("secTotp").checked,
+        destructiveLock: $("secDestructiveLock").checked,
+      }),
+    });
+    state.authStatus = res.status;
+    $("btnLogout").classList.remove("hidden");
+    $("secPass").value = "";
+    if (res.totpSecret) {
+      $("secTotpSecretOut").textContent = res.totpSecret;
+      $("secTotpUriOut").textContent = res.otpAuthUri || "";
+      $("secTotpReveal").classList.remove("hidden");
+    }
+    await refreshSecurity();
+    showToast("Konsol təhlükəsizliyi aktiv edildi!", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnLogin");
+  btn.disabled = true;
+  $("loginError").classList.add("hidden");
+  try {
+    const st = await api("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({
+        username: $("lUser").value.trim(),
+        password: $("lPass").value,
+        totpCode: $("lTotpCode").value.trim() || null,
+      }),
+    });
+    state.authStatus = st;
+    $("loginOverlay").classList.add("hidden");
+    $("lPass").value = "";
+    $("lTotpCode").value = "";
+    $("btnLogout").classList.remove("hidden");
+    await refreshAll();
+  } catch (err) {
+    $("loginError").textContent = err.message;
+    $("loginError").classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btnLogout").addEventListener("click", async () => {
+  await api("/api/auth/logout", { method: "POST" });
+  state.authStatus.authenticated = false;
+  showLoginGate();
+});
+
+async function initConsole() {
+  const st = await api("/api/auth/status");
+  state.authStatus = st;
+  $("btnLogout").classList.toggle("hidden", !st.configured);
+  if (st.configured && !st.authenticated) {
+    showLoginGate();
+    return;
+  }
+  await refreshAll();
+}
+
+initConsole().catch((e) => showToast(e.message, "err"));
