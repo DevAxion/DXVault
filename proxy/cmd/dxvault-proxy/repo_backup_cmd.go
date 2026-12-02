@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	sshdriver "github.com/devaxion/dxvault/proxy/internal/driver/ssh"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
 	"github.com/devaxion/dxvault/proxy/internal/repo"
 )
@@ -99,7 +100,8 @@ func runBackup(args []string) error {
 	vmIdent := fs.String("vm", "", "VM name or MoRef (e.g. 5 or \"My VM\")")
 	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
 	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
-	mode := fs.String("mode", "cbt", "backup mode: cbt (incremental if possible) or full (stream-vmdk)")
+	mode := fs.String("mode", "cbt", "backup mode: cbt, full, ssh, or auto")
+	sshPort := fs.Int("ssh-port", 22, "SSH port for Free ESXi (ssh/auto fallback)")
 	quiesce := fs.Bool("quiesce", false, "quiesce guest filesystem (requires VMware Tools)")
 	timeout := fs.Duration("timeout", 180*time.Minute, "backup timeout")
 	asJSON := fs.Bool("json", false, "output JSON")
@@ -143,13 +145,27 @@ func runBackup(args []string) error {
 	if err != nil {
 		return err
 	}
-	if !caps.SupportsAPIWrite {
-		return errors.New("target host API is read-only (Free ESXi); VADP snapshot backup is not permitted by license")
-	}
 
 	_, vmInfo, err := drv.ResolveVM(ctx, *vmIdent)
 	if err != nil {
 		return err
+	}
+
+	useSSH := strings.EqualFold(*mode, "ssh")
+	if !caps.SupportsAPIWrite {
+		if strings.EqualFold(*mode, "full") {
+			return errors.New("target host API is read-only (Free ESXi); use --mode ssh or auto")
+		}
+		fmt.Fprintf(os.Stderr, "  Target host API is read-only (Free ESXi); switching to SSH driver...\n")
+		useSSH = true
+	}
+
+	if useSSH {
+		manifest, stats, sshErr := runSSHBackup(ctx, drv, ctrl, *endpoint, *sshPort, *user, *password, vmInfo, *quiesce, r)
+		if sshErr != nil {
+			return sshErr
+		}
+		return printBackupOutput(manifest, stats, *asJSON)
 	}
 
 	useCBT := strings.EqualFold(*mode, "cbt") || strings.EqualFold(*mode, "auto")
@@ -222,6 +238,13 @@ func runBackup(args []string) error {
 	committed = true
 
 	if *asJSON {
+		return printBackupOutput(manifest, stats, true)
+	}
+	return printBackupOutput(manifest, stats, false)
+}
+
+func printBackupOutput(manifest repo.BackupManifest, stats repo.BackupStats, asJSON bool) error {
+	if asJSON {
 		out := struct {
 			Manifest repo.BackupManifest `json:"manifest"`
 			Stats    repo.BackupStats    `json:"stats"`
@@ -238,6 +261,109 @@ func runBackup(args []string) error {
 	fmt.Printf("Stored Packs  : %s (%d unique, %d deduped)\n",
 		formatBytes(stats.StoredBytes), stats.UniqueChunks, stats.DedupedChunks)
 	return nil
+}
+
+func runSSHBackup(
+	ctx context.Context,
+	vadpDrv *vadp.Driver,
+	ctrl *jobController,
+	endpoint string,
+	sshPort int,
+	user string,
+	password string,
+	vmInfo driver.VMInfo,
+	quiesce bool,
+	r *repo.Repo,
+) (repo.BackupManifest, repo.BackupStats, error) {
+	if vmInfo.HasSnapshot {
+		return repo.BackupManifest{}, repo.BackupStats{}, errors.New("SSH driver requires VM to have no pre-existing snapshots so base -flat.vmdk can be read safely")
+	}
+
+	sshDrv := sshdriver.New()
+	if err := sshDrv.Connect(ctx, endpoint, sshPort, user, password); err != nil {
+		return repo.BackupManifest{}, repo.BackupStats{}, err
+	}
+	defer func() { _ = sshDrv.Close() }()
+
+	vmRec, err := sshDrv.ResolveVMID(ctx, vmInfo.MoRef)
+	if err != nil {
+		vmRec, err = sshDrv.ResolveVMID(ctx, vmInfo.Name)
+		if err != nil {
+			return repo.BackupManifest{}, repo.BackupStats{}, err
+		}
+	}
+
+	snapName := "dxvault-" + time.Now().UTC().Format("20060102-150405")
+	fmt.Fprintf(os.Stderr, "[1/4] Creating SSH snapshot %s for %s (Vmid=%s)...\n", snapName, vmInfo.Name, vmRec.Vmid)
+	snapID, err := sshDrv.CreateSnapshot(ctx, vmRec.Vmid, snapName, quiesce)
+	if err != nil {
+		return repo.BackupManifest{}, repo.BackupStats{}, err
+	}
+	defer func() {
+		fmt.Fprintf(os.Stderr, "[4/4] Removing SSH snapshot id=%s...\n", snapID)
+		delCtx, delCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer delCancel()
+		if delErr := sshDrv.DeleteSnapshot(delCtx, vmRec.Vmid, snapID); delErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to remove SSH snapshot %s: %v\n", snapID, delErr)
+		}
+	}()
+
+	session, err := r.BeginBackup(vmInfo.Name, vmInfo.MoRef, endpoint, snapName)
+	if err != nil {
+		return repo.BackupManifest{}, repo.BackupStats{}, err
+	}
+	session.SetChainMetadata("full", "", "raw-ssh")
+	committed := false
+	defer func() {
+		if !committed {
+			session.Abort()
+		}
+	}()
+
+	var totalCapacity int64
+	for _, d := range vmInfo.Disks {
+		totalCapacity += d.CapacityBytes
+	}
+	var processedOffset int64
+
+	fmt.Fprintf(os.Stderr, "[2/4] Free ESXi SSH/HTTPS streaming (%s total)...\n", formatBytes(totalCapacity))
+	for idx, d := range vmInfo.Disks {
+		dsName, relDesc, ok := parseDatastoreVMDK(d.FileName)
+		if !ok {
+			return repo.BackupManifest{}, repo.BackupStats{}, fmt.Errorf("cannot parse datastore path %q", d.FileName)
+		}
+		flatPath := strings.TrimSuffix(relDesc, ".vmdk") + "-flat.vmdk"
+
+		var rc io.ReadCloser
+		var streamErr error
+		rc, _, streamErr = vadpDrv.OpenDatastoreFile(ctx, dsName, flatPath)
+		if streamErr != nil {
+			fmt.Fprintf(os.Stderr, "  HTTPS datastore download unavailable (%v); streaming over SSH...\n", streamErr)
+			rc, streamErr = sshDrv.OpenDiskStream(ctx, dsName, flatPath)
+			if streamErr != nil {
+				return repo.BackupManifest{}, repo.BackupStats{}, streamErr
+			}
+		}
+
+		wrapped := newControlledProgressReader(rc, ctrl, idx, d.Label, processedOffset, max(totalCapacity, 1))
+		diskMeta, wErr := session.WriteDisk(d.Key, d.Label, d.FileName, d.CapacityBytes, wrapped)
+		closeErr := rc.Close()
+		if wErr != nil {
+			return repo.BackupManifest{}, repo.BackupStats{}, wErr
+		}
+		if closeErr != nil {
+			return repo.BackupManifest{}, repo.BackupStats{}, closeErr
+		}
+		processedOffset += diskMeta.StreamBytes
+	}
+
+	fmt.Fprintf(os.Stderr, "[3/4] Committing pack & encrypted manifest...\n")
+	manifest, stats, err := session.Commit()
+	if err != nil {
+		return repo.BackupManifest{}, repo.BackupStats{}, err
+	}
+	committed = true
+	return manifest, stats, nil
 }
 
 func tryCBTBackup(
@@ -461,7 +587,7 @@ func runRestore(args []string) error {
 
 	for idx, d := range manifest.Disks {
 		outName := fmt.Sprintf("disk-%d.vmdk", idx)
-		if manifest.DiskFormat == "raw-cbt" {
+		if manifest.DiskFormat == "raw-cbt" || manifest.DiskFormat == "raw-ssh" {
 			outName = fmt.Sprintf("disk-%d-flat.vmdk", idx)
 		}
 		outPath := filepath.Join(*outDir, outName)

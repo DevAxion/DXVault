@@ -39,7 +39,13 @@ public sealed class BackupExecutionService
             throw new InvalidOperationException($"{vm.Name} üçün artıq aktiv backup gedir.");
         }
 
-        var mode = string.Equals(req.Mode, "full", StringComparison.OrdinalIgnoreCase) ? "full" : "cbt";
+        var mode = req.Mode?.ToLowerInvariant() switch
+        {
+            "full" => "full",
+            "ssh" => "ssh",
+            "auto" => "auto",
+            _ => "cbt"
+        };
         var job = _db.CreateBackupJob(target.Id, target.Name, vm.MoRef, vm.Name, repo.Id, repo.Name, mode);
         var state = new ActiveJobState { TargetId = target.Id, VmMoRef = vm.MoRef };
         _active[job.Id] = state;

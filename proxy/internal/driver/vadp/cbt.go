@@ -202,6 +202,25 @@ func (d *Driver) OpenDatastoreRange(
 	}
 }
 
+// OpenDatastoreFile opens a full read stream for a datastore file via HTTPS (works even on Free ESXi).
+func (d *Driver) OpenDatastoreFile(ctx context.Context, dsName, relPath string) (io.ReadCloser, int64, error) {
+	if err := d.ensureConnected(); err != nil {
+		return nil, 0, err
+	}
+	finder := find.NewFinder(d.client.Client, true)
+	dc, err := finder.DefaultDatacenter(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("find default datacenter: %w", err)
+	}
+	finder.SetDatacenter(dc)
+
+	ds, err := finder.Datastore(ctx, dsName)
+	if err != nil {
+		return nil, 0, fmt.Errorf("find datastore %q: %w", dsName, err)
+	}
+	return ds.Download(ctx, relPath, &soap.DefaultDownload)
+}
+
 // GetChangedAreas satisfies driver.HypervisorDriver interface for CBT queries with a default snapshot lookup.
 func (d *Driver) GetChangedAreas(ctx context.Context, vmID, diskKey, changeID string) ([]driver.DiskExtent, error) {
 	return nil, errors.New("use QueryCBTExtents with an active snapshot reference")
