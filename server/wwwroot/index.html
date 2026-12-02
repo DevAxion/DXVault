@@ -453,8 +453,46 @@
             </form>
 
             <div id="secAuthConfiguredInfo" class="hidden muted" style="font-size: 13px; line-height: 1.6;"></div>
+            <div id="secAuthActionsWrap" class="hidden" style="margin-top:8px;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnToggleAuthUpdate">Şifrə / 2FA Dəyiş</button>
+            </div>
+            <form id="secUpdateForm" class="hidden" style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
+              <div class="grid-2">
+                <label>
+                  <span>Cari Şifrə</span>
+                  <input type="password" id="suCurPass" required placeholder="••••••••" />
+                </label>
+                <label id="suCurTotpWrap">
+                  <span>Cari 2FA Kodu</span>
+                  <input type="text" id="suCurTotp" inputmode="numeric" maxlength="6" placeholder="123456" />
+                </label>
+              </div>
+              <label>
+                <span>Yeni Şifrə (dəyişməmək üçün boş buraxın, min 6 simvol)</span>
+                <input type="password" id="suNewPass" minlength="6" placeholder="••••••••" />
+              </label>
+              <div class="grid-2">
+                <label class="checkbox">
+                  <input type="checkbox" id="suTotp" checked />
+                  <span>2FA Aktiv</span>
+                </label>
+                <label class="checkbox">
+                  <input type="checkbox" id="suRotateTotp" />
+                  <span>Yeni 2FA QR yarat</span>
+                </label>
+              </div>
+              <label class="checkbox">
+                <input type="checkbox" id="suDestructiveLock" checked />
+                <span>Destruktiv əməliyyat kilidi</span>
+              </label>
+              <div class="modal-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="btnCancelAuthUpdate">Bağla</button>
+                <button type="submit" class="btn btn-primary btn-sm" id="btnSaveAuthUpdate">Yenilə</button>
+              </div>
+            </form>
             <div id="secTotpReveal" class="hidden" style="margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: rgba(16,185,129,0.08);">
-              <div style="font-size: 12px; color: #6ee7b7; margin-bottom: 4px;">Authenticator tətbiqinizə (Google Authenticator / Authy) bu açarı əlavə edin:</div>
+              <div style="font-size: 12px; color: #6ee7b7; margin-bottom: 6px;">Authenticator tətbiqi ilə QR kodu skan edin (və ya Secret daxil edin):</div>
+              <div id="secTotpQr" style="margin-bottom: 8px;"></div>
               <div>Secret: <code id="secTotpSecretOut"></code></div>
               <div class="muted" style="font-size: 11px; word-break: break-all; margin-top: 4px;" id="secTotpUriOut"></div>
             </div>
@@ -1105,6 +1143,10 @@
         </div>
 
         <div id="cFieldsOAuth" class="hidden">
+          <div class="muted" style="font-size:11.5px; padding:8px; border:1px dashed var(--border); border-radius:6px; margin-bottom:4px;">
+            Google / Azure App Console-da <strong>Redirect URI</strong> kimi bunu qeyd edin:<br/>
+            <code id="cOAuthRedirectUri"></code>
+          </div>
           <div class="grid-2">
             <label>
               <span>OAuth2 Client ID</span>
@@ -1115,10 +1157,13 @@
               <input type="password" id="cClientSecret" />
             </label>
           </div>
-          <label>
-            <span>OAuth2 Refresh Token</span>
-            <input type="password" id="cRefreshToken" placeholder="1//0g..." />
-          </label>
+          <div style="display:flex; align-items:flex-end; gap:8px;">
+            <label style="flex:1;">
+              <span>OAuth2 Refresh Token</span>
+              <input type="password" id="cRefreshToken" placeholder="1//0g... (və ya sağdakı düymə ilə avtomatik alın)" />
+            </label>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnOAuthConnect" style="margin-bottom:2px;">Brauzerlə Qoşul</button>
+          </div>
           <div class="grid-2">
             <label>
               <span id="cFolderLabel">Google Drive Folder ID (və ya root)</span>

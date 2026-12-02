@@ -1,9 +1,22 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using System.Text.Json;
 using DXVault.Server.Models;
 using DXVault.Server.Services;
 using Microsoft.AspNetCore.DataProtection;
 
 var builder = WebApplication.CreateBuilder(args);
+
+var tlsPfxPath = builder.Configuration["DXVault:TlsPfxPath"];
+var tlsPfxPassword = builder.Configuration["DXVault:TlsPfxPassword"];
+if (!string.IsNullOrWhiteSpace(tlsPfxPath) && File.Exists(tlsPfxPath))
+{
+    var httpsPort = int.TryParse(builder.Configuration["DXVault:HttpsPort"], out var hp) && hp > 0 ? hp : 5443;
+    builder.WebHost.ConfigureKestrel(k =>
+    {
+        k.ListenAnyIP(httpsPort, lo => lo.UseHttps(tlsPfxPath, tlsPfxPassword));
+    });
+}
 
 var dataRel = builder.Configuration["DXVault:DataDirectory"] ?? "data";
 var dataDir = Path.IsPathRooted(dataRel)
@@ -86,7 +99,8 @@ app.Use(async (ctx, next) =>
 {
     if (ctx.Request.Path.StartsWithSegments("/api") &&
         !ctx.Request.Path.StartsWithSegments("/api/health") &&
-        !ctx.Request.Path.StartsWithSegments("/api/auth"))
+        !ctx.Request.Path.StartsWithSegments("/api/auth") &&
+        !ctx.Request.Path.StartsWithSegments("/api/cloud/oauth/callback"))
     {
         var db = ctx.RequestServices.GetRequiredService<VaultDatabase>();
         if (db.HasAdminUser() && !IsSessionValid(ctx, db, sessionProtector))
@@ -124,11 +138,48 @@ api.MapPost("/auth/setup", (AuthSetupRequest req, HttpContext ctx, VaultDatabase
     var user = db.CreateAdminUser(req.Username, req.Password, req.EnableTotp, req.DestructiveLock, out var totpSecret);
     SetSessionCookie(ctx, user.Username, sessionProtector);
     db.RecordSecurityEvent("INFO", "AUTH_SETUP", $"Admin hesabı ({user.Username}) aktiv edildi. 2FA={user.TotpEnabled}, DestructiveLock={user.DestructiveLockEnabled}");
+    var otpUri = totpSecret is null ? null : SecurityCrypto.BuildOtpAuthUri("DXVault", user.Username, totpSecret);
     return Results.Ok(new
     {
         status = new AuthStatusDto(true, true, user.Username, user.TotpEnabled, user.DestructiveLockEnabled),
         totpSecret,
-        otpAuthUri = totpSecret is null ? null : SecurityCrypto.BuildOtpAuthUri("DXVault", user.Username, totpSecret)
+        otpAuthUri = otpUri,
+        qrSvg = otpUri is null ? null : QrCodeSvg.GenerateSvg(otpUri)
+    });
+});
+
+api.MapPut("/auth/credentials", (AuthUpdateRequest req, HttpContext ctx, VaultDatabase db) =>
+{
+    var admin = db.GetPrimaryAdmin();
+    if (admin is null) return Results.BadRequest(new { error = "Admin hesabı quraşdırılmayıb." });
+    if (!IsSessionValid(ctx, db, sessionProtector))
+        return Results.Json(new { error = "Giriş tələb olunur." }, statusCode: 401);
+    if (!SecurityCrypto.VerifyPassword(req.CurrentPassword ?? "", admin.PasswordHash))
+        return Results.Json(new { error = "Cari şifrə yanlışdır." }, statusCode: 403);
+    if (admin.TotpEnabled && !string.IsNullOrWhiteSpace(admin.TotpSecret) &&
+        !SecurityCrypto.VerifyTotp(admin.TotpSecret, req.CurrentTotpCode))
+    {
+        return Results.Json(new { error = "Cari 2FA (TOTP) kodu yanlışdır." }, statusCode: 403);
+    }
+    if (!string.IsNullOrWhiteSpace(req.NewPassword) && req.NewPassword.Length < 6)
+        return Results.BadRequest(new { error = "Yeni şifrə minimum 6 simvol olmalıdır." });
+
+    var updated = db.UpdatePrimaryAdminCredentials(
+        admin.Id,
+        req.NewPassword,
+        req.EnableTotp,
+        req.RotateTotpSecret,
+        req.DestructiveLock,
+        out var newSecret);
+
+    SetSessionCookie(ctx, updated.Username, sessionProtector);
+    var otpUri = newSecret is null ? null : SecurityCrypto.BuildOtpAuthUri("DXVault", updated.Username, newSecret);
+    return Results.Ok(new
+    {
+        status = new AuthStatusDto(true, true, updated.Username, updated.TotpEnabled, updated.DestructiveLockEnabled),
+        totpSecret = newSecret,
+        otpAuthUri = otpUri,
+        qrSvg = otpUri is null ? null : QrCodeSvg.GenerateSvg(otpUri)
     });
 });
 
@@ -744,6 +795,102 @@ api.MapPost("/cloud-targets/{id}/pull", async (string id, CloudPullRequest req, 
 
 api.MapDelete("/cloud-targets/{id}", (string id, VaultDatabase db) =>
     db.DeleteCloudTarget(id) ? Results.NoContent() : Results.NotFound());
+
+var pendingOAuth = new ConcurrentDictionary<string, (string Provider, string ClientId, string ClientSecret, string TenantId, string RedirectUri, DateTimeOffset ExpiresUtc)>();
+
+api.MapPost("/cloud/oauth/start", (CloudOAuthStartRequest req) =>
+{
+    var prov = (req.Provider ?? "").Trim().ToLowerInvariant();
+    if (prov is not ("gdrive" or "onedrive"))
+        return Results.BadRequest(new { error = "Provider 'gdrive' və ya 'onedrive' olmalıdır." });
+    if (string.IsNullOrWhiteSpace(req.ClientId) || string.IsNullOrWhiteSpace(req.ClientSecret) || string.IsNullOrWhiteSpace(req.RedirectUri))
+        return Results.BadRequest(new { error = "Client ID, Client Secret və Redirect URI vacibdir." });
+
+    var tenant = string.IsNullOrWhiteSpace(req.TenantId) ? "common" : req.TenantId.Trim();
+    var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+    pendingOAuth[state] = (prov, req.ClientId.Trim(), req.ClientSecret, tenant, req.RedirectUri.Trim(), DateTimeOffset.UtcNow.AddMinutes(10));
+
+    string authUrl = prov == "gdrive"
+        ? "https://accounts.google.com/o/oauth2/v2/auth?" +
+          $"client_id={Uri.EscapeDataString(req.ClientId.Trim())}" +
+          $"&redirect_uri={Uri.EscapeDataString(req.RedirectUri.Trim())}" +
+          "&response_type=code&access_type=offline&prompt=consent" +
+          $"&scope={Uri.EscapeDataString("https://www.googleapis.com/auth/drive.file")}" +
+          $"&state={Uri.EscapeDataString(state)}"
+        : $"https://login.microsoftonline.com/{Uri.EscapeDataString(tenant)}/oauth2/v2.0/authorize?" +
+          $"client_id={Uri.EscapeDataString(req.ClientId.Trim())}" +
+          $"&redirect_uri={Uri.EscapeDataString(req.RedirectUri.Trim())}" +
+          "&response_type=code&response_mode=query" +
+          $"&scope={Uri.EscapeDataString("Files.ReadWrite offline_access User.Read")}" +
+          $"&state={Uri.EscapeDataString(state)}";
+
+    return Results.Ok(new { authUrl, redirectUri = req.RedirectUri.Trim() });
+});
+
+api.MapGet("/cloud/oauth/callback", async (string? code, string? state, string? error, string? error_description, CancellationToken ct) =>
+{
+    static IResult RenderPopup(object payload, string displayMsg)
+    {
+        var json = JsonSerializer.Serialize(payload);
+        var html = $$"""
+            <!DOCTYPE html><html><head><meta charset="utf-8"><title>DXVault OAuth</title></head>
+            <body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;display:grid;place-items:center;height:100vh;margin:0;">
+              <div style="text-align:center;padding:24px;">
+                <p>{{System.Net.WebUtility.HtmlEncode(displayMsg)}}</p>
+                <script>
+                  try { if (window.opener) window.opener.postMessage({{json}}, window.location.origin); } catch(e) {}
+                  setTimeout(function(){ window.close(); }, 600);
+                </script>
+              </div>
+            </body></html>
+            """;
+        return Results.Content(html, "text/html; charset=utf-8");
+    }
+
+    if (!string.IsNullOrWhiteSpace(error))
+        return RenderPopup(new { type = "dxvault-oauth", error = $"{error}: {error_description}" }, $"OAuth xətası: {error}");
+
+    if (string.IsNullOrWhiteSpace(state) || !pendingOAuth.TryRemove(state, out var entry) || entry.ExpiresUtc < DateTimeOffset.UtcNow)
+        return RenderPopup(new { type = "dxvault-oauth", error = "OAuth sessiya vaxtı bitib və ya etibarsızdır." }, "Sessiya etibarsızdır.");
+
+    if (string.IsNullOrWhiteSpace(code))
+        return RenderPopup(new { type = "dxvault-oauth", error = "Authorization code alınmadı." }, "Kod alınmadı.");
+
+    try
+    {
+        var tokenUrl = entry.Provider == "gdrive"
+            ? "https://oauth2.googleapis.com/token"
+            : $"https://login.microsoftonline.com/{Uri.EscapeDataString(entry.TenantId)}/oauth2/v2.0/token";
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["client_id"] = entry.ClientId,
+            ["client_secret"] = entry.ClientSecret,
+            ["code"] = code,
+            ["redirect_uri"] = entry.RedirectUri,
+            ["grant_type"] = "authorization_code"
+        });
+        using var resp = await http.PostAsync(tokenUrl, form, ct);
+        var raw = await resp.Content.ReadAsStringAsync(ct);
+        using var doc = JsonDocument.Parse(raw);
+        if (!resp.IsSuccessStatusCode)
+        {
+            var errMsg = doc.RootElement.TryGetProperty("error_description", out var ed) ? ed.GetString() : raw;
+            return RenderPopup(new { type = "dxvault-oauth", error = errMsg }, $"Token xətası: {errMsg}");
+        }
+
+        var refresh = doc.RootElement.TryGetProperty("refresh_token", out var rt) ? rt.GetString() : null;
+        if (string.IsNullOrWhiteSpace(refresh))
+            return RenderPopup(new { type = "dxvault-oauth", error = "Refresh token qaytarılmadı (prompt=consent / offline_access yoxlayın)." }, "Refresh token boş gəldi.");
+
+        return RenderPopup(new { type = "dxvault-oauth", provider = entry.Provider, refreshToken = refresh }, "Uğurla bağlandı! Bu pəncərə bağlanır...");
+    }
+    catch (Exception ex)
+    {
+        return RenderPopup(new { type = "dxvault-oauth", error = ex.Message }, $"Xəta: {ex.Message}");
+    }
+});
 
 api.MapPost("/backups/start", (StartBackupRequest req, BackupExecutionService svc) =>
 {

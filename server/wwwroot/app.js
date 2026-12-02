@@ -1301,10 +1301,46 @@ function updateCloudProviderFields() {
   $("cFieldsS3").classList.toggle("hidden", p !== "s3");
   $("cFieldsOAuth").classList.toggle("hidden", p !== "gdrive" && p !== "onedrive");
   $("cTenantWrap").classList.toggle("hidden", p !== "onedrive");
+  $("cOAuthRedirectUri").textContent = `${location.origin}/api/cloud/oauth/callback`;
   $("cFolderLabel").textContent = p === "onedrive" ? "OneDrive Qovluq Yolu" : "Google Drive Folder ID (və ya root)";
   if (!$("cFolderId").value) $("cFolderId").value = p === "onedrive" ? "DXVaultRepo" : "root";
 }
 $("cProvider").addEventListener("change", updateCloudProviderFields);
+$("btnOAuthConnect").addEventListener("click", async () => {
+  const btn = $("btnOAuthConnect");
+  btn.disabled = true;
+  try {
+    const provider = $("cProvider").value;
+    const redirectUri = `${location.origin}/api/cloud/oauth/callback`;
+    const res = await api("/api/cloud/oauth/start", {
+      method: "POST",
+      body: JSON.stringify({
+        provider,
+        clientId: $("cClientId").value.trim(),
+        clientSecret: $("cClientSecret").value,
+        tenantId: provider === "onedrive" ? $("cTenantId").value.trim() : null,
+        redirectUri,
+      }),
+    });
+    window.open(res.authUrl, "dxvault_oauth", "width=540,height=680");
+    showToast("Açılan pəncərədə icazə verin; token avtomatik doldurulacaq.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+window.addEventListener("message", (ev) => {
+  if (ev.origin !== location.origin || ev.data?.type !== "dxvault-oauth") return;
+  if (ev.data.error) {
+    showToast(`OAuth xətası: ${ev.data.error}`, "err");
+    return;
+  }
+  if (ev.data.refreshToken) {
+    $("cRefreshToken").value = ev.data.refreshToken;
+    showToast("OAuth2 Refresh Token uğurla alındı! İndi Yadda saxla sıxın.", "ok");
+  }
+});
 $("cloudForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("btnSaveCloud");
@@ -1481,6 +1517,11 @@ function renderSecurity() {
     badge.textContent = sec.totpEnabled ? "Admin + 2FA Aktiv" : "Admin Aktiv";
     $("secSetupForm").classList.add("hidden");
     $("secAuthConfiguredInfo").classList.remove("hidden");
+    $("secAuthActionsWrap").classList.remove("hidden");
+    $("suCurTotpWrap").classList.toggle("hidden", !sec.totpEnabled);
+    $("suCurTotp").required = !!sec.totpEnabled;
+    $("suTotp").checked = !!sec.totpEnabled;
+    $("suDestructiveLock").checked = !!sec.destructiveLockEnabled;
     $("secAuthConfiguredInfo").innerHTML = `
       <div>İstifadəçi: <strong>${esc(state.authStatus.username || "admin")}</strong></div>
       <div>2FA (TOTP): <strong>${sec.totpEnabled ? "Aktiv" : "Deaktiv"}</strong></div>
@@ -1491,6 +1532,8 @@ function renderSecurity() {
     badge.textContent = "Açıq Konsol (Quraşdırılmayıb)";
     $("secSetupForm").classList.remove("hidden");
     $("secAuthConfiguredInfo").classList.add("hidden");
+    $("secAuthActionsWrap").classList.add("hidden");
+    $("secUpdateForm").classList.add("hidden");
   }
 
   const events = sec.events || [];
@@ -1642,12 +1685,52 @@ $("secSetupForm").addEventListener("submit", async (e) => {
     $("btnLogout").classList.remove("hidden");
     $("secPass").value = "";
     if (res.totpSecret) {
+      $("secTotpQr").innerHTML = res.qrSvg || "";
       $("secTotpSecretOut").textContent = res.totpSecret;
       $("secTotpUriOut").textContent = res.otpAuthUri || "";
       $("secTotpReveal").classList.remove("hidden");
     }
     await refreshSecurity();
     showToast("Konsol təhlükəsizliyi aktiv edildi!", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btnToggleAuthUpdate").addEventListener("click", () => $("secUpdateForm").classList.toggle("hidden"));
+$("btnCancelAuthUpdate").addEventListener("click", () => $("secUpdateForm").classList.add("hidden"));
+$("secUpdateForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnSaveAuthUpdate");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/auth/credentials", {
+      method: "PUT",
+      body: JSON.stringify({
+        currentPassword: $("suCurPass").value,
+        currentTotpCode: $("suCurTotp").value.trim() || null,
+        newPassword: $("suNewPass").value || null,
+        enableTotp: $("suTotp").checked,
+        rotateTotpSecret: $("suRotateTotp").checked,
+        destructiveLock: $("suDestructiveLock").checked,
+      }),
+    });
+    state.authStatus = res.status;
+    $("suCurPass").value = "";
+    $("suCurTotp").value = "";
+    $("suNewPass").value = "";
+    $("suRotateTotp").checked = false;
+    $("secUpdateForm").classList.add("hidden");
+    if (res.totpSecret) {
+      $("secTotpQr").innerHTML = res.qrSvg || "";
+      $("secTotpSecretOut").textContent = res.totpSecret;
+      $("secTotpUriOut").textContent = res.otpAuthUri || "";
+      $("secTotpReveal").classList.remove("hidden");
+    }
+    await refreshSecurity();
+    showToast("Admin şifrə və 2FA ayarları yeniləndi!", "ok");
   } catch (err) {
     showToast(err.message, "err");
   } finally {

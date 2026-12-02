@@ -1784,6 +1784,57 @@ public sealed class VaultDatabase
         );
     }
 
+    public AdminUserRecord UpdatePrimaryAdminCredentials(
+        string id,
+        string? newPassword,
+        bool enableTotp,
+        bool rotateTotp,
+        bool destructiveLock,
+        out string? newPlainTotpSecret)
+    {
+        var cur = GetPrimaryAdmin() ?? throw new InvalidOperationException("Admin tapılmadı.");
+        newPlainTotpSecret = null;
+
+        string? nextProtectedTotp;
+        if (!enableTotp)
+        {
+            nextProtectedTotp = null;
+        }
+        else if (rotateTotp || string.IsNullOrWhiteSpace(cur.TotpSecret))
+        {
+            newPlainTotpSecret = SecurityCrypto.GenerateTotpSecret();
+            nextProtectedTotp = _protector.Protect(newPlainTotpSecret);
+        }
+        else
+        {
+            nextProtectedTotp = _protector.Protect(cur.TotpSecret);
+        }
+
+        var nextHash = !string.IsNullOrWhiteSpace(newPassword)
+            ? SecurityCrypto.HashPassword(newPassword)
+            : cur.PasswordHash;
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE app_users
+            SET password_hash = $hash,
+                totp_secret_protected = $totp,
+                totp_enabled = $ten,
+                destructive_lock = $dlock
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$hash", nextHash);
+        cmd.Parameters.AddWithValue("$totp", (object?)nextProtectedTotp ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$ten", enableTotp ? 1 : 0);
+        cmd.Parameters.AddWithValue("$dlock", destructiveLock ? 1 : 0);
+        cmd.ExecuteNonQuery();
+
+        RecordSecurityEvent("INFO", "AUTH_UPDATED", $"Admin təhlükəsizlik ayarları yeniləndi (2FA={enableTotp}, Silmə Kilidi={destructiveLock}).", null, null);
+        return GetPrimaryAdmin()!;
+    }
+
     public void RecordSecurityEvent(string severity, string category, string message, string? vmName = null, string? backupId = null)
     {
         var id = Guid.NewGuid().ToString("N");

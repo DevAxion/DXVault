@@ -586,6 +586,23 @@ public sealed record MailSettingsUpdateRequest(
     bool NotifyOnSecurity = true
 );
 
+public sealed record AuthUpdateRequest(
+    string CurrentPassword,
+    string? CurrentTotpCode,
+    string? NewPassword,
+    bool EnableTotp,
+    bool RotateTotpSecret,
+    bool DestructiveLock
+);
+
+public sealed record CloudOAuthStartRequest(
+    string Provider,
+    string ClientId,
+    string ClientSecret,
+    string? TenantId,
+    string RedirectUri
+);
+
 
 
 
