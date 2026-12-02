@@ -15,7 +15,7 @@ import (
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
 )
 
-const version = "0.1.0-phase1"
+const version = "0.2.0-phase2"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -23,20 +23,33 @@ func main() {
 		os.Exit(2)
 	}
 
+	var err error
 	switch os.Args[1] {
 	case "inventory":
-		if err := runInventory(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			os.Exit(1)
-		}
+		err = runInventory(os.Args[2:])
+	case "repo-init":
+		err = runRepoInit(os.Args[2:])
+	case "backup":
+		err = runBackup(os.Args[2:])
+	case "backups":
+		err = runBackupsList(os.Args[2:])
+	case "restore":
+		err = runRestore(os.Args[2:])
 	case "version":
 		fmt.Printf("dxvault-proxy %s\n", version)
+		return
 	case "-h", "--help", "help":
 		printUsage()
+		return
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
 		printUsage()
 		os.Exit(2)
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
 	}
 }
 
@@ -45,15 +58,15 @@ func printUsage() {
 
 Usage:
   dxvault-proxy inventory [flags]
+  dxvault-proxy repo-init --repo <dir> --passphrase <secret>
+  dxvault-proxy backup    --endpoint <host> --user <u> --vm <name|moref> --repo <dir> [flags]
+  dxvault-proxy backups   --repo <dir> [--json]
+  dxvault-proxy restore   --repo <dir> --backup-id <id> --out <dir>
   dxvault-proxy version
 
-Inventory Flags (env fallback: DXVAULT_ENDPOINT, DXVAULT_USER, DXVAULT_PASSWORD, DXVAULT_INSECURE):
-  --endpoint string   vCenter or ESXi host/URL (e.g. https://192.168.1.10/sdk or 192.168.1.10)
-  --user     string   vSphere username (e.g. root or administrator@vsphere.local)
-  --password string   vSphere password
-  --insecure          Skip TLS certificate verification
-  --json              Output inventory as JSON
-  --timeout  duration Connection/query timeout (default 30s)
+Environment fallbacks:
+  DXVAULT_ENDPOINT, DXVAULT_USER, DXVAULT_PASSWORD, DXVAULT_INSECURE
+  DXVAULT_REPO, DXVAULT_REPO_PASSPHRASE
 `, version)
 }
 

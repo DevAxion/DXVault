@@ -396,15 +396,7 @@ func maskLicenseKey(key string) string {
 	return parts[0] + "-*****-*****-*****-" + parts[len(parts)-1]
 }
 
-// Phase 2+ operations (stubs for interface completeness).
-
-func (d *Driver) CreateSnapshot(ctx context.Context, vmID, name string, quiesce bool) (driver.SnapshotRef, error) {
-	return driver.SnapshotRef{}, errors.New("CreateSnapshot not implemented in Phase 1")
-}
-
-func (d *Driver) DeleteSnapshot(ctx context.Context, vmID string, snap driver.SnapshotRef) error {
-	return errors.New("DeleteSnapshot not implemented in Phase 1")
-}
+// Phase 3+ operations (stubs for interface completeness).
 
 func (d *Driver) GetChangedAreas(ctx context.Context, vmID, diskKey, changeID string) ([]driver.DiskExtent, error) {
 	return nil, errors.New("GetChangedAreas not implemented in Phase 1")
