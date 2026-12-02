@@ -16,7 +16,9 @@ builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(keysDir));
 
 builder.Services.AddSingleton<VaultDatabase>();
-builder.Services.AddSingleton<IProxyRunner, LocalCliProxyRunner>();
+builder.Services.AddSingleton<LocalCliProxyRunner>();
+builder.Services.AddSingleton<RemoteProxyClient>();
+builder.Services.AddSingleton<IProxyRunner, RoutingProxyRunner>();
 builder.Services.AddSingleton<InventorySyncService>();
 builder.Services.AddSingleton<BackupExecutionService>();
 builder.Services.AddSingleton<ScheduleBackgroundService>();
@@ -268,6 +270,49 @@ api.MapPost("/schedules/{id}/run-now", async (string id, VaultDatabase db, Sched
 
 api.MapDelete("/schedules/{id}", (string id, VaultDatabase db) =>
     db.DeleteSchedule(id) ? Results.NoContent() : Results.NotFound());
+
+// === Remote Proxy Daemons ===
+
+api.MapGet("/proxies", (VaultDatabase db) => Results.Ok(db.ListProxyServers()));
+
+api.MapPost("/proxies", async (ProxyServerCreateRequest req, VaultDatabase db, RemoteProxyClient remote, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.BaseUrl) || string.IsNullOrWhiteSpace(req.AuthToken))
+    {
+        return Results.BadRequest(new { error = "Ad, URL və Token vacibdir." });
+    }
+    var created = db.CreateProxyServer(req);
+    var secret = db.GetProxySecret(created.Id)!;
+    try
+    {
+        var health = await remote.CheckHealthAsync(secret, ct);
+        db.SaveProxyHealth(created.Id, health);
+    }
+    catch (Exception ex)
+    {
+        db.SaveProxyError(created.Id, ex.Message);
+    }
+    return Results.Created($"/api/proxies/{created.Id}", db.GetProxyById(created.Id));
+});
+
+api.MapPost("/proxies/{id}/test", async (string id, VaultDatabase db, RemoteProxyClient remote, CancellationToken ct) =>
+{
+    var secret = db.GetProxySecret(id);
+    if (secret is null) return Results.NotFound();
+    try
+    {
+        var health = await remote.CheckHealthAsync(secret, ct);
+        db.SaveProxyHealth(id, health);
+    }
+    catch (Exception ex)
+    {
+        db.SaveProxyError(id, ex.Message);
+    }
+    return Results.Ok(db.GetProxyById(id));
+});
+
+api.MapDelete("/proxies/{id}", (string id, VaultDatabase db) =>
+    db.DeleteProxyServer(id) ? Results.NoContent() : Results.NotFound());
 
 api.MapPost("/backups/start", (StartBackupRequest req, BackupExecutionService svc) =>
 {

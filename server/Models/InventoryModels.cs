@@ -72,7 +72,8 @@ public sealed record TargetCreateRequest(
     string Endpoint,
     string Username,
     string Password,
-    bool InsecureTls = true
+    bool InsecureTls = true,
+    string? ProxyId = null
 );
 
 public sealed record TargetUpdateRequest(
@@ -80,7 +81,8 @@ public sealed record TargetUpdateRequest(
     string Endpoint,
     string Username,
     string? Password,
-    bool InsecureTls = true
+    bool InsecureTls = true,
+    string? ProxyId = null
 );
 
 public sealed record TargetDto(
@@ -89,6 +91,8 @@ public sealed record TargetDto(
     string Endpoint,
     string Username,
     bool InsecureTls,
+    string? ProxyId,
+    string? ProxyName,
     string ApiType,
     string ApiVersion,
     string ProductName,
@@ -339,6 +343,39 @@ public sealed record DirectRestoreResult(
     [property: JsonPropertyName("datastore_name")] string DatastoreName,
     [property: JsonPropertyName("disk_count")] int DiskCount,
     [property: JsonPropertyName("powered_on")] bool PoweredOn
+);
+
+// === Remote Proxy Daemons (Linux / VDDK) ===
+
+public sealed record ProxyServerCreateRequest(
+    string Name,
+    string BaseUrl,
+    string AuthToken,
+    bool InsecureTls = true
+);
+
+public sealed record ProxyServerDto(
+    string Id,
+    string Name,
+    string BaseUrl,
+    bool InsecureTls,
+    string Status,
+    string? OsArch,
+    string? Version,
+    bool VddkAvailable,
+    List<string> TransportModes,
+    string? LastError,
+    string? LastCheckedUtc,
+    string CreatedUtc
+);
+
+public sealed record ProxyHealthResponse(
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("version")] string Version,
+    [property: JsonPropertyName("os")] string Os,
+    [property: JsonPropertyName("arch")] string Arch,
+    [property: JsonPropertyName("vddk_available")] bool VddkAvailable,
+    [property: JsonPropertyName("transport_modes")] List<string>? TransportModes
 );
 
 

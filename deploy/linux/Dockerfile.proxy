@@ -1,0 +1,16 @@
+FROM golang:1.27-bookworm AS builder
+WORKDIR /src
+COPY proxy/ ./proxy/
+WORKDIR /src/proxy
+ARG ENABLE_VDDK=0
+RUN if [ "$ENABLE_VDDK" = "1" ]; then \
+      CGO_ENABLED=1 go build -tags vddk -o /dxvault-proxy ./cmd/dxvault-proxy; \
+    else \
+      CGO_ENABLED=0 go build -o /dxvault-proxy ./cmd/dxvault-proxy; \
+    fi
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /dxvault-proxy /usr/local/bin/dxvault-proxy
+EXPOSE 8443
+ENTRYPOINT ["/usr/local/bin/dxvault-proxy", "serve", "--listen", "0.0.0.0:8443"]

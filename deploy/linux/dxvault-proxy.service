@@ -1,0 +1,18 @@
+[Unit]
+Description=DXVault Backup Proxy Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dxvault
+Group=dxvault
+Environment="DXVAULT_PROXY_TOKEN=CHANGE_ME_STRONG_TOKEN"
+Environment="LD_LIBRARY_PATH=/usr/lib/vmware-vix-disklib/lib64"
+ExecStart=/usr/local/bin/dxvault-proxy serve --listen 0.0.0.0:8443
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

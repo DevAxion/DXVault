@@ -47,6 +47,8 @@ func main() {
 		err = runGC(os.Args[2:])
 	case "cleanup-vm":
 		err = runCleanupVM(os.Args[2:])
+	case "serve":
+		err = runServe(os.Args[2:])
 	case "version":
 		fmt.Printf("dxvault-proxy %s\n", version)
 		return
@@ -80,6 +82,7 @@ Usage:
   dxvault-proxy retention     --repo <dir> --keep-last 3 --keep-daily 7 --keep-weekly 4 --keep-monthly 6
   dxvault-proxy gc            --repo <dir>
   dxvault-proxy cleanup-vm    --endpoint <host> --user <u> --vm <name|moref>
+  dxvault-proxy serve         --listen :8443 --token <secret> [--tls-cert c --tls-key k]
   dxvault-proxy version
 
 Environment fallbacks:

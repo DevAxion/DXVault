@@ -42,6 +42,10 @@
           <span>Planlar &amp; Retention</span>
           <span class="nav-pill" id="navSchedulesCount">0</span>
         </button>
+        <button class="nav-item" data-tab="proxies">
+          <span>Proxy Serverlər</span>
+          <span class="nav-pill" id="navProxiesCount">1</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -290,6 +294,31 @@
           </div>
         </div>
       </section>
+
+      <!-- TAB: PROXIES -->
+      <section id="tab-proxies" class="tab-panel">
+        <div class="toolbar" style="align-items: center;">
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">Proxy Serverlər (Local + Uzaq Linux/VDDK Daemon)</h3>
+          <button class="btn btn-primary btn-sm" id="btnAddProxy">+ Uzaq Proxy Əlavə Et</button>
+        </div>
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ad</th>
+                  <th>URL</th>
+                  <th>OS / Versiya</th>
+                  <th>VDDK / Transport</th>
+                  <th>Status</th>
+                  <th class="right">Əməliyyat</th>
+                </tr>
+              </thead>
+              <tbody id="proxiesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -320,6 +349,12 @@
             <input type="password" id="fPassword" placeholder="••••••••" />
           </label>
         </div>
+        <label>
+          <span>Proxy Server (Bu target-i hansı proxy idarə etsin?)</span>
+          <select id="fProxyId">
+            <option value="">Lokal Proxy (Bu server)</option>
+          </select>
+        </label>
         <label class="checkbox">
           <input type="checkbox" id="fInsecure" checked />
           <span>Self-signed SSL sertifikatını qəbul et (--insecure)</span>
@@ -380,6 +415,12 @@
             <option value="cbt">CBT Incremental (Avto — lisenziyasız ESXi-də SSH-a keçir)</option>
             <option value="full">Tam Stream Export (Full VMDK)</option>
             <option value="ssh">Free ESXi (SSH vim-cmd + Datastore)</option>
+          </select>
+        </label>
+        <label>
+          <span>Proxy Server (Bu target-i hansı proxy idarə etsin?)</span>
+          <select id="fProxyId">
+            <option value="">Lokal Proxy (Bu server)</option>
           </select>
         </label>
         <label class="checkbox">
@@ -568,6 +609,12 @@
             <input type="text" id="reMem" value="4096" />
           </label>
         </div>
+        <label>
+          <span>Proxy Server (Bu target-i hansı proxy idarə etsin?)</span>
+          <select id="fProxyId">
+            <option value="">Lokal Proxy (Bu server)</option>
+          </select>
+        </label>
         <label class="checkbox">
           <input type="checkbox" id="rePowerOn" />
           <span>Restore bitdikdən sonra VM-i işə sal (Power On)</span>
@@ -581,5 +628,36 @@
   </div>
 
   <script src="/app.js"></script>
+  <!-- MODAL: ADD PROXY -->
+  <div id="proxyModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Uzaq Linux/Windows Proxy Əlavə Et</h2>
+        <button class="icon-btn" onclick="closeModal('proxyModal')">&times;</button>
+      </div>
+      <form id="proxyForm">
+        <label>
+          <span>Proxy Adı (məs. Linux-VDDK-Proxy-01)</span>
+          <input type="text" id="pName" required placeholder="Linux-Proxy-01" />
+        </label>
+        <label>
+          <span>Daemon URL</span>
+          <input type="text" id="pUrl" required placeholder="http://10.30.11.50:8443" />
+        </label>
+        <label>
+          <span>Bearer Token (DXVAULT_PROXY_TOKEN)</span>
+          <input type="password" id="pToken" required placeholder="••••••••" />
+        </label>
+        <label class="checkbox">
+          <input type="checkbox" id="pInsecure" checked />
+          <span>Self-signed TLS sertifikatını qəbul et</span>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('proxyModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveProxy">Yadda saxla və Yoxla</button>
+        </div>
+      </form>
+    </div>
+  </div>
 </body>
 </html>

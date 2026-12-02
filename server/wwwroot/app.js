@@ -6,6 +6,7 @@ const state = {
   jobs: [],
   repoBackups: [],
   schedules: [],
+  proxies: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -55,19 +56,21 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs, schedules] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules, proxies] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
     api("/api/repositories"),
     api("/api/jobs"),
     api("/api/schedules"),
+    api("/api/proxies"),
   ]);
   state.targets = targets;
   state.hosts = hosts;
   state.repos = repos;
   state.jobs = jobs;
   state.schedules = schedules;
+  state.proxies = proxies;
 
   renderSummary(summary);
   renderTargets();
@@ -75,8 +78,10 @@ async function refreshAll() {
   renderRepos();
   renderJobs();
   renderSchedules();
+  renderProxies();
   populateTargetFilter();
   populateRepoSelectors();
+  populateProxySelector();
   await refreshVms();
 
   if (state.repos.length > 0 && !$("restoreRepoSelect").value) {
@@ -135,6 +140,7 @@ function renderSummary(s) {
   $("navReposCount").textContent = state.repos.length;
   $("navJobsCount").textContent = state.jobs.length;
   $("navSchedulesCount").textContent = state.schedules.length;
+  $("navProxiesCount").textContent = state.proxies.length + 1;
 }
 
 function renderTargets() {
@@ -162,7 +168,7 @@ function renderTargets() {
           <strong>${esc(t.name)}</strong>
           ${t.lastError ? `<div class="muted" style="color:#fca5a5;font-size:12px;">${esc(t.lastError)}</div>` : ""}
         </td>
-        <td><code>${esc(t.endpoint)}</code><div class="muted" style="font-size:12px;">${esc(t.username)}</div></td>
+        <td><code>${esc(t.endpoint)}</code><div class="muted" style="font-size:12px;">${esc(t.username)} • Proxy: ${esc(t.proxyName || "Lokal")}</div></td>
         <td><strong>${kind}</strong> ${esc(t.apiVersion)}<div class="muted" style="font-size:12px;">${esc(t.productName)}</div></td>
         <td>${apiBadge}</td>
         <td>${t.hostCount} host / ${t.vmCount} VM</td>
@@ -247,6 +253,74 @@ function renderRepos() {
     </tr>
   `).join("");
 }
+
+function populateProxySelector() {
+  $("fProxyId").innerHTML = `<option value="">Lokal Proxy (Bu server)</option>` +
+    state.proxies.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.baseUrl)})</option>`).join("");
+}
+
+function renderProxies() {
+  const localRow = `
+    <tr>
+      <td><strong>Lokal Proxy (Built-in)</strong></td>
+      <td><code>dxvault-proxy.exe</code></td>
+      <td>Windows CLI</td>
+      <td><code>http-nfc, datastore-http, ssh</code></td>
+      <td><span class="badge badge-ok">Online</span></td>
+      <td class="right">-</td>
+    </tr>
+  `;
+  const remoteRows = state.proxies.map((p) => {
+    const st = p.status === "Online"
+      ? `<span class="badge badge-ok">Online</span>`
+      : p.status === "Offline"
+      ? `<span class="badge badge-err" title="${esc(p.lastError)}">Offline</span>`
+      : `<span class="badge badge-muted">Pending</span>`;
+    const vddk = p.vddkAvailable
+      ? `<span class="badge badge-ok">VDDK Aktiv</span> `
+      : `<span class="badge badge-muted">VDDK Yox</span> `;
+    return `
+      <tr>
+        <td><strong>${esc(p.name)}</strong>${p.lastError ? `<div class="muted" style="color:#fca5a5;font-size:12px;">${esc(p.lastError)}</div>` : ""}</td>
+        <td><code>${esc(p.baseUrl)}</code></td>
+        <td>${esc(p.osArch || "-")} <div class="muted" style="font-size:11px;">${esc(p.version || "")}</div></td>
+        <td>${vddk}<code>${esc((p.transportModes || []).join(", "))}</code></td>
+        <td>${st}</td>
+        <td class="right">
+          <button class="btn btn-secondary btn-sm" onclick="testProxy('${p.id}')">Test</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteProxy('${p.id}', '${esc(p.name)}')">Sil</button>
+        </td>
+      </tr>
+    `;
+  }).join("");
+  $("proxiesBody").innerHTML = localRow + remoteRows;
+}
+
+window.testProxy = async (id) => {
+  try {
+    showToast("Proxy yoxlanılır...");
+    const res = await api(`/api/proxies/${id}/test`, { method: "POST" });
+    await refreshAll();
+    if (res.status === "Online") {
+      showToast(`${res.name} Online (${res.osArch}, VDDK=${res.vddkAvailable})`, "ok");
+    } else {
+      showToast(`${res.name}: ${res.lastError || "Offline"}`, "err");
+    }
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.deleteProxy = async (id, name) => {
+  if (!confirm(`Proxy "${name}" silinsin?`)) return;
+  try {
+    await api(`/api/proxies/${id}`, { method: "DELETE" });
+    await refreshAll();
+    showToast(`Proxy "${name}" silindi.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
 
 function renderSchedules() {
   const body = $("schedulesBody");
@@ -613,6 +687,7 @@ function openAddTarget() {
   $("fPassword").required = true;
   $("pwdHint").textContent = "";
   $("fInsecure").checked = true;
+  $("fProxyId").value = "";
   $("targetModal").classList.remove("hidden");
 }
 
@@ -628,6 +703,7 @@ window.openEditTarget = (id) => {
   $("fPassword").required = false;
   $("pwdHint").textContent = "(dəyişməmək üçün boş buraxın)";
   $("fInsecure").checked = t.insecureTls;
+  $("fProxyId").value = t.proxyId || "";
   $("targetModal").classList.remove("hidden");
 };
 
@@ -680,6 +756,7 @@ $("targetForm").addEventListener("submit", async (e) => {
       username: $("fUsername").value.trim(),
       password: $("fPassword").value || null,
       insecureTls: $("fInsecure").checked,
+      proxyId: $("fProxyId").value || null,
     };
     const target = id
       ? await api(`/api/targets/${id}`, { method: "PUT", body: JSON.stringify(payload) })
@@ -785,6 +862,31 @@ function switchTab(tab) {
 }
 
 $("btnAddTarget").addEventListener("click", openAddTarget);
+$("btnAddProxy").addEventListener("click", () => $("proxyModal").classList.remove("hidden"));
+$("proxyForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnSaveProxy");
+  btn.disabled = true;
+  try {
+    const payload = {
+      name: $("pName").value.trim(),
+      baseUrl: $("pUrl").value.trim(),
+      authToken: $("pToken").value,
+      insecureTls: $("pInsecure").checked,
+    };
+    const res = await api("/api/proxies", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("proxyModal");
+    $("pName").value = "";
+    $("pUrl").value = "";
+    $("pToken").value = "";
+    await refreshAll();
+    showToast(`Proxy "${res.name}" əlavə edildi (${res.status}).`, res.status === "Online" ? "ok" : "err");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
 $("reTargetId").addEventListener("change", loadEsxiTargetResources);
 $("restoreEsxiForm").addEventListener("submit", async (e) => {
   e.preventDefault();

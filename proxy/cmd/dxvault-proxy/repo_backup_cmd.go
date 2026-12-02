@@ -16,6 +16,7 @@ import (
 	"github.com/devaxion/dxvault/proxy/internal/driver"
 	sshdriver "github.com/devaxion/dxvault/proxy/internal/driver/ssh"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
+	"github.com/devaxion/dxvault/proxy/internal/driver/vddk"
 	"github.com/devaxion/dxvault/proxy/internal/repo"
 )
 
@@ -215,7 +216,7 @@ func runBackup(args []string) error {
 	}()
 
 	if useCBT {
-		okCBT, cbtErr := tryCBTBackup(ctx, drv, ctrl, vmInfo, snap, prevCBT, session)
+		okCBT, cbtErr := tryCBTBackup(ctx, drv, ctrl, *endpoint, *user, *password, vmInfo, snap, prevCBT, session)
 		if cbtErr != nil {
 			return cbtErr
 		}
@@ -370,6 +371,9 @@ func tryCBTBackup(
 	ctx context.Context,
 	drv *vadp.Driver,
 	ctrl *jobController,
+	endpoint string,
+	username string,
+	password string,
 	vmInfo driver.VMInfo,
 	snap driver.SnapshotRef,
 	prevCBT *repo.BackupManifest,
@@ -472,21 +476,57 @@ func tryCBTBackup(
 		fmt.Fprintf(os.Stderr, "  -> %s: %d CBT extent(s), %s (changeId=%s)\n",
 			p.disk.Label, len(p.extents), formatBytes(p.totalBytes), p.newChange)
 
+		var vddkReader vddk.DiskReader
+		if vddk.Available() {
+			if vr, vErr := vddk.Open(ctx, vddk.Config{
+				Endpoint:      endpoint,
+				Username:      username,
+				Password:      password,
+				VMMoRef:       vmInfo.MoRef,
+				SnapshotMoRef: snap.MoRef,
+				DiskVMDKPath:  p.disk.FileName,
+				TransportMode: "nbdssl:nbd",
+			}); vErr == nil {
+				vddkReader = vr
+				fmt.Fprintf(os.Stderr, "     Using VDDK transport (nbdssl/nbd) for %s\n", p.disk.Label)
+			} else {
+				fmt.Fprintf(os.Stderr, "     VDDK fallback to Datastore HTTP (%v)\n", vErr)
+			}
+		}
+
 		for _, ext := range p.extents {
-			rc, err := drv.OpenDatastoreRange(ctx, p.dsName, p.flatPath, ext.Offset, ext.Length)
+			var rc io.ReadCloser
+			var err error
+			if vddkReader != nil {
+				rc, err = vddkReader.OpenRange(ctx, ext.Offset, ext.Length)
+			} else {
+				rc, err = drv.OpenDatastoreRange(ctx, p.dsName, p.flatPath, ext.Offset, ext.Length)
+			}
 			if err != nil {
+				if vddkReader != nil {
+					_ = vddkReader.Close()
+				}
 				return true, err
 			}
 			wrapped := newControlledProgressReader(rc, ctrl, idx, p.disk.Label, processedOffset, max(grandTotal, 1))
 			n, wErr := session.WriteExtent(&mDisk, ext.Offset, wrapped)
 			closeErr := rc.Close()
 			if wErr != nil {
+				if vddkReader != nil {
+					_ = vddkReader.Close()
+				}
 				return true, wErr
 			}
 			if closeErr != nil {
+				if vddkReader != nil {
+					_ = vddkReader.Close()
+				}
 				return true, closeErr
 			}
 			processedOffset += n
+		}
+		if vddkReader != nil {
+			_ = vddkReader.Close()
 		}
 		session.AddDiskRecord(mDisk)
 	}

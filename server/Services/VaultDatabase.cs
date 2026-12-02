@@ -11,6 +11,15 @@ public sealed record TargetSecretRecord(
     string Endpoint,
     string Username,
     string PlainPassword,
+    bool InsecureTls,
+    string? ProxyId = null
+);
+
+public sealed record ProxySecretRecord(
+    string Id,
+    string Name,
+    string BaseUrl,
+    string PlainToken,
     bool InsecureTls
 );
 
@@ -164,8 +173,26 @@ public sealed class VaultDatabase
                 next_run_utc TEXT NOT NULL,
                 created_utc TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS proxy_servers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                protected_token TEXT NOT NULL,
+                insecure_tls INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'Pending',
+                os_arch TEXT,
+                version TEXT,
+                vddk_available INTEGER NOT NULL DEFAULT 0,
+                transport_modes_json TEXT NOT NULL DEFAULT '[]',
+                last_error TEXT,
+                last_checked_utc TEXT,
+                created_utc TEXT NOT NULL
+            );
             """;
         cmd.ExecuteNonQuery();
+
+        EnsureColumn(conn, "hypervisor_targets", "proxy_id", "TEXT");
 
         EnsureColumn(conn, "backup_jobs", "progress_percent", "REAL NOT NULL DEFAULT 0");
         EnsureColumn(conn, "backup_jobs", "bytes_processed", "INTEGER NOT NULL DEFAULT 0");
@@ -211,8 +238,8 @@ public sealed class VaultDatabase
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO hypervisor_targets (id, name, endpoint, username, protected_password, insecure_tls, status, created_utc)
-            VALUES ($id, $name, $endpoint, $username, $pwd, $insecure, 'Pending', $created);
+            INSERT INTO hypervisor_targets (id, name, endpoint, username, protected_password, insecure_tls, proxy_id, status, created_utc)
+            VALUES ($id, $name, $endpoint, $username, $pwd, $insecure, $proxyId, 'Pending', $created);
             """;
         cmd.Parameters.AddWithValue("$id", id);
         cmd.Parameters.AddWithValue("$name", req.Name.Trim());
@@ -220,6 +247,7 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$username", req.Username.Trim());
         cmd.Parameters.AddWithValue("$pwd", protectedPwd);
         cmd.Parameters.AddWithValue("$insecure", req.InsecureTls ? 1 : 0);
+        cmd.Parameters.AddWithValue("$proxyId", string.IsNullOrWhiteSpace(req.ProxyId) ? DBNull.Value : req.ProxyId.Trim());
         cmd.Parameters.AddWithValue("$created", now);
         cmd.ExecuteNonQuery();
 
@@ -237,7 +265,7 @@ public sealed class VaultDatabase
             cmd.CommandText = """
                 UPDATE hypervisor_targets
                 SET name = $name, endpoint = $endpoint, username = $username,
-                    protected_password = $pwd, insecure_tls = $insecure
+                    protected_password = $pwd, insecure_tls = $insecure, proxy_id = $proxyId
                 WHERE id = $id;
                 """;
             cmd.Parameters.AddWithValue("$pwd", protectedPwd);
@@ -247,7 +275,7 @@ public sealed class VaultDatabase
             cmd.CommandText = """
                 UPDATE hypervisor_targets
                 SET name = $name, endpoint = $endpoint, username = $username,
-                    insecure_tls = $insecure
+                    insecure_tls = $insecure, proxy_id = $proxyId
                 WHERE id = $id;
                 """;
         }
@@ -257,6 +285,7 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$endpoint", req.Endpoint.Trim());
         cmd.Parameters.AddWithValue("$username", req.Username.Trim());
         cmd.Parameters.AddWithValue("$insecure", req.InsecureTls ? 1 : 0);
+        cmd.Parameters.AddWithValue("$proxyId", string.IsNullOrWhiteSpace(req.ProxyId) ? DBNull.Value : req.ProxyId.Trim());
 
         return cmd.ExecuteNonQuery() == 0 ? null : GetTargetById(id);
     }
@@ -275,7 +304,7 @@ public sealed class VaultDatabase
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, name, endpoint, username, protected_password, insecure_tls
+            SELECT id, name, endpoint, username, protected_password, insecure_tls, proxy_id
             FROM hypervisor_targets WHERE id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -291,7 +320,8 @@ public sealed class VaultDatabase
             Endpoint: reader.GetString(2),
             Username: reader.GetString(3),
             PlainPassword: plainPwd,
-            InsecureTls: reader.GetInt64(5) == 1
+            InsecureTls: reader.GetInt64(5) == 1,
+            ProxyId: reader.IsDBNull(6) ? null : reader.GetString(6)
         );
     }
 
@@ -301,11 +331,13 @@ public sealed class VaultDatabase
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT t.id, t.name, t.endpoint, t.username, t.insecure_tls,
+                   t.proxy_id, p.name,
                    t.api_type, t.api_version, t.product_name, t.api_read_only,
                    t.supports_cbt, t.status, t.last_error, t.last_synced_utc, t.created_utc,
                    (SELECT COUNT(*) FROM hosts h WHERE h.target_id = t.id) AS host_count,
                    (SELECT COUNT(*) FROM vms v WHERE v.target_id = t.id) AS vm_count
             FROM hypervisor_targets t
+            LEFT JOIN proxy_servers p ON p.id = t.proxy_id
             ORDER BY LOWER(t.name);
             """;
         using var reader = cmd.ExecuteReader();
@@ -323,11 +355,13 @@ public sealed class VaultDatabase
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT t.id, t.name, t.endpoint, t.username, t.insecure_tls,
+                   t.proxy_id, p.name,
                    t.api_type, t.api_version, t.product_name, t.api_read_only,
                    t.supports_cbt, t.status, t.last_error, t.last_synced_utc, t.created_utc,
                    (SELECT COUNT(*) FROM hosts h WHERE h.target_id = t.id) AS host_count,
                    (SELECT COUNT(*) FROM vms v WHERE v.target_id = t.id) AS vm_count
             FROM hypervisor_targets t
+            LEFT JOIN proxy_servers p ON p.id = t.proxy_id
             WHERE t.id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -575,17 +609,164 @@ public sealed class VaultDatabase
         Endpoint: r.GetString(2),
         Username: r.GetString(3),
         InsecureTls: r.GetInt64(4) == 1,
-        ApiType: r.GetString(5),
-        ApiVersion: r.GetString(6),
-        ProductName: r.GetString(7),
-        ApiReadOnly: r.GetInt64(8) == 1,
-        SupportsCbt: r.GetInt64(9) == 1,
-        Status: r.GetString(10),
-        LastError: r.IsDBNull(11) ? null : r.GetString(11),
-        LastSyncedUtc: r.IsDBNull(12) ? null : r.GetString(12),
-        CreatedUtc: r.GetString(13),
-        HostCount: r.GetInt32(14),
-        VmCount: r.GetInt32(15)
+        ProxyId: r.IsDBNull(5) ? null : r.GetString(5),
+        ProxyName: r.IsDBNull(6) ? null : r.GetString(6),
+        ApiType: r.GetString(7),
+        ApiVersion: r.GetString(8),
+        ProductName: r.GetString(9),
+        ApiReadOnly: r.GetInt64(10) == 1,
+        SupportsCbt: r.GetInt64(11) == 1,
+        Status: r.GetString(12),
+        LastError: r.IsDBNull(13) ? null : r.GetString(13),
+        LastSyncedUtc: r.IsDBNull(14) ? null : r.GetString(14),
+        CreatedUtc: r.GetString(15),
+        HostCount: r.GetInt32(16),
+        VmCount: r.GetInt32(17)
+    );
+
+    // === Remote Proxy Servers ===
+
+    public ProxyServerDto CreateProxyServer(ProxyServerCreateRequest req)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow.ToString("O");
+        var protectedTok = _protector.Protect(req.AuthToken);
+        var url = req.BaseUrl.Trim().TrimEnd('/');
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO proxy_servers (id, name, base_url, protected_token, insecure_tls, status, created_utc)
+            VALUES ($id, $name, $url, $tok, $ins, 'Pending', $created);
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$name", req.Name.Trim());
+        cmd.Parameters.AddWithValue("$url", url);
+        cmd.Parameters.AddWithValue("$tok", protectedTok);
+        cmd.Parameters.AddWithValue("$ins", req.InsecureTls ? 1 : 0);
+        cmd.Parameters.AddWithValue("$created", now);
+        cmd.ExecuteNonQuery();
+        return GetProxyById(id)!;
+    }
+
+    public List<ProxyServerDto> ListProxyServers()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, base_url, insecure_tls, status, os_arch, version,
+                   vddk_available, transport_modes_json, last_error, last_checked_utc, created_utc
+            FROM proxy_servers ORDER BY LOWER(name);
+            """;
+        using var r = cmd.ExecuteReader();
+        var list = new List<ProxyServerDto>();
+        while (r.Read()) list.Add(ReadProxyDto(r));
+        return list;
+    }
+
+    public ProxyServerDto? GetProxyById(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, base_url, insecure_tls, status, os_arch, version,
+                   vddk_available, transport_modes_json, last_error, last_checked_utc, created_utc
+            FROM proxy_servers WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? ReadProxyDto(r) : null;
+    }
+
+    public ProxySecretRecord? GetProxySecret(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, name, base_url, protected_token, insecure_tls FROM proxy_servers WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new ProxySecretRecord(
+            Id: r.GetString(0),
+            Name: r.GetString(1),
+            BaseUrl: r.GetString(2),
+            PlainToken: _protector.Unprotect(r.GetString(3)),
+            InsecureTls: r.GetInt64(4) == 1
+        );
+    }
+
+    public void SaveProxyHealth(string id, ProxyHealthResponse health)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        var modesJson = JsonSerializer.Serialize(health.TransportModes ?? []);
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE proxy_servers
+            SET status = 'Online',
+                os_arch = $oa,
+                version = $ver,
+                vddk_available = $vddk,
+                transport_modes_json = $modes,
+                last_error = NULL,
+                last_checked_utc = $chk
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$oa", $"{health.Os}/{health.Arch}");
+        cmd.Parameters.AddWithValue("$ver", health.Version ?? "");
+        cmd.Parameters.AddWithValue("$vddk", health.VddkAvailable ? 1 : 0);
+        cmd.Parameters.AddWithValue("$modes", modesJson);
+        cmd.Parameters.AddWithValue("$chk", now);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void SaveProxyError(string id, string error)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE proxy_servers
+            SET status = 'Offline',
+                last_error = $err,
+                last_checked_utc = $chk
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$err", error);
+        cmd.Parameters.AddWithValue("$chk", now);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool DeleteProxyServer(string id)
+    {
+        using var conn = OpenConnection();
+        using (var clear = conn.CreateCommand())
+        {
+            clear.CommandText = "UPDATE hypervisor_targets SET proxy_id = NULL WHERE proxy_id = $id;";
+            clear.Parameters.AddWithValue("$id", id);
+            clear.ExecuteNonQuery();
+        }
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM proxy_servers WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    private static ProxyServerDto ReadProxyDto(SqliteDataReader r) => new(
+        Id: r.GetString(0),
+        Name: r.GetString(1),
+        BaseUrl: r.GetString(2),
+        InsecureTls: r.GetInt64(3) == 1,
+        Status: r.GetString(4),
+        OsArch: r.IsDBNull(5) ? null : r.GetString(5),
+        Version: r.IsDBNull(6) ? null : r.GetString(6),
+        VddkAvailable: r.GetInt64(7) == 1,
+        TransportModes: JsonSerializer.Deserialize<List<string>>(r.GetString(8)) ?? [],
+        LastError: r.IsDBNull(9) ? null : r.GetString(9),
+        LastCheckedUtc: r.IsDBNull(10) ? null : r.GetString(10),
+        CreatedUtc: r.GetString(11)
     );
 
     // === Repositories & Backup Jobs ===
