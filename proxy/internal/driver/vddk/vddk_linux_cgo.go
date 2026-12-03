@@ -37,12 +37,13 @@ func Available() bool {
 
 // SupportedTransports returns the VDDK transport modes enabled on this Linux proxy.
 func SupportedTransports() []string {
-	return []string{"vddk-nbdssl", "vddk-nbd", "vddk-hotadd"}
+	return []string{"vddk-san", "vddk-hotadd", "vddk-nbdssl", "vddk-nbd"}
 }
 
 type cgoDisk struct {
-	conn   C.VixDiskLibConnection
-	handle C.VixDiskLibHandle
+	conn      C.VixDiskLibConnection
+	handle    C.VixDiskLibHandle
+	transport string
 }
 
 // Open connects to ESXi/vCenter via VDDK and opens the specified snapshot VMDK read-only.
@@ -71,7 +72,7 @@ func Open(_ context.Context, cfg Config) (DiskReader, error) {
 	cThumb := C.CString(cfg.Thumbprint)
 	cVM := C.CString("moref=" + cfg.VMMoRef)
 	cSnap := C.CString(cfg.SnapshotMoRef)
-	cMode := C.CString(modeOrDefault(cfg.TransportMode))
+	cMode := C.CString(ResolveTransportChain(cfg.TransportMode))
 	cDisk := C.CString(cfg.DiskVMDKPath)
 	defer func() {
 		C.free(unsafe.Pointer(cHost))
@@ -104,8 +105,17 @@ func Open(_ context.Context, cfg Config) (DiskReader, error) {
 		return nil, fmt.Errorf("VixDiskLib_Open(%s) failed: code=%d", cfg.DiskVMDKPath, verr)
 	}
 
-	return &cgoDisk{conn: conn, handle: handle}, nil
+	activeMode := ResolveTransportChain(cfg.TransportMode)
+	if cActive := C.VixDiskLib_GetTransportMode(handle); cActive != nil {
+		if s := C.GoString(cActive); s != "" {
+			activeMode = s
+		}
+	}
+
+	return &cgoDisk{conn: conn, handle: handle, transport: activeMode}, nil
 }
+
+func (d *cgoDisk) ActiveTransport() string { return d.transport }
 
 func (d *cgoDisk) OpenRange(ctx context.Context, offset, length int64) (io.ReadCloser, error) {
 	return &vddkRangeReader{
@@ -161,12 +171,3 @@ func (r *vddkRangeReader) Read(p []byte) (int, error) {
 }
 
 func (r *vddkRangeReader) Close() error { return nil }
-
-func modeOrDefault(m string) string {
-	switch m {
-	case "nbd", "nbdssl", "hotadd", "san":
-		return m
-	default:
-		return "nbdssl:nbd"
-	}
-}

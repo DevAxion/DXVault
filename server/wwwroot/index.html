@@ -784,6 +784,15 @@
           </select>
         </label>
         <label>
+          <span>Storage Transport (VMware / VDDK)</span>
+          <select id="bTransport">
+            <option value="auto">Avtomatik (Direct SAN &rarr; HotAdd &rarr; NBDSSL)</option>
+            <option value="san">Direct SAN Access (FC / iSCSI LUN)</option>
+            <option value="hotadd">HotAdd (Virtual Appliance Proxy)</option>
+            <option value="nbdssl">NBDSSL / LAN (Şifrəli)</option>
+          </select>
+        </label>
+        <label>
           <span>Proxy Server (Bu target-i hansı proxy idarə etsin?)</span>
           <select id="fProxyId">
             <option value="">Lokal Proxy (Bu server)</option>
@@ -932,6 +941,15 @@
             </select>
           </label>
         </div>
+        <label id="sTransportWrap">
+          <span>Storage Transport (VMware / VDDK)</span>
+          <select id="sTransport">
+            <option value="auto">Avtomatik (Direct SAN &rarr; HotAdd &rarr; NBDSSL)</option>
+            <option value="san">Direct SAN Access (FC / iSCSI LUN)</option>
+            <option value="hotadd">HotAdd (Virtual Appliance Proxy)</option>
+            <option value="nbdssl">NBDSSL / LAN (Şifrəli)</option>
+          </select>
+        </label>
         <label class="checkbox">
           <input type="checkbox" id="sAutoCloudSync" />
           <span>Backup bitdikdən sonra Bulud / 2-ci Disk kopyasını (Sync) avtomatik işlət</span>
@@ -942,6 +960,7 @@
             <select id="sType">
               <option value="daily">Hər gün müəyyən saatda</option>
               <option value="interval">Hər N saatdan bir</option>
+              <option value="cdp">Near-CDP (Saniyəlik RPO — Fasiləsiz)</option>
             </select>
           </label>
           <label id="sDailyWrap">
@@ -951,6 +970,16 @@
           <label id="sIntervalWrap" class="hidden">
             <span>İnterval (saat)</span>
             <input type="text" id="sIntervalHours" value="6" placeholder="6" />
+          </label>
+          <label id="sCdpWrap" class="hidden">
+            <span>CDP RPO İntervalı (Saniyə)</span>
+            <select id="sRpoSeconds">
+              <option value="15">15 saniyə (Ultra RPO)</option>
+              <option value="30">30 saniyə</option>
+              <option value="60" selected>60 saniyə (1 dəqiqə)</option>
+              <option value="120">120 saniyə (2 dəqiqə)</option>
+              <option value="300">300 saniyə (5 dəqiqə)</option>
+            </select>
           </label>
         </div>
         <div class="grid-2">

@@ -57,6 +57,14 @@ public sealed class BackupExecutionService
             "auto" => "auto",
             _ => "cbt"
         };
+        var transport = req.Transport?.ToLowerInvariant() switch
+        {
+            "san" => "san",
+            "hotadd" => "hotadd",
+            "nbdssl" => "nbdssl",
+            "nbd" => "nbd",
+            _ => "auto"
+        };
         var job = _db.CreateBackupJob(target.Id, target.Name, vm.MoRef, vm.Name, repo.Id, repo.Name, mode);
         var state = new ActiveJobState { TargetId = target.Id, VmMoRef = vm.MoRef };
         _active[job.Id] = state;
@@ -65,8 +73,8 @@ public sealed class BackupExecutionService
         {
             try
             {
-                _logger.LogInformation("Starting backup job {JobId} for VM {VmName} -> {RepoName}",
-                    job.Id, vm.Name, repo.Name);
+                _logger.LogInformation("Starting backup job {JobId} for VM {VmName} -> {RepoName} (transport={Transport})",
+                    job.Id, vm.Name, repo.Name, transport);
 
                 await using var repoLock = await _repoLocks.AcquireAsync(repo.Path, CancellationToken.None);
                 var result = await _proxy.RunBackupControlledAsync(
@@ -82,7 +90,8 @@ public sealed class BackupExecutionService
                         state.Handle = handle;
                         if (state.CancelRequested) _ = handle.SendCommandAsync("cancel");
                     },
-                    CancellationToken.None);
+                    CancellationToken.None,
+                    transport);
 
                 _db.CompleteBackupJobSuccess(job.Id, result);
                 _logger.LogInformation("Backup job {JobId} succeeded: backupId={BackupId}",

@@ -735,19 +735,24 @@ function renderSchedules() {
   const body = $("schedulesBody");
   $("schedulesEmpty").classList.toggle("hidden", state.schedules.length > 0);
   body.innerHTML = state.schedules.map((s) => {
-    const schedDesc = s.scheduleType === "interval"
+    const schedDesc = s.scheduleType === "cdp"
+      ? `<span class="badge badge-ok">CDP</span> Hər ${s.rpoSeconds || 60} san`
+      : s.scheduleType === "interval"
       ? `Hər ${s.intervalHours} saat`
       : `Hər gün ${esc(s.runTimeLocal)}`;
     const badge = s.enabled
       ? `<span class="badge badge-ok">Aktiv</span>`
       : `<span class="badge badge-muted">Dayandırılıb</span>`;
     const kindBadge = s.sourceKind === "agent" ? `<span class="badge badge-ok">Agent</span> ` : "";
+    const transBadge = (!s.sourceKind || s.sourceKind === "vm") && s.transport && s.transport !== "auto"
+      ? `<span class="badge badge-muted">${esc(s.transport.toUpperCase())}</span>`
+      : "";
     const syncBadge = s.autoCloudSync ? `<span class="badge badge-ok" title="Backup sonrası Bulud/Disk Sync">Auto-Sync</span>` : "";
     return `
       <tr>
         <td><div class="status-stack"><strong>${esc(s.name)}</strong> ${kindBadge}</div></td>
         <td><div class="cell-title">${esc(s.vmName)}</div><div class="cell-sub" title="${esc(s.targetName)}">${esc(s.targetName)}</div></td>
-        <td><div class="status-stack"><span class="nowrap">${esc(s.repositoryName)}</span> <span class="badge badge-muted">${esc(s.mode)}</span> ${syncBadge}</div></td>
+        <td><div class="status-stack"><span class="nowrap">${esc(s.repositoryName)}</span> <span class="badge badge-muted">${esc(s.mode)}</span> ${transBadge} ${syncBadge}</div></td>
         <td><span class="nowrap">${schedDesc}</span></td>
         <td><code>L:${s.keepLast} D:${s.keepDaily} W:${s.keepWeekly} M:${s.keepMonthly}</code></td>
         <td><span class="nowrap" title="${esc(formatTimeFull(s.nextRunUtc))}">${formatTime(s.nextRunUtc)}</span></td>
@@ -1091,6 +1096,7 @@ function toggleScheduleSourceUI() {
   const isAgent = $("sSourceKind").value === "agent";
   $("sVmWrap").classList.toggle("hidden", isAgent);
   $("sVmModeWrap").classList.toggle("hidden", isAgent);
+  if ($("sTransportWrap")) $("sTransportWrap").classList.toggle("hidden", isAgent);
   $("sAgentWrap").classList.toggle("hidden", !isAgent);
   const isPath = isAgent && $("sAgentScope").value === "path";
   $("sAgentPathWrap").classList.toggle("hidden", !isPath);
@@ -1098,9 +1104,13 @@ function toggleScheduleSourceUI() {
 }
 
 function syncScheduleTimingUI() {
-  const isInt = $("sType").value === "interval";
-  $("sIntervalWrap").classList.toggle("hidden", !isInt);
-  $("sDailyWrap").classList.toggle("hidden", isInt);
+  const typ = $("sType").value;
+  $("sIntervalWrap").classList.toggle("hidden", typ !== "interval");
+  $("sDailyWrap").classList.toggle("hidden", typ !== "daily");
+  if ($("sCdpWrap")) $("sCdpWrap").classList.toggle("hidden", typ !== "cdp");
+  if (typ === "cdp" && !$("sEditId").value && $("sKeepLast").value === "3") {
+    $("sKeepLast").value = "24";
+  }
 }
 
 async function openScheduleModal(existing = null) {
@@ -1141,10 +1151,12 @@ async function openScheduleModal(existing = null) {
       }
       $("sVmKey").value = vmVal;
       $("sMode").value = existing.mode || "cbt";
+      if ($("sTransport")) $("sTransport").value = existing.transport || "auto";
     }
     $("sRepoId").value = existing.repositoryId;
     $("sAutoCloudSync").checked = Boolean(existing.autoCloudSync);
-    $("sType").value = existing.scheduleType === "interval" ? "interval" : "daily";
+    $("sType").value = existing.scheduleType === "cdp" ? "cdp" : (existing.scheduleType === "interval" ? "interval" : "daily");
+    if ($("sRpoSeconds")) $("sRpoSeconds").value = String(existing.rpoSeconds || 60);
     $("sRunTime").value = existing.runTimeLocal || "02:00";
     $("sIntervalHours").value = String(existing.intervalHours || 6);
     $("sKeepLast").value = String(existing.keepLast ?? 3);
@@ -1160,8 +1172,10 @@ async function openScheduleModal(existing = null) {
     $("sAgentScope").value = "system";
     $("sSourcePath").value = "";
     $("sUseSnapshot").checked = true;
+    if ($("sTransport")) $("sTransport").value = "auto";
     $("sAutoCloudSync").checked = state.cloudTargets.length > 0;
     $("sType").value = "daily";
+    if ($("sRpoSeconds")) $("sRpoSeconds").value = "60";
     $("sRunTime").value = "02:00";
     $("sIntervalHours").value = "6";
     $("sKeepLast").value = "3";
@@ -1500,6 +1514,7 @@ $("backupForm").addEventListener("submit", async (e) => {
       repositoryId: $("bRepoId").value,
       quiesce: $("bQuiesce").checked,
       mode: $("bMode").value,
+      transport: $("bTransport")?.value || "auto",
     };
     await api("/api/backups/start", { method: "POST", body: JSON.stringify(payload) });
     closeModal("backupModal");
@@ -1920,6 +1935,8 @@ $("scheduleForm").addEventListener("submit", async (e) => {
       autoCloudSync: $("sAutoCloudSync").checked,
       scheduleType: $("sType").value,
       intervalHours: intOr($("sIntervalHours").value, 6),
+      rpoSeconds: intOr($("sRpoSeconds")?.value || "60", 60),
+      transport: $("sTransport")?.value || "auto",
       runTimeLocal: $("sRunTime").value.trim() || "02:00",
       keepLast: intOr($("sKeepLast").value, 3),
       keepDaily: intOr($("sKeepDaily").value, 0),

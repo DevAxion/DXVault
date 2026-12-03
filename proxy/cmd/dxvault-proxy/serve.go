@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -181,6 +182,9 @@ func (d *proxyDaemon) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if vddk.Available() {
 		modes = append(vddk.SupportedTransports(), modes...)
 	}
+	if hasSanFabricOnLinux() {
+		modes = append(modes, "san-lun-visible")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          "ok",
 		"version":         version,
@@ -189,6 +193,19 @@ func (d *proxyDaemon) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"vddk_available":  vddk.Available(),
 		"transport_modes": modes,
 	})
+}
+
+func hasSanFabricOnLinux() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if ents, err := os.ReadDir("/sys/class/fc_host"); err == nil && len(ents) > 0 {
+		return true
+	}
+	if matches, err := filepath.Glob("/dev/mapper/mpath*"); err == nil && len(matches) > 0 {
+		return true
+	}
+	return false
 }
 
 type targetReq struct {
@@ -524,6 +541,7 @@ type startBackupReq struct {
 	RepoPath   string `json:"repo_path"`
 	Passphrase string `json:"passphrase"`
 	Mode       string `json:"mode"`
+	Transport  string `json:"transport,omitempty"`
 	Quiesce    bool   `json:"quiesce"`
 }
 
@@ -561,6 +579,9 @@ func (d *proxyDaemon) handleBackupStart(w http.ResponseWriter, r *http.Request) 
 	}
 	if strings.TrimSpace(req.Driver) != "" {
 		args = append(args, "--driver", req.Driver)
+	}
+	if strings.TrimSpace(req.Transport) != "" {
+		args = append(args, "--transport", req.Transport)
 	}
 
 	cmd := exec.Command(exe, args...)

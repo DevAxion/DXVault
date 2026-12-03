@@ -25,7 +25,8 @@ public interface IProxyRunner
         string mode,
         Action<ProxyProgressUpdate> onProgress,
         Action<IProxyJobHandle> onStarted,
-        CancellationToken ct);
+        CancellationToken ct,
+        string transport = "auto");
     Task<ProxyBackupResult> RunAgentBackupControlledAsync(
         GuestAgentSecretRecord agent,
         string scope,
@@ -135,7 +136,8 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         string mode,
         Action<ProxyProgressUpdate> onProgress,
         Action<IProxyJobHandle> onStarted,
-        CancellationToken ct)
+        CancellationToken ct,
+        string transport = "auto")
     {
         if (!File.Exists(_proxyBinaryPath))
         {
@@ -165,6 +167,8 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         psi.ArgumentList.Add(repoPath);
         psi.ArgumentList.Add("--mode");
         psi.ArgumentList.Add(string.IsNullOrWhiteSpace(mode) ? "cbt" : mode);
+        psi.ArgumentList.Add("--transport");
+        psi.ArgumentList.Add(string.IsNullOrWhiteSpace(transport) ? "auto" : transport);
         psi.ArgumentList.Add("--timeout");
         psi.ArgumentList.Add("180m");
         if (target.InsecureTls) psi.ArgumentList.Add("--insecure");

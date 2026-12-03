@@ -88,7 +88,8 @@ public sealed class RemoteProxyClient
         string mode,
         Action<ProxyProgressUpdate> onProgress,
         Action<IProxyJobHandle> onStarted,
-        CancellationToken ct)
+        CancellationToken ct,
+        string transport = "auto")
     {
         using var client = CreateHttpClient(proxy, TimeSpan.FromMinutes(185));
         var startBody = JsonContent(new
@@ -102,6 +103,7 @@ public sealed class RemoteProxyClient
             repo_path = repoPath,
             passphrase = repoPassphrase,
             mode,
+            transport = string.IsNullOrWhiteSpace(transport) ? "auto" : transport,
             quiesce
         });
         using var startRes = await client.PostAsync($"{proxy.BaseUrl}/v1/backup/start", startBody, ct);
@@ -236,10 +238,11 @@ public sealed class RoutingProxyRunner(
         string mode,
         Action<ProxyProgressUpdate> onProgress,
         Action<IProxyJobHandle> onStarted,
-        CancellationToken ct) =>
+        CancellationToken ct,
+        string transport = "auto") =>
         ResolveRemoteProxy(target) is { } p
-            ? remote.RunBackupControlledAsync(p, target, vmMoRef, repoPath, repoPassphrase, quiesce, mode, onProgress, onStarted, ct)
-            : local.RunBackupControlledAsync(target, vmMoRef, repoPath, repoPassphrase, quiesce, mode, onProgress, onStarted, ct);
+            ? remote.RunBackupControlledAsync(p, target, vmMoRef, repoPath, repoPassphrase, quiesce, mode, onProgress, onStarted, ct, transport)
+            : local.RunBackupControlledAsync(target, vmMoRef, repoPath, repoPassphrase, quiesce, mode, onProgress, onStarted, ct, transport);
 
     public Task<ProxyBackupResult> RunAgentBackupControlledAsync(
         GuestAgentSecretRecord agent,

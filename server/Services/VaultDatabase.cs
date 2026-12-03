@@ -318,6 +318,8 @@ public sealed class VaultDatabase
         EnsureColumn(conn, "backup_schedules", "source_path", "TEXT");
         EnsureColumn(conn, "backup_schedules", "use_snapshot", "INTEGER NOT NULL DEFAULT 1");
         EnsureColumn(conn, "backup_schedules", "auto_cloud_sync", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "backup_schedules", "rpo_seconds", "INTEGER NOT NULL DEFAULT 60");
+        EnsureColumn(conn, "backup_schedules", "transport", "TEXT NOT NULL DEFAULT 'auto'");
         EnsureColumn(conn, "app_users", "role", "TEXT NOT NULL DEFAULT 'Admin'");
 
         // Any job left Running/Paused/Cancelling after a server restart is no longer alive.
@@ -1329,6 +1331,20 @@ public sealed class VaultDatabase
 
     private static void BindScheduleMutationParams(SqliteCommand cmd, ScheduleCreateRequest req, ResolvedScheduleSource src, DateTime nextRun)
     {
+        var schedType = req.ScheduleType?.Trim().ToLowerInvariant() switch
+        {
+            "interval" => "interval",
+            "cdp" => "cdp",
+            _ => "daily"
+        };
+        var transport = req.Transport?.Trim().ToLowerInvariant() switch
+        {
+            "san" => "san",
+            "hotadd" => "hotadd",
+            "nbdssl" => "nbdssl",
+            "nbd" => "nbd",
+            _ => "auto"
+        };
         cmd.Parameters.AddWithValue("$name", req.Name.Trim());
         cmd.Parameters.AddWithValue("$tid", src.TargetId);
         cmd.Parameters.AddWithValue("$tname", src.TargetName);
@@ -1338,7 +1354,7 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$rname", src.Repo.Name);
         cmd.Parameters.AddWithValue("$mode", src.Mode);
         cmd.Parameters.AddWithValue("$q", req.Quiesce ? 1 : 0);
-        cmd.Parameters.AddWithValue("$stype", req.ScheduleType == "interval" ? "interval" : "daily");
+        cmd.Parameters.AddWithValue("$stype", schedType);
         cmd.Parameters.AddWithValue("$ihours", Math.Max(1, req.IntervalHours));
         cmd.Parameters.AddWithValue("$rtime", string.IsNullOrWhiteSpace(req.RunTimeLocal) ? "02:00" : req.RunTimeLocal.Trim());
         cmd.Parameters.AddWithValue("$kl", Math.Max(1, req.KeepLast));
@@ -1351,6 +1367,8 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$spath", string.IsNullOrWhiteSpace(req.SourcePath) ? DBNull.Value : req.SourcePath.Trim());
         cmd.Parameters.AddWithValue("$usnap", req.UseSnapshot ? 1 : 0);
         cmd.Parameters.AddWithValue("$acs", req.AutoCloudSync ? 1 : 0);
+        cmd.Parameters.AddWithValue("$rpo", Math.Clamp(req.RpoSeconds, 15, 3600));
+        cmd.Parameters.AddWithValue("$trans", transport);
     }
 
     public ScheduleDto CreateSchedule(ScheduleCreateRequest req)
@@ -1358,7 +1376,7 @@ public sealed class VaultDatabase
         var src = ResolveScheduleSource(req);
         var id = Guid.NewGuid().ToString("N");
         var now = DateTime.UtcNow;
-        var nextRun = ComputeNextRunUtc(req.ScheduleType, req.IntervalHours, req.RunTimeLocal, now);
+        var nextRun = ComputeNextRunUtc(req.ScheduleType, req.IntervalHours, req.RunTimeLocal, now, req.RpoSeconds);
 
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
@@ -1367,12 +1385,12 @@ public sealed class VaultDatabase
                 id, name, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
                 mode, quiesce, schedule_type, interval_hours, run_time_local,
                 keep_last, keep_daily, keep_weekly, keep_monthly, enabled, next_run_utc, created_utc,
-                source_kind, source_path, use_snapshot, auto_cloud_sync
+                source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport
             ) VALUES (
                 $id, $name, $tid, $tname, $vref, $vname, $rid, $rname,
                 $mode, $q, $stype, $ihours, $rtime,
                 $kl, $kd, $kw, $km, $en, $next, $created,
-                $skind, $spath, $usnap, $acs
+                $skind, $spath, $usnap, $acs, $rpo, $trans
             );
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -1388,7 +1406,7 @@ public sealed class VaultDatabase
         if (GetScheduleById(id) is null) return null;
 
         var src = ResolveScheduleSource(req);
-        var nextRun = ComputeNextRunUtc(req.ScheduleType, req.IntervalHours, req.RunTimeLocal, DateTime.UtcNow);
+        var nextRun = ComputeNextRunUtc(req.ScheduleType, req.IntervalHours, req.RunTimeLocal, DateTime.UtcNow, req.RpoSeconds);
 
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
@@ -1415,7 +1433,9 @@ public sealed class VaultDatabase
                 source_kind = $skind,
                 source_path = $spath,
                 use_snapshot = $usnap,
-                auto_cloud_sync = $acs
+                auto_cloud_sync = $acs,
+                rpo_seconds = $rpo,
+                transport = $trans
             WHERE id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -1434,7 +1454,7 @@ public sealed class VaultDatabase
                    mode, quiesce, schedule_type, interval_hours, run_time_local,
                    keep_last, keep_daily, keep_weekly, keep_monthly, enabled,
                    last_run_utc, next_run_utc, created_utc,
-                   source_kind, source_path, use_snapshot, auto_cloud_sync
+                   source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport
             FROM backup_schedules
             ORDER BY LOWER(name);
             """;
@@ -1453,7 +1473,7 @@ public sealed class VaultDatabase
                    mode, quiesce, schedule_type, interval_hours, run_time_local,
                    keep_last, keep_daily, keep_weekly, keep_monthly, enabled,
                    last_run_utc, next_run_utc, created_utc,
-                   source_kind, source_path, use_snapshot, auto_cloud_sync
+                   source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport
             FROM backup_schedules WHERE id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -1488,7 +1508,7 @@ public sealed class VaultDatabase
 
     public void MarkScheduleExecuted(ScheduleDto s, DateTime utcNow)
     {
-        var next = ComputeNextRunUtc(s.ScheduleType, s.IntervalHours, s.RunTimeLocal, utcNow);
+        var next = ComputeNextRunUtc(s.ScheduleType, s.IntervalHours, s.RunTimeLocal, utcNow, s.RpoSeconds);
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "UPDATE backup_schedules SET last_run_utc = $last, next_run_utc = $next WHERE id = $id;";
@@ -1498,8 +1518,12 @@ public sealed class VaultDatabase
         cmd.ExecuteNonQuery();
     }
 
-    public static DateTime ComputeNextRunUtc(string scheduleType, int intervalHours, string runTimeLocal, DateTime fromUtc)
+    public static DateTime ComputeNextRunUtc(string scheduleType, int intervalHours, string runTimeLocal, DateTime fromUtc, int rpoSeconds = 60)
     {
+        if (string.Equals(scheduleType, "cdp", StringComparison.OrdinalIgnoreCase))
+        {
+            return fromUtc.AddSeconds(Math.Clamp(rpoSeconds, 15, 3600));
+        }
         if (string.Equals(scheduleType, "interval", StringComparison.OrdinalIgnoreCase))
         {
             return fromUtc.AddHours(Math.Max(1, intervalHours));
@@ -1543,7 +1567,9 @@ public sealed class VaultDatabase
         SourceKind: r.GetString(21),
         SourcePath: r.IsDBNull(22) ? null : r.GetString(22),
         UseSnapshot: r.GetInt64(23) == 1,
-        AutoCloudSync: r.GetInt64(24) == 1
+        AutoCloudSync: r.GetInt64(24) == 1,
+        RpoSeconds: r.IsDBNull(25) ? 60 : r.GetInt32(25),
+        Transport: r.IsDBNull(26) ? "auto" : r.GetString(26)
     );
 
     // === In-Guest Agents ===

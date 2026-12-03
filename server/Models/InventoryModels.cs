@@ -174,7 +174,8 @@ public sealed record StartBackupRequest(
     string VmMoRef,
     string RepositoryId,
     bool Quiesce = false,
-    string Mode = "cbt"
+    string Mode = "cbt",
+    string Transport = "auto"
 );
 
 public sealed record RestoreRequest(
@@ -300,7 +301,9 @@ public sealed record ScheduleCreateRequest(
     string SourceKind = "vm",
     string? SourcePath = null,
     bool UseSnapshot = true,
-    bool AutoCloudSync = false
+    bool AutoCloudSync = false,
+    int RpoSeconds = 60,
+    string Transport = "auto"
 );
 
 public sealed record ScheduleDto(
@@ -328,7 +331,9 @@ public sealed record ScheduleDto(
     string SourceKind = "vm",
     string? SourcePath = null,
     bool UseSnapshot = true,
-    bool AutoCloudSync = false
+    bool AutoCloudSync = false,
+    int RpoSeconds = 60,
+    string Transport = "auto"
 );
 
 // === Direct ESXi Restore ===

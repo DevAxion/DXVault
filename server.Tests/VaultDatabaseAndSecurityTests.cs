@@ -368,6 +368,50 @@ public sealed class VaultDatabaseAndSecurityTests : IDisposable
         Assert.Equal(0, rem);
     }
 
+    [Fact]
+    public void VaultDatabase_CdpScheduleComputesSecondsRpoAndPersistsTransport()
+    {
+        var anchor = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(anchor.AddSeconds(15), VaultDatabase.ComputeNextRunUtc("cdp", 1, "02:00", anchor, 5));
+        Assert.Equal(anchor.AddSeconds(30), VaultDatabase.ComputeNextRunUtc("cdp", 1, "02:00", anchor, 30));
+        Assert.Equal(anchor.AddSeconds(3600), VaultDatabase.ComputeNextRunUtc("cdp", 1, "02:00", anchor, 9999));
+
+        var db = CreateTempDb();
+        var agent = db.CreateGuestAgent(new GuestAgentCreateRequest("FS01", "https://10.0.0.10:8444", "tok", true));
+        var repo = db.CreateRepository("Repo1", Path.Combine(_tempDir, "r1"), "Pass!1");
+
+        var created = db.CreateSchedule(new ScheduleCreateRequest(
+            Name: "FS01-CDP",
+            TargetId: agent.Id,
+            VmMoRef: null,
+            RepositoryId: repo.Id,
+            Mode: "system",
+            Quiesce: false,
+            ScheduleType: "cdp",
+            IntervalHours: 1,
+            RunTimeLocal: "02:00",
+            KeepLast: 24,
+            KeepDaily: 7,
+            KeepWeekly: 4,
+            KeepMonthly: 6,
+            Enabled: true,
+            SourceKind: "agent",
+            SourcePath: null,
+            UseSnapshot: true,
+            AutoCloudSync: false,
+            RpoSeconds: 30,
+            Transport: "san"));
+
+        Assert.Equal("cdp", created.ScheduleType);
+        Assert.Equal(30, created.RpoSeconds);
+        Assert.Equal("san", created.Transport);
+
+        var loaded = db.GetScheduleById(created.Id)!;
+        Assert.Equal("cdp", loaded.ScheduleType);
+        Assert.Equal(30, loaded.RpoSeconds);
+        Assert.Equal("san", loaded.Transport);
+    }
+
     private static string ComputeCurrentTotp(string base32)
     {
         const string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

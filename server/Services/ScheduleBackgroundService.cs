@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using DXVault.Server.Models;
 
 namespace DXVault.Server.Services;
@@ -10,6 +11,7 @@ public sealed class ScheduleBackgroundService : BackgroundService
     private readonly IProxyRunner _proxy;
     private readonly RepositoryLockService _repoLocks;
     private readonly ILogger<ScheduleBackgroundService> _logger;
+    private readonly ConcurrentDictionary<string, byte> _inFlightSchedules = new();
 
     public ScheduleBackgroundService(
         VaultDatabase db,
@@ -37,6 +39,8 @@ public sealed class ScheduleBackgroundService : BackgroundService
                 var due = _db.GetDueSchedules(now);
                 foreach (var sched in due)
                 {
+                    if (_inFlightSchedules.ContainsKey(sched.Id))
+                        continue;
                     await TriggerScheduleAsync(sched, now, stoppingToken);
                 }
             }
@@ -49,54 +53,78 @@ public sealed class ScheduleBackgroundService : BackgroundService
                 _logger.LogError(ex, "Scheduler tick error");
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
+            await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
         }
     }
 
     public async Task<BackupJobDto> TriggerScheduleAsync(ScheduleDto sched, DateTime utcNow, CancellationToken ct)
     {
-        _db.MarkScheduleExecuted(sched, utcNow);
-
-        BackupJobDto job = string.Equals(sched.SourceKind, "agent", StringComparison.OrdinalIgnoreCase)
-            ? await _agents.StartBackupAsync(sched.TargetId, new AgentBackupStartRequest(
-                Scope: sched.Mode,
-                SourcePath: sched.SourcePath,
-                RepositoryId: sched.RepositoryId,
-                UseSnapshot: sched.UseSnapshot
-            ), ct)
-            : _backups.StartBackup(new StartBackupRequest(
-                TargetId: sched.TargetId,
-                VmMoRef: sched.VmMoRef,
-                RepositoryId: sched.RepositoryId,
-                Quiesce: sched.Quiesce,
-                Mode: sched.Mode
-            ));
-
-        // Watch job completion in background, then apply GFS retention + GC + optional Auto Cloud Sync.
-        _ = Task.Run(async () =>
+        if (!_inFlightSchedules.TryAdd(sched.Id, 0))
         {
-            while (true)
-            {
-                await Task.Delay(TimeSpan.FromSeconds(5));
-                var current = _db.GetBackupJob(job.Id);
-                if (current is null) return;
-                if (current.Status is "Succeeded")
-                {
-                    await ApplyScheduleRetentionAsync(sched, current.VmMoRef, CancellationToken.None);
-                    if (sched.AutoCloudSync)
-                    {
-                        await RunScheduleCloudSyncAsync(sched, CancellationToken.None);
-                    }
-                    return;
-                }
-                if (current.Status is "Failed" or "Cancelled" or "Interrupted")
-                {
-                    return;
-                }
-            }
-        });
+            throw new InvalidOperationException($"Plan '{sched.Name}' üçün əvvəlki backup hələ davam edir.");
+        }
 
-        return job;
+        try
+        {
+            _db.MarkScheduleExecuted(sched, utcNow);
+
+            BackupJobDto job = string.Equals(sched.SourceKind, "agent", StringComparison.OrdinalIgnoreCase)
+                ? await _agents.StartBackupAsync(sched.TargetId, new AgentBackupStartRequest(
+                    Scope: sched.Mode,
+                    SourcePath: sched.SourcePath,
+                    RepositoryId: sched.RepositoryId,
+                    UseSnapshot: sched.UseSnapshot
+                ), ct)
+                : _backups.StartBackup(new StartBackupRequest(
+                    TargetId: sched.TargetId,
+                    VmMoRef: sched.VmMoRef,
+                    RepositoryId: sched.RepositoryId,
+                    Quiesce: sched.Quiesce,
+                    Mode: sched.Mode,
+                    Transport: sched.Transport
+                ));
+
+            // Watch job completion in background, then apply GFS retention + GC + optional Auto Cloud Sync.
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    while (true)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(3));
+                        var current = _db.GetBackupJob(job.Id);
+                        if (current is null) return;
+                        if (current.Status is "Succeeded")
+                        {
+                            await ApplyScheduleRetentionAsync(sched, current.VmMoRef, CancellationToken.None);
+                            if (sched.AutoCloudSync)
+                            {
+                                await RunScheduleCloudSyncAsync(sched, CancellationToken.None);
+                            }
+                            return;
+                        }
+                        if (current.Status is "Failed" or "Cancelled" or "Interrupted")
+                        {
+                            return;
+                        }
+                    }
+                }
+                finally
+                {
+                    _inFlightSchedules.TryRemove(sched.Id, out _);
+                    // Refresh next run after CDP job completes so fast RPO interval starts cleanly from finish.
+                    if (string.Equals(sched.ScheduleType, "cdp", StringComparison.OrdinalIgnoreCase))
+                        _db.MarkScheduleExecuted(sched, DateTime.UtcNow);
+                }
+            });
+
+            return job;
+        }
+        catch
+        {
+            _inFlightSchedules.TryRemove(sched.Id, out _);
+            throw;
+        }
     }
 
     public async Task<ProxyRetentionResult?> ApplyScheduleRetentionAsync(ScheduleDto sched, string? vmMoRefOverride, CancellationToken ct)

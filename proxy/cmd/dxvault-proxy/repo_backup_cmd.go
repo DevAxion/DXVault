@@ -108,6 +108,7 @@ func runBackup(args []string) error {
 	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
 	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
 	mode := fs.String("mode", "cbt", "backup mode: cbt, full, ssh, or auto")
+	transport := fs.String("transport", os.Getenv("DXVAULT_TRANSPORT"), "VMware transport: auto (san:hotadd:nbdssl:nbd), san, hotadd, nbdssl, nbd")
 	sshPort := fs.Int("ssh-port", 22, "SSH port for Free ESXi / Proxmox")
 	quiesce := fs.Bool("quiesce", false, "quiesce guest filesystem (requires VMware Tools)")
 	timeout := fs.Duration("timeout", 180*time.Minute, "backup timeout")
@@ -337,7 +338,7 @@ func runBackup(args []string) error {
 	}()
 
 	if useCBT {
-		okCBT, cbtErr := tryCBTBackup(ctx, drv, ctrl, *endpoint, *user, *password, vmInfo, snap, prevCBT, session)
+		okCBT, cbtErr := tryCBTBackup(ctx, drv, ctrl, *endpoint, *user, *password, *transport, vmInfo, snap, prevCBT, session)
 		if cbtErr != nil {
 			return cbtErr
 		}
@@ -495,6 +496,7 @@ func tryCBTBackup(
 	endpoint string,
 	username string,
 	password string,
+	transportMode string,
 	vmInfo driver.VMInfo,
 	snap driver.SnapshotRef,
 	prevCBT *repo.BackupManifest,
@@ -597,8 +599,20 @@ func tryCBTBackup(
 		fmt.Fprintf(os.Stderr, "  -> %s: %d CBT extent(s), %s (changeId=%s)\n",
 			p.disk.Label, len(p.extents), formatBytes(p.totalBytes), p.newChange)
 
+		reqTransport := strings.ToLower(strings.TrimSpace(transportMode))
+		if reqTransport == "" {
+			reqTransport = "auto"
+		}
+		strictSanOrHotAdd := reqTransport == "san" || reqTransport == "hotadd"
+		if strictSanOrHotAdd && !vddk.Available() {
+			return true, fmt.Errorf(
+				"seçilmiş %s transport rejimi üçün Linux Proxy -tags vddk və VMware VDDK SDK (libvixDiskLib.so) ilə qurulmalıdır",
+				strings.ToUpper(reqTransport))
+		}
+
 		var vddkReader vddk.DiskReader
 		if vddk.Available() {
+			chain := vddk.ResolveTransportChain(reqTransport)
 			if vr, vErr := vddk.Open(ctx, vddk.Config{
 				Endpoint:      endpoint,
 				Username:      username,
@@ -606,10 +620,14 @@ func tryCBTBackup(
 				VMMoRef:       vmInfo.MoRef,
 				SnapshotMoRef: snap.MoRef,
 				DiskVMDKPath:  p.disk.FileName,
-				TransportMode: "nbdssl:nbd",
+				TransportMode: chain,
 			}); vErr == nil {
 				vddkReader = vr
-				fmt.Fprintf(os.Stderr, "     Using VDDK transport (nbdssl/nbd) for %s\n", p.disk.Label)
+				fmt.Fprintf(os.Stderr, "     Using VDDK transport (chain=%s, active=%s) for %s\n",
+					chain, vr.ActiveTransport(), p.disk.Label)
+			} else if strictSanOrHotAdd {
+				return true, fmt.Errorf("VMware %s transport açılmadı: %w (SAN LUN zoning / ESXi VM HotAdd proxy yoxlayın)",
+					strings.ToUpper(reqTransport), vErr)
 			} else {
 				fmt.Fprintf(os.Stderr, "     VDDK fallback to Datastore HTTP (%v)\n", vErr)
 			}
