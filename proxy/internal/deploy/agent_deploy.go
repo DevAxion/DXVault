@@ -183,7 +183,7 @@ func deployWindowsService(ctx context.Context, r Runner, spec AgentDeploySpec, h
 	remoteExe := installDir + `\dxvault-agent.exe`
 
 	prepCmd := fmt.Sprintf("powershell -NoProfile -NonInteractive -EncodedCommand %s",
-		encodePSCommand(fmt.Sprintf("New-Item -ItemType Directory -Force -Path %s | Out-Null", psQuote(installDir))))
+		encodePSCommand(fmt.Sprintf("Stop-Service -Name %s -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force -Path %s | Out-Null", psQuote(svcName), psQuote(installDir))))
 	if out, err := r.Run(ctx, prepCmd); err != nil {
 		return AgentDeployResult{}, fmt.Errorf("create Windows agent dir: %w (%s)", err, strings.TrimSpace(out))
 	}
@@ -196,7 +196,9 @@ func deployWindowsService(ctx context.Context, r Runner, spec AgentDeploySpec, h
 
 	ps := fmt.Sprintf(`
 $ErrorActionPreference = 'Stop'
-New-NetFirewallRule -DisplayName "DXVault In-Guest Agent (%d)" -Direction Inbound -Protocol TCP -LocalPort %d -Action Allow -ErrorAction SilentlyContinue | Out-Null
+$ruleName = "DXVault In-Guest Agent (%d)"
+Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Out-Null
+New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Protocol TCP -LocalPort %d -Profile Any -Action Allow | Out-Null
 & %s install-service --listen "0.0.0.0:%d" --token %s --service-name %s
 `, agentPort, agentPort, psQuote(remoteExe), agentPort, psQuote(spec.BearerToken), psQuote(svcName))
 

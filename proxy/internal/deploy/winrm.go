@@ -82,7 +82,8 @@ func DeployOverWinRM(ctx context.Context, spec AgentDeploySpec) (AgentDeployResu
 	remoteExe := installDir + `\dxvault-agent.exe`
 
 	emitDeployProgress(spec.OnProgress, 0, 0, 12)
-	if out, err := client.runPS(ctx, shellID, fmt.Sprintf("New-Item -ItemType Directory -Force -Path %s | Out-Null", psQuote(installDir))); err != nil {
+	prepPS := fmt.Sprintf("Stop-Service -Name %s -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force -Path %s | Out-Null", psQuote(svcName), psQuote(installDir))
+	if out, err := client.runPS(ctx, shellID, prepPS); err != nil {
 		return AgentDeployResult{}, fmt.Errorf("create Windows agent dir over WinRM: %w (%s)", err, strings.TrimSpace(out))
 	}
 
@@ -93,7 +94,9 @@ func DeployOverWinRM(ctx context.Context, spec AgentDeploySpec) (AgentDeployResu
 	emitDeployProgress(spec.OnProgress, 0, 0, 92)
 	ps := fmt.Sprintf(`
 $ErrorActionPreference = 'Stop'
-New-NetFirewallRule -DisplayName "DXVault In-Guest Agent (%d)" -Direction Inbound -Protocol TCP -LocalPort %d -Action Allow -ErrorAction SilentlyContinue | Out-Null
+$ruleName = "DXVault In-Guest Agent (%d)"
+Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Out-Null
+New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Protocol TCP -LocalPort %d -Profile Any -Action Allow | Out-Null
 & %s install-service --listen "0.0.0.0:%d" --token %s --service-name %s
 `, agentPort, agentPort, psQuote(remoteExe), agentPort, psQuote(spec.BearerToken), psQuote(svcName))
 
@@ -207,6 +210,17 @@ func (c *winrmClient) runPS(ctx context.Context, shellID, script string) (string
 }
 
 func (c *winrmClient) runCommand(ctx context.Context, shellID, command string, args ...string) (string, error) {
+	cmdID, err := c.startCommand(ctx, shellID, command, args...)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = c.signalTerminate(context.Background(), shellID, cmdID)
+	}()
+	return c.receiveCommand(ctx, shellID, cmdID)
+}
+
+func (c *winrmClient) startCommand(ctx context.Context, shellID, command string, args ...string) (string, error) {
 	msgID := newUUID()
 	var argXML strings.Builder
 	for _, a := range args {
@@ -245,10 +259,10 @@ func (c *winrmClient) runCommand(ctx context.Context, shellID, command string, a
 	if cmdID == "" {
 		return "", fmt.Errorf("WinRM did not return CommandId: %s", truncateStr(resp, 300))
 	}
-	defer func() {
-		_ = c.signalTerminate(context.Background(), shellID, cmdID)
-	}()
+	return cmdID, nil
+}
 
+func (c *winrmClient) receiveCommand(ctx context.Context, shellID, cmdID string) (string, error) {
 	var outBuf, errBuf bytes.Buffer
 	for {
 		rcvBody := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
@@ -291,6 +305,37 @@ func (c *winrmClient) runCommand(ctx context.Context, shellID, command string, a
 	}
 }
 
+func (c *winrmClient) sendStdin(ctx context.Context, shellID, cmdID string, data []byte, end bool) error {
+	endAttr := ""
+	if end {
+		endAttr = ` End="true"`
+	}
+	b64 := base64.StdEncoding.EncodeToString(data)
+	body := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+            xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing"
+            xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd"
+            xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell">
+  <s:Header>
+    <a:To>%s</a:To>
+    <w:ResourceURI s:mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd</w:ResourceURI>
+    <a:ReplyTo><a:Address s:mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address></a:ReplyTo>
+    <a:Action s:mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Send</a:Action>
+    <w:MaxEnvelopeSize s:mustUnderstand="true">153600</w:MaxEnvelopeSize>
+    <a:MessageID>uuid:%s</a:MessageID>
+    <w:SelectorSet><w:Selector Name="ShellId">%s</w:Selector></w:SelectorSet>
+    <w:OperationTimeout>PT60S</w:OperationTimeout>
+  </s:Header>
+  <s:Body>
+    <rsp:Send>
+      <rsp:Stream Name="stdin" CommandId="%s"%s>%s</rsp:Stream>
+    </rsp:Send>
+  </s:Body>
+</s:Envelope>`, xmlEscape(c.endpoint), newUUID(), xmlEscape(shellID), xmlEscape(cmdID), endAttr, b64)
+	_, err := c.doSOAP(ctx, body)
+	return err
+}
+
 func (c *winrmClient) uploadFileChunked(
 	ctx context.Context,
 	shellID, localPath, remotePath string,
@@ -300,32 +345,53 @@ func (c *winrmClient) uploadFileChunked(
 	if err != nil {
 		return err
 	}
-	if _, err := c.runPS(ctx, shellID, fmt.Sprintf("[IO.File]::WriteAllBytes(%s, [byte[]]::new(0))", psQuote(remotePath))); err != nil {
+
+	// Stream chunks over WS-Man Send stdin into a single short PowerShell process
+	// so command lines stay tiny (<500 chars) and avoid Windows 32 KB CreateProcess limit.
+	ps := fmt.Sprintf(
+		"$in=[Console]::In;$fs=[IO.File]::Create(%s);try{while(($l=$in.ReadLine()) -ne $null){if($l -eq 'DXV_EOF'){break};if($l.Length -gt 0){$b=[Convert]::FromBase64String($l);$fs.Write($b,0,$b.Length)}}}finally{$fs.Dispose()}",
+		psQuote(remotePath),
+	)
+	cmdID, err := c.startCommand(ctx, shellID, "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePSCommand(ps))
+	if err != nil {
 		return err
 	}
+	defer func() {
+		_ = c.signalTerminate(context.Background(), shellID, cmdID)
+	}()
 
-	// Keep each SOAP envelope comfortably under WinRM's 150 KB MaxEnvelopeSize (~48 KB raw -> ~64 KB base64).
-	const chunkSize = 48 * 1024
+	// 36 KB raw -> 48 KB base64 line -> ~65 KB WS-Man Send envelope (well under 150 KB MaxEnvelopeSize).
+	const chunkSize = 36 * 1024
 	total := int64(len(raw))
 	lastEmit := time.Time{}
-	for off := 0; off < len(raw); off += chunkSize {
-		end := min(off+chunkSize, len(raw))
-		b64 := base64.StdEncoding.EncodeToString(raw[off:end])
-		ps := fmt.Sprintf(
-			"$b=[Convert]::FromBase64String('%s');$fs=[IO.File]::Open(%s,[IO.FileMode]::Append);try{$fs.Write($b,0,$b.Length)}finally{$fs.Dispose()}",
-			b64, psQuote(remotePath),
-		)
-		if out, err := c.runPS(ctx, shellID, ps); err != nil {
-			return fmt.Errorf("chunk %d/%d: %w (%s)", off, len(raw), err, out)
+	if len(raw) == 0 {
+		if err := c.sendStdin(ctx, shellID, cmdID, []byte("DXV_EOF\n"), true); err != nil {
+			return err
 		}
-		if onProgress != nil && (time.Since(lastEmit) >= 500*time.Millisecond || end == len(raw)) {
-			lastEmit = time.Now()
-			pct := 15.0
-			if total > 0 {
-				pct = 15.0 + (float64(end)/float64(total))*75.0
+	} else {
+		for off := 0; off < len(raw); off += chunkSize {
+			end := min(off+chunkSize, len(raw))
+			isLast := end == len(raw)
+			line := base64.StdEncoding.EncodeToString(raw[off:end]) + "\n"
+			if isLast {
+				line += "DXV_EOF\n"
 			}
-			onProgress(int64(end), total, pct)
+			if err := c.sendStdin(ctx, shellID, cmdID, []byte(line), isLast); err != nil {
+				return fmt.Errorf("stdin chunk %d/%d: %w", off, len(raw), err)
+			}
+			if onProgress != nil && (time.Since(lastEmit) >= 500*time.Millisecond || isLast) {
+				lastEmit = time.Now()
+				pct := 15.0
+				if total > 0 {
+					pct = 15.0 + (float64(end)/float64(total))*75.0
+				}
+				onProgress(int64(end), total, pct)
+			}
 		}
+	}
+
+	if out, err := c.receiveCommand(ctx, shellID, cmdID); err != nil {
+		return fmt.Errorf("finalize remote write: %w (%s)", err, out)
 	}
 	return nil
 }

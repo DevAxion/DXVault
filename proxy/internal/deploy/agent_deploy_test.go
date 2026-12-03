@@ -110,7 +110,8 @@ func TestDeployOverWinRM_NTLMChallengeAndDeploy(t *testing.T) {
 	var mu sync.Mutex
 	var srvSide *ntlmSession
 	var srvSeq uint32
-	var seenType3, seenCreate, seenCmd, seenDelete bool
+	var seenType3, seenCreate, seenCmd, seenSend, seenDelete bool
+	var stdinCaptured bytes.Buffer
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
@@ -196,6 +197,13 @@ func TestDeployOverWinRM_NTLMChallengeAndDeploy(t *testing.T) {
 		case strings.Contains(body, "windows/shell/Command"):
 			seenCmd = true
 			respXML = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><rsp:CommandResponse xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell"><rsp:CommandId>cmd-456</rsp:CommandId></rsp:CommandResponse></s:Body></s:Envelope>`
+		case strings.Contains(body, "windows/shell/Send"):
+			seenSend = true
+			chunkB64 := extractTagValue(body, "Stream")
+			if decoded, err := base64.StdEncoding.DecodeString(chunkB64); err == nil {
+				stdinCaptured.Write(decoded)
+			}
+			respXML = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><rsp:SendResponse xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell"/></s:Body></s:Envelope>`
 		case strings.Contains(body, "windows/shell/Receive"):
 			outB64 := base64.StdEncoding.EncodeToString([]byte("SERVICE_RUNNING\n"))
 			respXML = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><rsp:ReceiveResponse xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell"><rsp:Stream Name="stdout" CommandId="cmd-456">` + outB64 + `</rsp:Stream><rsp:CommandState CommandId="cmd-456" State="http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Done"><rsp:ExitCode>0</rsp:ExitCode></rsp:CommandState></rsp:ReceiveResponse></s:Body></s:Envelope>`
@@ -257,8 +265,12 @@ func TestDeployOverWinRM_NTLMChallengeAndDeploy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeployOverWinRM failed: %v", err)
 	}
-	if !seenType3 || !seenCreate || !seenCmd || !seenDelete {
-		t.Fatalf("expected NTLM Type3 + Create + Cmd + Delete, got t3=%v create=%v cmd=%v del=%v", seenType3, seenCreate, seenCmd, seenDelete)
+	if !seenType3 || !seenCreate || !seenCmd || !seenSend || !seenDelete {
+		t.Fatalf("expected NTLM Type3 + Create + Cmd + Send + Delete, got t3=%v create=%v cmd=%v send=%v del=%v", seenType3, seenCreate, seenCmd, seenSend, seenDelete)
+	}
+	wantLine := base64.StdEncoding.EncodeToString([]byte("MZ-WIN-BINARY")) + "\nDXV_EOF\n"
+	if stdinCaptured.String() != wantLine {
+		t.Fatalf("unexpected uploaded stdin content: %q want %q", stdinCaptured.String(), wantLine)
 	}
 	if res.Transport != "winrm" || res.ServiceName != "DXVaultAgent" {
 		t.Fatalf("unexpected winrm result: %+v", res)
