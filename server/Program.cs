@@ -894,6 +894,21 @@ api.MapPost("/agents/{id}/restore", async (string id, AgentRestoreRequest req, G
     }
 });
 
+api.MapPost("/agents/{id}/restore/start", (string id, AgentRestoreRequest req, GuestAgentService agentSvc) =>
+{
+    if (string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.BackupId) || string.IsNullOrWhiteSpace(req.OutDir))
+        return Results.BadRequest(new { error = "RepositoryId, BackupId və OutDir vacibdir." });
+    try
+    {
+        var job = agentSvc.StartRestoreToAgent(id, req);
+        return Results.Accepted($"/api/jobs/{job.Id}", job);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
 api.MapPost("/agents/{id}/pitr/archive", async (string id, AgentPitrArchiveRequest req, GuestAgentService agentSvc, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.LogDir))

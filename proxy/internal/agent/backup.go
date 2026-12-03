@@ -79,7 +79,7 @@ func BackupPath(
 	vols := []VolumeInfo{{
 		Path:       sourcePath,
 		Label:      filepath.Base(sourcePath),
-		TotalBytes: estimateTreeSize(ctx, sourcePath),
+		TotalBytes: EstimateTreeSize(ctx, sourcePath),
 	}}
 	return BackupVolumes(ctx, ctrl, r, hostName, vols, "agent-tar", useSnapshot, onProgress)
 }
@@ -131,7 +131,7 @@ func BackupVolumes(
 		} else if vols[i].TotalBytes > 0 {
 			grandTotal += vols[i].TotalBytes
 		} else {
-			est := estimateTreeSize(ctrl.ctx, vols[i].Path)
+			est := EstimateTreeSize(ctrl.ctx, vols[i].Path)
 			vols[i].TotalBytes = est
 			grandTotal += est
 		}
@@ -295,9 +295,9 @@ func RestoreToDir(r *repo.Repo, backupID, outDir string) (repo.ManifestDisk, err
 			continue
 		}
 
-		targetDir := cleanBase
-		if m.DiskFormat == "agent-system" {
-			targetDir = filepath.Join(cleanBase, fmt.Sprintf("vol-%d-%s", idx, sanitizeVolFolder(d.FileName)))
+		targetDir, err := RestoreTargetDir(cleanBase, m.DiskFormat, idx, d.FileName)
+		if err != nil {
+			return repo.ManifestDisk{}, err
 		}
 		restored, err := extractTarDisk(r, backupID, idx, targetDir)
 		if err != nil {
@@ -306,6 +306,48 @@ func RestoreToDir(r *repo.Repo, backupID, outDir string) (repo.ManifestDisk, err
 		lastDisk = restored
 	}
 	return lastDisk, nil
+}
+
+// RestoreTargetDir resolves the destination directory for an agent disk/volume restore.
+func RestoreTargetDir(outDir, diskFormat string, diskIdx int, fileName string) (string, error) {
+	cleanBase, err := filepath.Abs(outDir)
+	if err != nil {
+		return "", err
+	}
+	if diskFormat == "agent-system" {
+		return filepath.Join(cleanBase, fmt.Sprintf("vol-%d-%s", diskIdx, sanitizeVolFolder(fileName))), nil
+	}
+	return cleanBase, nil
+}
+
+// WriteRawDiskStream writes a raw volume stream from src to volume-<diskIdx>.img under outDir.
+func WriteRawDiskStream(src io.Reader, outDir string, diskIdx int) (int64, error) {
+	cleanBase, err := filepath.Abs(outDir)
+	if err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(cleanBase, 0o750); err != nil {
+		return 0, err
+	}
+	imgPath := filepath.Join(cleanBase, fmt.Sprintf("volume-%d.img", diskIdx))
+	f, err := os.OpenFile(imgPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	if err != nil {
+		return 0, err
+	}
+	buf := make([]byte, 256*1024)
+	n, copyErr := io.CopyBuffer(f, src, buf)
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if copyErr != nil {
+		return n, copyErr
+	}
+	if syncErr != nil {
+		return n, syncErr
+	}
+	if closeErr != nil {
+		return n, closeErr
+	}
+	return n, nil
 }
 
 // RestoreRawVolume streams a raw volume/disk image from backupID[diskIdx] straight to a target block device
@@ -348,14 +390,6 @@ func RestoreRawVolume(r *repo.Repo, backupID string, diskIdx int, targetDeviceOr
 }
 
 func extractTarDisk(r *repo.Repo, backupID string, diskIdx int, outDir string) (repo.ManifestDisk, error) {
-	cleanBase, err := filepath.Abs(outDir)
-	if err != nil {
-		return repo.ManifestDisk{}, err
-	}
-	if err := os.MkdirAll(cleanBase, 0o750); err != nil {
-		return repo.ManifestDisk{}, err
-	}
-
 	pr, pw := io.Pipe()
 	restoreErrCh := make(chan error, 1)
 	var restoredDisk repo.ManifestDisk
@@ -366,62 +400,72 @@ func extractTarDisk(r *repo.Repo, backupID string, diskIdx int, outDir string) (
 		restoreErrCh <- err
 	}()
 
-	tr := tar.NewReader(pr)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			_ = pr.Close()
-			return repo.ManifestDisk{}, err
-		}
-
-		rel := filepath.FromSlash(hdr.Name)
-		target := filepath.Clean(filepath.Join(cleanBase, rel))
-		if target != cleanBase && !strings.HasPrefix(target, cleanBase+string(os.PathSeparator)) {
-			_ = pr.Close()
-			return repo.ManifestDisk{}, fmt.Errorf("blocked unsafe archive path %q", hdr.Name)
-		}
-
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(target, os.FileMode(hdr.Mode)&0o777); err != nil {
-				_ = pr.Close()
-				return repo.ManifestDisk{}, err
-			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-				_ = pr.Close()
-				return repo.ManifestDisk{}, err
-			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777)
-			if err != nil {
-				_ = pr.Close()
-				return repo.ManifestDisk{}, err
-			}
-			_, copyErr := io.Copy(f, tr)
-			closeErr := f.Close()
-			if copyErr != nil {
-				_ = pr.Close()
-				return repo.ManifestDisk{}, copyErr
-			}
-			if closeErr != nil {
-				_ = pr.Close()
-				return repo.ManifestDisk{}, closeErr
-			}
-			_ = os.Chtimes(target, hdr.ModTime, hdr.ModTime)
-		}
-	}
-
+	extractErr := ExtractTarReader(pr, outDir)
 	_ = pr.Close()
-	if rErr := <-restoreErrCh; rErr != nil {
+	rErr := <-restoreErrCh
+	if extractErr != nil {
+		return repo.ManifestDisk{}, extractErr
+	}
+	if rErr != nil {
 		return repo.ManifestDisk{}, rErr
 	}
 	return restoredDisk, nil
 }
 
-func estimateTreeSize(ctx context.Context, root string) int64 {
+// ExtractTarReader safely extracts a tar archive stream into outDir with traversal checks.
+func ExtractTarReader(src io.Reader, outDir string) error {
+	cleanBase, err := filepath.Abs(outDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(cleanBase, 0o750); err != nil {
+		return err
+	}
+
+	tr := tar.NewReader(src)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		rel := filepath.FromSlash(hdr.Name)
+		target := filepath.Clean(filepath.Join(cleanBase, rel))
+		if target != cleanBase && !strings.HasPrefix(target, cleanBase+string(os.PathSeparator)) {
+			return fmt.Errorf("blocked unsafe archive path %q", hdr.Name)
+		}
+
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, os.FileMode(hdr.Mode)&0o777); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+				return err
+			}
+			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(f, tr)
+			closeErr := f.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			_ = os.Chtimes(target, hdr.ModTime, hdr.ModTime)
+		}
+	}
+}
+
+// EstimateTreeSize estimates the total byte size of regular files under root.
+func EstimateTreeSize(ctx context.Context, root string) int64 {
 	var total int64
 	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if ctx.Err() != nil {
@@ -443,6 +487,11 @@ func estimateTreeSize(ctx context.Context, root string) int64 {
 	return total
 }
 
+// StreamDirectoryAsTar streams root's directory tree as a tar archive into w.
+func StreamDirectoryAsTar(ctrl *Controller, root string, w io.Writer) error {
+	return streamDirectoryAsTar(ctrl, root, w, 0, 0, time.Now(), nil)
+}
+
 func streamDirectoryAsTar(
 	ctrl *Controller,
 	root string,
@@ -452,8 +501,11 @@ func streamDirectoryAsTar(
 	startedAt time.Time,
 	onProgress func(ProgressInfo),
 ) error {
+	if ctrl == nil {
+		ctrl = NewController(context.Background())
+		defer ctrl.Cancel()
+	}
 	tw := tar.NewWriter(w)
-	defer tw.Close()
 
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -463,7 +515,7 @@ func streamDirectoryAsTar(
 	lastEmit := startedAt.Add(-2 * time.Second)
 	var processed int64
 
-	return filepath.WalkDir(absRoot, func(path string, d os.DirEntry, walkErr error) error {
+	walkErr := filepath.WalkDir(absRoot, func(path string, d os.DirEntry, walkErr error) error {
 		if err := ctrl.waitIfPaused(); err != nil {
 			return err
 		}
@@ -560,6 +612,10 @@ func streamDirectoryAsTar(
 		}
 		return f.Close()
 	})
+	if walkErr != nil {
+		return walkErr
+	}
+	return tw.Close()
 }
 
 type ctrlStreamReader struct {

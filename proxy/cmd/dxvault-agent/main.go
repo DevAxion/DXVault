@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -9,10 +10,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -121,8 +125,10 @@ func runServe(args []string) error {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/v1/health", d.auth(d.handleHealth))
 		mux.HandleFunc("/v1/backup/start", d.auth(d.handleBackupStart))
+		mux.HandleFunc("/v1/backup/stream", d.auth(d.handleBackupStream))
 		mux.HandleFunc("/v1/jobs/", d.auth(d.handleJobAction))
 		mux.HandleFunc("/v1/restore", d.auth(d.handleRestore))
+		mux.HandleFunc("/v1/restore/stream", d.auth(d.handleRestoreStream))
 		mux.HandleFunc("/v1/pitr/archive", d.auth(d.handlePITRArchive))
 		mux.HandleFunc("/v1/pitr/restore", d.auth(d.handlePITRRestore))
 
@@ -424,6 +430,237 @@ func (d *agentDaemon) handleRestore(w http.ResponseWriter, r *http.Request) {
 		"status":       "ok",
 		"out_dir":      req.OutDir,
 		"stream_bytes": disk.StreamBytes,
+	})
+}
+
+type backupStreamReq struct {
+	Scope       string `json:"scope"`        // "path" (default), "system", "system-raw"
+	SourcePath  string `json:"source_path"`  // directory or volume path
+	VolumeIndex int    `json:"volume_index"` // volume index when scope is system/system-raw
+	UseSnapshot bool   `json:"use_snapshot"`
+	AppQuiesce  string `json:"app_quiesce,omitempty"`
+}
+
+func (d *agentDaemon) handleBackupStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req backupStreamReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	if scope == "" {
+		scope = "path"
+	}
+
+	var (
+		vol        agent.VolumeInfo
+		diskFormat string
+		useSnap    = req.UseSnapshot
+		estBytes   int64
+	)
+
+	switch scope {
+	case "path":
+		if strings.TrimSpace(req.SourcePath) == "" {
+			writeJSONErr(w, http.StatusBadRequest, "source_path is required when scope=path")
+			return
+		}
+		if _, err := os.Stat(req.SourcePath); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		diskFormat = "agent-tar"
+		estBytes = agent.EstimateTreeSize(r.Context(), req.SourcePath)
+		vol = agent.VolumeInfo{
+			Path:       req.SourcePath,
+			Label:      filepath.Base(req.SourcePath),
+			TotalBytes: estBytes,
+		}
+	case "system", "system-raw":
+		vols := agent.DiscoverVolumes(r.Context())
+		if len(vols) == 0 {
+			writeJSONErr(w, http.StatusBadRequest, "sistemdə heç bir lokal disk/həcm tapılmadı")
+			return
+		}
+		matchedIdx := -1
+		if strings.TrimSpace(req.SourcePath) != "" {
+			for i, v := range vols {
+				if strings.EqualFold(v.Path, req.SourcePath) {
+					matchedIdx = i
+					break
+				}
+			}
+		}
+		if matchedIdx < 0 {
+			if req.VolumeIndex < 0 || req.VolumeIndex >= len(vols) {
+				writeJSONErr(w, http.StatusBadRequest, fmt.Sprintf("volume_index %d out of range (0..%d)", req.VolumeIndex, len(vols)-1))
+				return
+			}
+			matchedIdx = req.VolumeIndex
+		}
+		vol = vols[matchedIdx]
+		if scope == "system-raw" {
+			diskFormat = "agent-raw"
+			useSnap = true
+			estBytes = vol.TotalBytes
+		} else {
+			diskFormat = "agent-system"
+			used := vol.TotalBytes - vol.FreeBytes
+			if vol.FreeBytes > 0 && used > 0 {
+				estBytes = used
+			} else if vol.TotalBytes > 0 {
+				estBytes = vol.TotalBytes
+			} else {
+				estBytes = agent.EstimateTreeSize(r.Context(), vol.Path)
+			}
+		}
+	default:
+		writeJSONErr(w, http.StatusBadRequest, fmt.Sprintf("unsupported scope %q", scope))
+		return
+	}
+
+	var appNote string
+	if strings.TrimSpace(req.AppQuiesce) != "" {
+		eng, thaw, qErr := agent.PrepareAppQuiesce(r.Context(), agent.QuiesceConfig{Mode: req.AppQuiesce})
+		if qErr != nil {
+			writeJSONErr(w, http.StatusBadRequest, qErr.Error())
+			return
+		}
+		appNote = eng
+		defer thaw()
+	}
+
+	snap, err := agent.AcquireSnapshot(r.Context(), vol.Path, useSnap)
+	if err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer func() { _ = snap.Cleanup() }()
+
+	var rawFile *os.File
+	if diskFormat == "agent-raw" {
+		if snap.BlockDevice == "" {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Sprintf(
+				"raw blok imici üçün %s üzərində VSS/LVM snapshot yaradıla bilmədi (Windows-da Administrator, Linux-da root/LVM tələb olunur): %s",
+				vol.Path, snap.Note))
+			return
+		}
+		rawFile, err = os.Open(snap.BlockDevice)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Sprintf("raw snapshot cihazı açılmadı (%s): %v", snap.BlockDevice, err))
+			return
+		}
+		defer rawFile.Close()
+	}
+
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "guest"
+	}
+	label := vol.Path
+	if vol.Label != "" {
+		label = fmt.Sprintf("%s (%s)", vol.Path, vol.Label)
+	}
+	tech := snap.Tech
+	if appNote != "" {
+		tech = tech + "+" + appNote
+	}
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Add("Trailer", "X-DXVault-Stream-Status")
+	w.Header().Add("Trailer", "X-DXVault-Stream-Error")
+	w.Header().Set("X-DXVault-Disk-Format", diskFormat)
+	w.Header().Set("X-DXVault-Snapshot-Tech", tech)
+	w.Header().Set("X-DXVault-Host", host)
+	w.Header().Set("X-DXVault-Label", label)
+	w.Header().Set("X-DXVault-File-Name", vol.Path)
+	w.Header().Set("X-DXVault-Capacity-Bytes", strconv.FormatInt(vol.TotalBytes, 10))
+	w.Header().Set("X-DXVault-Estimated-Bytes", strconv.FormatInt(estBytes, 10))
+	w.WriteHeader(http.StatusOK)
+
+	ctrl := agent.NewController(r.Context())
+	defer ctrl.Cancel()
+
+	var streamErr error
+	if diskFormat == "agent-raw" {
+		var src io.Reader = rawFile
+		if vol.TotalBytes > 0 {
+			src = io.LimitReader(rawFile, vol.TotalBytes)
+		}
+		buf := make([]byte, 256*1024)
+		_, streamErr = io.CopyBuffer(w, src, buf)
+	} else {
+		bw := bufio.NewWriterSize(w, 256*1024)
+		streamErr = agent.StreamDirectoryAsTar(ctrl, snap.SourcePath, bw)
+		if streamErr == nil {
+			streamErr = bw.Flush()
+		}
+	}
+
+	if streamErr != nil {
+		w.Header().Set("X-DXVault-Stream-Status", "error")
+		w.Header().Set("X-DXVault-Stream-Error", streamErr.Error())
+		return
+	}
+	w.Header().Set("X-DXVault-Stream-Status", "ok")
+}
+
+func (d *agentDaemon) handleRestoreStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	q := r.URL.Query()
+	outDir := strings.TrimSpace(q.Get("out_dir"))
+	if outDir == "" {
+		writeJSONErr(w, http.StatusBadRequest, "out_dir query parameter is required")
+		return
+	}
+	diskFormat := strings.TrimSpace(q.Get("disk_format"))
+	if diskFormat == "" {
+		diskFormat = "agent-tar"
+	}
+	diskIdx := 0
+	if rawIdx := strings.TrimSpace(q.Get("disk_index")); rawIdx != "" {
+		parsed, err := strconv.Atoi(rawIdx)
+		if err != nil || parsed < 0 {
+			writeJSONErr(w, http.StatusBadRequest, "invalid disk_index")
+			return
+		}
+		diskIdx = parsed
+	}
+	fileName := strings.TrimSpace(q.Get("file_name"))
+
+	if diskFormat == "agent-raw" {
+		n, err := agent.WriteRawDiskStream(r.Body, outDir, diskIdx)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":        "ok",
+			"out_dir":       outDir,
+			"bytes_written": n,
+		})
+		return
+	}
+
+	targetDir, err := agent.RestoreTargetDir(outDir, diskFormat, diskIdx, fileName)
+	if err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := agent.ExtractTarReader(r.Body, targetDir); err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"out_dir": targetDir,
 	})
 }
 

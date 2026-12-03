@@ -607,6 +607,7 @@ function renderAgents() {
         <td>${st}</td>
         <td class="right">
           <button class="btn btn-primary btn-sm" onclick="openAgentBackupModal(${idx})">Backup Al</button>
+          <button class="btn btn-secondary btn-sm" onclick="openRestoreForAgent(${idx})">Restore</button>
           <button class="btn btn-secondary btn-sm" onclick="openPitrModal(${idx})">DB PITR</button>
           <button class="btn btn-secondary btn-sm" onclick="testAgent('${a.id}')">Test</button>
           <button class="btn btn-danger btn-sm" onclick="deleteAgent('${a.id}', '${esc(a.name)}')">Sil</button>
@@ -656,21 +657,64 @@ window.openAgentBackupModal = (idx) => {
   $("agentBackupModal").classList.remove("hidden");
 };
 
-window.openAgentRestoreModal = (backupId, vmName) => {
+function defaultAgentRestorePath(agentObj, backupId) {
+  const isLinAgent = (agentObj?.osArch || "").toLowerCase().includes("linux");
+  return isLinAgent ? `/var/lib/dxvault/restore/${backupId}` : `C:\\DXVaultRestore\\${backupId}`;
+}
+
+window.openAgentRestoreModal = (backupId, vmName, preselectAgentId = null) => {
   if (state.agents.length === 0) {
     showToast("Əvvəlcə In-Guest Agent əlavə edin.", "err");
     return;
   }
-  $("arRepoId").value = $("restoreRepoSelect").value;
-  $("arBackupId").value = backupId;
-  $("arInfo").textContent = `Agent: ${vmName} | Backup: ${backupId}`;
+  const repoId = $("restoreRepoSelect").value || (state.repos[0]?.id || "");
+  $("arRepoId").value = repoId;
   $("arAgentId").innerHTML = state.agents
     .map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.baseUrl)})</option>`)
     .join("");
-  const firstAgent = state.agents[0];
-  const isLinAgent = (firstAgent?.osArch || "").toLowerCase().includes("linux");
-  $("arOutDir").value = isLinAgent ? `/var/lib/dxvault/restore/${backupId}` : `C:\\DXVaultRestore\\${backupId}`;
+  const preferred = (preselectAgentId && state.agents.find((a) => a.id === preselectAgentId))
+    || state.agents.find((a) => a.name === vmName || a.hostname === vmName)
+    || state.agents[0];
+  if (preferred) $("arAgentId").value = preferred.id;
+
+  const applySelection = (selId) => {
+    const selAgent = state.agents.find((a) => a.id === $("arAgentId").value) || preferred;
+    $("arBackupId").value = selId;
+    $("arInfo").textContent = `Agent: ${vmName} | Backup: ${selId}`;
+    $("arOutDir").value = defaultAgentRestorePath(selAgent, selId);
+  };
+  $("arAgentId").onchange = () => {
+    const selId = $("arBackupId").value || backupId;
+    const selAgent = state.agents.find((a) => a.id === $("arAgentId").value);
+    $("arOutDir").value = defaultAgentRestorePath(selAgent, selId);
+  };
+
+  populateRestorePointSelect($("arBackupSelect"), backupId, vmName, applySelection);
+  applySelection($("arBackupSelect").value || backupId);
   $("agentRestoreModal").classList.remove("hidden");
+};
+
+window.openRestoreForAgent = async (idx) => {
+  const a = state.agents[idx];
+  if (!a) return;
+  if (state.repos.length === 0) {
+    showToast("Əvvəlcə Repository yaradın.", "err");
+    return;
+  }
+  if (!$("restoreRepoSelect").value && state.repos.length > 0) {
+    $("restoreRepoSelect").value = state.repos[0].id;
+  }
+  await loadRepoBackups();
+  const isAgentFmt = (b) => b.disk_format === "agent-tar" || b.disk_format === "agent-system" || b.disk_format === "agent-raw" || (b.disk_format || "").startsWith("db-");
+  const matches = state.repoBackups
+    .filter((b) => isAgentFmt(b) && (b.vm_name === a.name || b.vm_name === a.hostname || b.vm_moref === `agent-${a.name}` || b.vm_moref === `agent-${a.hostname}`))
+    .sort((x, y) => new Date(y.created_utc) - new Date(x.created_utc));
+  const fallback = matches.length > 0 ? matches : state.repoBackups.filter(isAgentFmt).sort((x, y) => new Date(y.created_utc) - new Date(x.created_utc));
+  if (fallback.length === 0) {
+    showToast(`Repository-də "${a.name}" üçün restore ediləcək agent backup tapılmadı.`, "err");
+    return;
+  }
+  openAgentRestoreModal(fallback[0].backup_id, fallback[0].vm_name, a.id);
 };
 
 function renderSchedules() {
@@ -1614,13 +1658,15 @@ $("agentRestoreForm").addEventListener("submit", async (e) => {
     const id = $("arAgentId").value;
     const payload = {
       repositoryId: $("arRepoId").value,
-      backupId: $("arBackupId").value,
+      backupId: $("arBackupSelect").value || $("arBackupId").value,
       outDir: $("arOutDir").value.trim(),
     };
-    showToast("Agent-ə restore gedir...");
-    const res = await api(`/api/agents/${id}/restore`, { method: "POST", body: JSON.stringify(payload) });
+    await api(`/api/agents/${id}/restore/start`, { method: "POST", body: JSON.stringify(payload) });
     closeModal("agentRestoreModal");
-    showToast(`Restore tamamlandı: ${res.outDir}`, "ok");
+    switchTab("jobs");
+    await refreshAll();
+    scheduleJobPollIfRunning();
+    showToast("Agent-ə restore tapşırığı başladıldı!", "ok");
   } catch (err) {
     showToast(err.message, "err");
   } finally {

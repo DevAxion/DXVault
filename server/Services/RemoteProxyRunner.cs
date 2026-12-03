@@ -241,6 +241,30 @@ public sealed class RoutingProxyRunner(
             ? remote.RunBackupControlledAsync(p, target, vmMoRef, repoPath, repoPassphrase, quiesce, mode, onProgress, onStarted, ct)
             : local.RunBackupControlledAsync(target, vmMoRef, repoPath, repoPassphrase, quiesce, mode, onProgress, onStarted, ct);
 
+    public Task<ProxyBackupResult> RunAgentBackupControlledAsync(
+        GuestAgentSecretRecord agent,
+        string scope,
+        string sourcePath,
+        string repoPath,
+        string repoPassphrase,
+        bool useSnapshot,
+        string? appQuiesce,
+        Action<ProxyProgressUpdate> onProgress,
+        Action<IProxyJobHandle> onStarted,
+        CancellationToken ct) =>
+        local.RunAgentBackupControlledAsync(agent, scope, sourcePath, repoPath, repoPassphrase, useSnapshot, appQuiesce, onProgress, onStarted, ct);
+
+    public Task<string> RestoreToAgentAsync(
+        GuestAgentSecretRecord agent,
+        string repoPath,
+        string repoPassphrase,
+        string backupId,
+        string outDir,
+        CancellationToken ct,
+        Action<ProxyProgressUpdate>? onProgress = null,
+        Action<string>? onLog = null) =>
+        local.RestoreToAgentAsync(agent, repoPath, repoPassphrase, backupId, outDir, ct, onProgress, onLog);
+
     public Task<DirectRestoreResult> RestoreToEsxiAsync(
         TargetSecretRecord target,
         string repoPath,

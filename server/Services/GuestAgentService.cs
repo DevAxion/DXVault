@@ -11,14 +11,19 @@ namespace DXVault.Server.Services;
 
 public sealed class GuestAgentService
 {
-    private sealed record ActiveAgentHandle(GuestAgentSecretRecord Agent, string RemoteJobId);
+    private sealed class ActiveAgentJobState
+    {
+        public IProxyJobHandle? Handle { get; set; }
+        public bool CancelRequested { get; set; }
+        public CancellationTokenSource Cts { get; } = new();
+    }
 
     private readonly VaultDatabase _db;
     private readonly EmailAlertService _alerts;
     private readonly IProxyRunner _proxy;
     private readonly IHostEnvironment _env;
     private readonly ILogger<GuestAgentService> _logger;
-    private readonly ConcurrentDictionary<string, ActiveAgentHandle> _active = new();
+    private readonly ConcurrentDictionary<string, ActiveAgentJobState> _active = new();
 
     public GuestAgentService(
         VaultDatabase db,
@@ -61,20 +66,6 @@ public sealed class GuestAgentService
             _ => req.SourcePath ?? ""
         };
 
-        var body = JsonContent(new
-        {
-            scope,
-            source_path = req.SourcePath ?? "",
-            repo_path = repo.Path,
-            passphrase = repo.PlainPassphrase,
-            use_snapshot = req.UseSnapshot,
-            app_quiesce = req.AppQuiesce ?? ""
-        });
-
-        using var client = CreateClient(agent, TimeSpan.FromSeconds(20));
-        using var startRes = await client.PostAsync($"{agent.BaseUrl}/v1/backup/start", body, ct);
-        var started = await ReadJsonOrThrow<StartResp>(startRes, ct);
-
         var job = _db.CreateBackupJob(
             targetId: $"agent:{agent.Id}",
             targetName: $"Agent: {agent.Name}",
@@ -84,90 +75,167 @@ public sealed class GuestAgentService
             repoName: repo.Name,
             backupType: scope == "path" ? "agent-tar" : scope);
 
-        _active[job.Id] = new ActiveAgentHandle(agent, started.JobId);
+        var state = new ActiveAgentJobState();
+        _active[job.Id] = state;
 
         _ = Task.Run(async () =>
         {
             try
             {
-                while (true)
+                var res = await _proxy.RunAgentBackupControlledAsync(
+                    agent,
+                    scope,
+                    req.SourcePath ?? "",
+                    repo.Path,
+                    repo.PlainPassphrase,
+                    req.UseSnapshot,
+                    req.AppQuiesce,
+                    prog => _db.UpdateBackupJobProgress(
+                        job.Id, prog.BytesProcessed, prog.TotalBytes, prog.Percent, prog.SpeedMbS),
+                    handle =>
+                    {
+                        state.Handle = handle;
+                        if (state.CancelRequested)
+                            _ = handle.SendCommandAsync("cancel");
+                    },
+                    state.Cts.Token);
+
+                _db.CompleteBackupJobSuccess(job.Id, res);
+                if (res.Stats.EntropyAlert)
                 {
-                    await Task.Delay(1000);
-                    using var pollClient = CreateClient(agent, TimeSpan.FromSeconds(15));
-                    using var pollRes = await pollClient.GetAsync($"{agent.BaseUrl}/v1/jobs/{started.JobId}");
-                    var state = await ReadJsonOrThrow<AgentJobState>(pollRes, CancellationToken.None);
-
-                    if (state.Progress is not null)
-                    {
-                        _db.UpdateBackupJobProgress(
-                            job.Id,
-                            state.Progress.BytesProcessed,
-                            state.Progress.TotalBytes,
-                            state.Progress.Percent,
-                            state.Progress.SpeedMbS);
-                    }
-
-                    if (state.Status == "Succeeded" && state.Manifest is not null && state.Stats is not null)
-                    {
-                        var res = new ProxyBackupResult(state.Manifest, state.Stats, $"Snapshot: {state.SnapshotTech}");
-                        _db.CompleteBackupJobSuccess(job.Id, res);
-                        if (state.Stats.EntropyAlert)
-                        {
-                            _db.RecordSecurityEvent(
-                                "CRITICAL",
-                                "RANSOMWARE_ENTROPY",
-                                $"Agent backup-da ransomware şübhəsi ({agent.Name}): entropiya={state.Stats.EntropyScore:F2}, sıxılma={state.Stats.CompressRatio:P0}. {state.Stats.AnomalyReason}",
-                                job.VmName,
-                                state.Manifest.BackupId);
-                        }
-                        break;
-                    }
-                    if (state.Status == "Cancelled")
-                    {
-                        _db.CompleteBackupJobCancelled(job.Id, $"Snapshot: {state.SnapshotTech}");
-                        break;
-                    }
-                    if (state.Status == "Failed")
-                    {
-                        var errMsg = state.ErrorMessage ?? "Agent backup failed";
-                        _db.CompleteBackupJobError(job.Id, errMsg);
-                        _alerts.NotifyBackupFailed(job.VmName, job.TargetName, job.RepositoryName, errMsg);
-                        break;
-                    }
+                    _db.RecordSecurityEvent(
+                        "CRITICAL",
+                        "RANSOMWARE_ENTROPY",
+                        $"Agent backup-da ransomware şübhəsi ({agent.Name}): entropiya={res.Stats.EntropyScore:F2}, sıxılma={res.Stats.CompressRatio:P0}. {res.Stats.AnomalyReason}",
+                        job.VmName,
+                        res.Manifest.BackupId);
                 }
+            }
+            catch (ProxyCommandException ex) when (state.CancelRequested)
+            {
+                _db.CompleteBackupJobCancelled(job.Id, ex.LogOutput);
+            }
+            catch (OperationCanceledException) when (state.CancelRequested)
+            {
+                _db.CompleteBackupJobCancelled(job.Id);
+            }
+            catch (ProxyCommandException ex)
+            {
+                _logger.LogWarning("Agent backup job {JobId} failed: {Message}", job.Id, ex.Message);
+                _db.CompleteBackupJobError(job.Id, ex.Message, ex.LogOutput);
+                _alerts.NotifyBackupFailed(job.VmName, job.TargetName, job.RepositoryName, ex.Message);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Agent job {JobId} monitor failed", job.Id);
+                _logger.LogError(ex, "Agent job {JobId} failed", job.Id);
                 _db.CompleteBackupJobError(job.Id, ex.Message);
                 _alerts.NotifyBackupFailed(job.VmName, job.TargetName, job.RepositoryName, ex.Message);
             }
             finally
             {
                 _active.TryRemove(job.Id, out _);
+                state.Cts.Dispose();
             }
         });
 
-        return job;
+        return await Task.FromResult(job);
     }
 
     public async Task<BackupJobDto?> ControlJobAsync(string jobId, string action)
     {
-        if (!_active.TryGetValue(jobId, out var h)) return null;
-        using var client = CreateClient(h.Agent, TimeSpan.FromSeconds(15));
-        using var res = await client.PostAsync($"{h.Agent.BaseUrl}/v1/jobs/{h.RemoteJobId}/{action}", null);
-        if (res.IsSuccessStatusCode)
+        if (!_active.TryGetValue(jobId, out var state)) return null;
+        if (action == "cancel")
         {
-            var nextStatus = action switch
-            {
-                "pause" => "Paused",
-                "resume" => "Running",
-                "cancel" => "Cancelling",
-                _ => "Running"
-            };
-            _db.UpdateBackupJobStatus(jobId, nextStatus);
+            state.CancelRequested = true;
+            state.Cts.Cancel();
         }
+        if (state.Handle is not null)
+            await state.Handle.SendCommandAsync(action);
+
+        var nextStatus = action switch
+        {
+            "pause" => "Paused",
+            "resume" => "Running",
+            "cancel" => "Cancelling",
+            _ => "Running"
+        };
+        _db.UpdateBackupJobStatus(jobId, nextStatus);
         return _db.GetBackupJob(jobId);
+    }
+
+    public BackupJobDto StartRestoreToAgent(string agentId, AgentRestoreRequest req)
+    {
+        var agent = _db.GetGuestAgentSecret(agentId)
+            ?? throw new InvalidOperationException("In-Guest Agent tapılmadı.");
+        var repo = _db.GetRepositorySecret(req.RepositoryId)
+            ?? throw new InvalidOperationException("Repository tapılmadı.");
+
+        var job = _db.CreateRestoreJob(
+            targetId: $"agent:{agent.Id}",
+            targetName: $"Agent: {agent.Name}",
+            vmName: $"{agent.Name} → {req.OutDir}",
+            repoId: repo.Id,
+            repoName: repo.Name,
+            backupId: req.BackupId);
+
+        var state = new ActiveAgentJobState();
+        _active[job.Id] = state;
+
+        _ = Task.Run(async () =>
+        {
+            var logs = new StringBuilder();
+            long lastBytes = 0;
+            try
+            {
+                var restoredOutDir = await _proxy.RestoreToAgentAsync(
+                    agent,
+                    repo.Path,
+                    repo.PlainPassphrase,
+                    req.BackupId,
+                    req.OutDir,
+                    state.Cts.Token,
+                    prog =>
+                    {
+                        if (prog.TotalBytes > 0) lastBytes = prog.TotalBytes;
+                        else if (prog.BytesProcessed > lastBytes) lastBytes = prog.BytesProcessed;
+                        _db.UpdateBackupJobProgress(
+                            job.Id, prog.BytesProcessed, prog.TotalBytes, prog.Percent, prog.SpeedMbS);
+                    },
+                    line => logs.AppendLine(line));
+
+                logs.AppendLine($"Restored -> {agent.Name} ({restoredOutDir})");
+                _db.CompleteRestoreJobSuccess(
+                    job.Id,
+                    new DirectRestoreResult(agent.Name, req.BackupId, restoredOutDir, 1, false),
+                    lastBytes,
+                    logs.ToString().Trim());
+            }
+            catch (ProxyCommandException ex) when (state.CancelRequested)
+            {
+                _db.CompleteBackupJobCancelled(job.Id, ex.LogOutput);
+            }
+            catch (OperationCanceledException) when (state.CancelRequested)
+            {
+                _db.CompleteBackupJobCancelled(job.Id, logs.ToString().Trim());
+            }
+            catch (ProxyCommandException ex)
+            {
+                _logger.LogWarning("Agent restore job {JobId} failed: {Message}", job.Id, ex.Message);
+                _db.CompleteBackupJobError(job.Id, ex.Message, ex.LogOutput);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Agent restore job {JobId} failed", job.Id);
+                _db.CompleteBackupJobError(job.Id, ex.Message, logs.ToString().Trim());
+            }
+            finally
+            {
+                _active.TryRemove(job.Id, out _);
+                state.Cts.Dispose();
+            }
+        });
+
+        return job;
     }
 
     public async Task<string> RestoreToAgentAsync(string agentId, AgentRestoreRequest req, CancellationToken ct)
@@ -177,22 +245,8 @@ public sealed class GuestAgentService
         var repo = _db.GetRepositorySecret(req.RepositoryId)
             ?? throw new InvalidOperationException("Repository tapılmadı.");
 
-        var body = JsonContent(new
-        {
-            repo_path = repo.Path,
-            passphrase = repo.PlainPassphrase,
-            backup_id = req.BackupId,
-            out_dir = req.OutDir
-        });
-        using var client = CreateClient(agent, TimeSpan.FromMinutes(180));
-        using var res = await client.PostAsync($"{agent.BaseUrl}/v1/restore", body, ct);
-        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
-        if (!res.IsSuccessStatusCode)
-        {
-            var msg = doc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : $"HTTP {(int)res.StatusCode}";
-            throw new InvalidOperationException(msg);
-        }
-        return req.OutDir;
+        return await _proxy.RestoreToAgentAsync(
+            agent, repo.Path, repo.PlainPassphrase, req.BackupId, req.OutDir, ct);
     }
 
     public async Task<string> ArchiveDbLogsAsync(string agentId, AgentPitrArchiveRequest req, CancellationToken ct)
@@ -465,22 +519,4 @@ public sealed class GuestAgentService
         }
         return JsonSerializer.Deserialize<T>(raw) ?? throw new InvalidOperationException("Empty agent JSON");
     }
-
-    private sealed record StartResp([property: JsonPropertyName("job_id")] string JobId);
-
-    private sealed record AgentProgress(
-        [property: JsonPropertyName("bytes_processed")] long BytesProcessed,
-        [property: JsonPropertyName("total_bytes")] long TotalBytes,
-        [property: JsonPropertyName("percent")] double Percent,
-        [property: JsonPropertyName("speed_mb_s")] double SpeedMbS
-    );
-
-    private sealed record AgentJobState(
-        [property: JsonPropertyName("status")] string Status,
-        [property: JsonPropertyName("snapshot_tech")] string? SnapshotTech,
-        [property: JsonPropertyName("progress")] AgentProgress? Progress,
-        [property: JsonPropertyName("manifest")] ProxyBackupManifest? Manifest,
-        [property: JsonPropertyName("stats")] ProxyBackupStats? Stats,
-        [property: JsonPropertyName("error_message")] string? ErrorMessage
-    );
 }

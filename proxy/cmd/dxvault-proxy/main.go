@@ -66,6 +66,10 @@ func main() {
 		err = runLiveMount(os.Args[2:])
 	case "deploy-agent":
 		err = runDeployAgent(os.Args[2:])
+	case "agent-backup":
+		err = runAgentBackup(os.Args[2:])
+	case "agent-restore":
+		err = runAgentRestore(os.Args[2:])
 	case "serve":
 		err = runServe(os.Args[2:])
 	case "install-service":
@@ -112,6 +116,8 @@ Usage:
   dxvault-proxy flr-extract   --repo <dir> --backup-id <id> --path <entry> --out <file|->
   dxvault-proxy live-mount        --repo <dir> --backup-id <id> [--listen-http :18080] [--listen-nbd :10809]
   dxvault-proxy deploy-agent      --os <linux|windows> --host <ip> --user <u> --agent-bin <file> --token <t>
+  dxvault-proxy agent-backup      --agent-url <url> --agent-token <t> --repo <dir> --scope <path|system|system-raw> [--path <dir>]
+  dxvault-proxy agent-restore     --agent-url <url> --agent-token <t> --repo <dir> --backup-id <id> --out <dir>
   dxvault-proxy serve             --listen :8443 --token <secret> [--tls-cert c --tls-key k]
   dxvault-proxy install-service   --listen :8443 --token <secret> [--service-name DXVaultProxy]
   dxvault-proxy uninstall-service [--service-name DXVaultProxy]

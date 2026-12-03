@@ -26,7 +26,27 @@ public interface IProxyRunner
         Action<ProxyProgressUpdate> onProgress,
         Action<IProxyJobHandle> onStarted,
         CancellationToken ct);
+    Task<ProxyBackupResult> RunAgentBackupControlledAsync(
+        GuestAgentSecretRecord agent,
+        string scope,
+        string sourcePath,
+        string repoPath,
+        string repoPassphrase,
+        bool useSnapshot,
+        string? appQuiesce,
+        Action<ProxyProgressUpdate> onProgress,
+        Action<IProxyJobHandle> onStarted,
+        CancellationToken ct);
     Task<string> RestoreBackupAsync(string repoPath, string repoPassphrase, string backupId, string outDir, CancellationToken ct);
+    Task<string> RestoreToAgentAsync(
+        GuestAgentSecretRecord agent,
+        string repoPath,
+        string repoPassphrase,
+        string backupId,
+        string outDir,
+        CancellationToken ct,
+        Action<ProxyProgressUpdate>? onProgress = null,
+        Action<string>? onLog = null);
     Task DeleteBackupAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct);
     Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct);
     Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct);
@@ -152,6 +172,154 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         psi.Environment["DXVAULT_PASSWORD"] = target.PlainPassword;
         psi.Environment["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase;
 
+        return await ExecuteControlledBackupAsync(psi, onProgress, onStarted, ct);
+    }
+
+    public async Task<ProxyBackupResult> RunAgentBackupControlledAsync(
+        GuestAgentSecretRecord agent,
+        string scope,
+        string sourcePath,
+        string repoPath,
+        string repoPassphrase,
+        bool useSnapshot,
+        string? appQuiesce,
+        Action<ProxyProgressUpdate> onProgress,
+        Action<IProxyJobHandle> onStarted,
+        CancellationToken ct)
+    {
+        if (!File.Exists(_proxyBinaryPath))
+            throw new InvalidOperationException($"Go proxy binary not found at '{_proxyBinaryPath}'.");
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = _proxyBinaryPath,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var a in new[]
+        {
+            "agent-backup",
+            "--agent-url", agent.BaseUrl,
+            "--repo", repoPath,
+            "--scope", scope,
+            "--vm-name", agent.Name,
+            $"--snapshot={(useSnapshot ? "true" : "false")}",
+            "--timeout", "180m"
+        })
+        {
+            psi.ArgumentList.Add(a);
+        }
+        if (!string.IsNullOrWhiteSpace(sourcePath))
+        {
+            psi.ArgumentList.Add("--path");
+            psi.ArgumentList.Add(sourcePath);
+        }
+        if (!string.IsNullOrWhiteSpace(appQuiesce))
+        {
+            psi.ArgumentList.Add("--app-quiesce");
+            psi.ArgumentList.Add(appQuiesce);
+        }
+        if (agent.InsecureTls)
+            psi.ArgumentList.Add("--insecure");
+        psi.ArgumentList.Add("--json");
+
+        psi.Environment["DXVAULT_AGENT_TOKEN"] = agent.PlainToken;
+        psi.Environment["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase;
+
+        return await ExecuteControlledBackupAsync(psi, onProgress, onStarted, ct);
+    }
+
+    public async Task<string> RestoreToAgentAsync(
+        GuestAgentSecretRecord agent,
+        string repoPath,
+        string repoPassphrase,
+        string backupId,
+        string outDir,
+        CancellationToken ct,
+        Action<ProxyProgressUpdate>? onProgress = null,
+        Action<string>? onLog = null)
+    {
+        if (!File.Exists(_proxyBinaryPath))
+            throw new InvalidOperationException($"Go proxy binary not found at '{_proxyBinaryPath}'.");
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = _proxyBinaryPath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var a in new[]
+        {
+            "agent-restore",
+            "--agent-url", agent.BaseUrl,
+            "--repo", repoPath,
+            "--backup-id", backupId,
+            "--out", outDir,
+            "--timeout", "180m"
+        })
+        {
+            psi.ArgumentList.Add(a);
+        }
+        if (agent.InsecureTls)
+            psi.ArgumentList.Add("--insecure");
+        psi.ArgumentList.Add("--json");
+
+        psi.Environment["DXVAULT_AGENT_TOKEN"] = agent.PlainToken;
+        psi.Environment["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase;
+
+        using var proc = new Process { StartInfo = psi };
+        if (!proc.Start())
+            throw new InvalidOperationException("Failed to start dxvault-proxy agent-restore process.");
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        linkedCts.CancelAfter(TimeSpan.FromMinutes(185));
+
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(linkedCts.Token);
+        var logBuilder = new StringBuilder();
+        var stderrTask = ReadProgressAndLogsAsync(proc.StandardError, onProgress, onLog, logBuilder, linkedCts.Token);
+
+        try
+        {
+            await proc.WaitForExitAsync(linkedCts.Token);
+            await stderrTask;
+        }
+        catch (OperationCanceledException)
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+            if (ct.IsCancellationRequested) throw;
+            throw new TimeoutException("dxvault-proxy agent-restore timed out after 185m.");
+        }
+
+        var stdout = await stdoutTask;
+        var logs = logBuilder.ToString().Trim();
+        if (proc.ExitCode != 0)
+        {
+            var errMsg = ExtractConciseError(logs, proc.ExitCode);
+            _logger.LogWarning("Proxy agent-restore failed: {Error}\n{Logs}", errMsg, logs);
+            throw new ProxyCommandException(errMsg, logs);
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(stdout);
+            if (doc.RootElement.TryGetProperty("out_dir", out var od) && !string.IsNullOrWhiteSpace(od.GetString()))
+                return od.GetString()!;
+        }
+        catch { /* fall back to requested outDir */ }
+        return outDir;
+    }
+
+    private async Task<ProxyBackupResult> ExecuteControlledBackupAsync(
+        ProcessStartInfo psi,
+        Action<ProxyProgressUpdate> onProgress,
+        Action<IProxyJobHandle> onStarted,
+        CancellationToken ct)
+    {
         using var proc = new Process { StartInfo = psi };
         if (!proc.Start())
         {
