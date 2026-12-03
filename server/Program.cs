@@ -37,6 +37,7 @@ builder.Services.AddSingleton<IProxyRunner, RoutingProxyRunner>();
 builder.Services.AddSingleton<InventorySyncService>();
 builder.Services.AddSingleton<BackupExecutionService>();
 builder.Services.AddSingleton<GuestAgentService>();
+builder.Services.AddSingleton<LiveMountManager>();
 builder.Services.AddSingleton<ScheduleBackgroundService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleBackgroundService>());
 
@@ -773,7 +774,35 @@ api.MapPost("/agents/{id}/restore", async (string id, AgentRestoreRequest req, G
     }
 });
 
-// === Working Disks & Cloud Offload ===
+api.MapPost("/agents/{id}/pitr/archive", async (string id, AgentPitrArchiveRequest req, GuestAgentService agentSvc, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.LogDir))
+        return Results.BadRequest(new { error = "RepositoryId və LogDir vacibdir." });
+    try
+    {
+        var raw = await agentSvc.ArchiveDbLogsAsync(id, req, ct);
+        return Results.Content(raw, "application/json");
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPost("/agents/{id}/pitr/restore", async (string id, AgentPitrRestoreRequest req, GuestAgentService agentSvc, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.TargetTimeUtc) || string.IsNullOrWhiteSpace(req.OutDir))
+        return Results.BadRequest(new { error = "RepositoryId, TargetTimeUtc və OutDir vacibdir." });
+    try
+    {
+        var raw = await agentSvc.RestoreDbPitrAsync(id, req, ct);
+        return Results.Content(raw, "application/json");
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
 
 api.MapGet("/storage/disks", () =>
 {
@@ -890,7 +919,7 @@ api.MapPost("/cloud-targets/{id}/pull", async (string id, CloudPullRequest req, 
 api.MapDelete("/cloud-targets/{id}", (string id, VaultDatabase db) =>
     db.DeleteCloudTarget(id) ? Results.NoContent() : Results.NotFound());
 
-api.MapGet("/enterprise/readiness", (VaultDatabase db) =>
+api.MapGet("/enterprise/readiness", (VaultDatabase db, LiveMountManager mounts) =>
 {
     var proxies = db.ListProxyServers();
     var targets = db.ListTargets();
@@ -900,11 +929,82 @@ api.MapGet("/enterprise/readiness", (VaultDatabase db) =>
         vddkProxiesCount = proxies.Count(p => p.VddkAvailable),
         totalProxiesCount = proxies.Count,
         proxmoxTargetsCount = targets.Count(t => t.ApiType == "ProxmoxVE" || t.TargetType == "proxmox"),
+        azureTargetsCount = targets.Count(t => t.ApiType == "AzureARM" || t.TargetType == "azure"),
+        awsTargetsCount = targets.Count(t => t.ApiType == "AWS-EC2" || t.TargetType == "aws"),
+        kvmTargetsCount = targets.Count(t => t.ApiType == "KVM-Libvirt" || t.TargetType == "kvm"),
         s3ObjectLockTargetsCount = clouds.Count(c => c.Summary.Contains("[WORM:", StringComparison.OrdinalIgnoreCase)),
         agentsCount = db.ListGuestAgents().Count,
-        vddkBuildScript = "deploy/build-vddk-linux.sh"
+        activeLiveMountsCount = mounts.ListMounts().Count,
+        vddkBuildScript = "deploy/build-vddk-linux.sh",
+        ciWorkflow = ".github/workflows/ci.yml"
     });
 });
+
+// === File-Level Recovery (FLR) & Instant Live Mount ===
+
+api.MapGet("/repositories/{id}/backups/{backupId}/flr", async (
+    string id, string backupId, int? diskIndex, string? prefix, int? limit, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    var repo = db.GetRepositorySecret(id);
+    if (repo is null) return Results.NotFound(new { error = "Repository tapılmadı." });
+    try
+    {
+        var res = await proxy.InspectFlrEntriesAsync(repo.Path, repo.PlainPassphrase, backupId, diskIndex ?? 0, prefix, limit ?? 500, ct);
+        return Results.Ok(res);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapGet("/repositories/{id}/backups/{backupId}/flr/download", async (
+    string id, string backupId, int? diskIndex, string path, HttpContext ctx, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(path))
+        return Results.BadRequest(new { error = "path parametri vacibdir." });
+    var repo = db.GetRepositorySecret(id);
+    if (repo is null) return Results.NotFound(new { error = "Repository tapılmadı." });
+
+    var fileName = Path.GetFileName(path.Replace('\\', '/'));
+    if (string.IsNullOrWhiteSpace(fileName)) fileName = "extracted-file.bin";
+
+    ctx.Response.ContentType = "application/octet-stream";
+    ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"{fileName.Replace("\"", "")}\"";
+    try
+    {
+        await proxy.StreamFlrEntryAsync(repo.Path, repo.PlainPassphrase, backupId, diskIndex ?? 0, path, ctx.Response.Body, ct);
+        return Results.Empty;
+    }
+    catch (Exception ex)
+    {
+        if (!ctx.Response.HasStarted)
+            return Results.BadRequest(new { error = ex.Message });
+        return Results.Empty;
+    }
+});
+
+api.MapGet("/live-mounts", (LiveMountManager mounts) => Results.Ok(mounts.ListMounts()));
+
+api.MapPost("/live-mounts/start", async (LiveMountStartRequest req, VaultDatabase db, LiveMountManager mounts, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.BackupId))
+        return Results.BadRequest(new { error = "RepositoryId və BackupId vacibdir." });
+    var repo = db.GetRepositorySecret(req.RepositoryId);
+    if (repo is null) return Results.NotFound(new { error = "Repository tapılmadı." });
+    try
+    {
+        var dto = await mounts.StartMountAsync(repo, req.BackupId, req.DiskIndex, ct);
+        return Results.Ok(dto);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPost("/live-mounts/{mountId}/stop", (string mountId, LiveMountManager mounts) =>
+    mounts.StopMount(mountId) ? Results.Ok(new { status = "stopped", mountId }) : Results.NotFound());
 
 api.MapGet("/repositories/{id}/backups/{backupId}/bmr-kit", async (string id, string backupId, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
 {

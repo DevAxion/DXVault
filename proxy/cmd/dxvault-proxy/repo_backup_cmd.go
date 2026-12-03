@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/aws"
 	"github.com/devaxion/dxvault/proxy/internal/driver/azure"
+	"github.com/devaxion/dxvault/proxy/internal/driver/kvm"
 	"github.com/devaxion/dxvault/proxy/internal/driver/proxmox"
 	sshdriver "github.com/devaxion/dxvault/proxy/internal/driver/ssh"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
@@ -133,6 +135,52 @@ func runBackup(args []string) error {
 	defer ctrl.cancel()
 	ctrl.startStdinListener()
 	ctx := ctrl.ctx
+
+	if aws.IsAWSConfig(*drvFlag, *endpoint, *user) {
+		aw := aws.New()
+		if err := aw.Connect(ctx, driver.ConnectionConfig{
+			Endpoint: *endpoint, Username: *user, Password: *password, Insecure: *insecure,
+		}); err != nil {
+			return err
+		}
+		defer func() { _ = aw.Close(context.Background()) }()
+
+		vmInfo, err := aw.ResolveVM(ctx, *vmIdent)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "[1/2] Streaming AWS EC2 %s (%s) EBS Direct -> FastCDC -> Zstd -> AES-GCM...\n", vmInfo.Name, vmInfo.MoRef)
+		manifest, stats, err := aw.StreamVMBackup(ctx, vmInfo, r, func(src io.Reader, idx int, label string, baseOff, totalB int64) io.Reader {
+			return newControlledProgressReader(src, ctrl, idx, label, baseOff, totalB)
+		})
+		if err != nil {
+			return err
+		}
+		return printBackupOutput(manifest, stats, *asJSON)
+	}
+
+	if kvm.IsKVMConfig(*drvFlag, *endpoint, *user) {
+		kv := kvm.New()
+		if err := kv.Connect(ctx, driver.ConnectionConfig{
+			Endpoint: *endpoint, Username: *user, Password: *password, Insecure: *insecure,
+		}); err != nil {
+			return err
+		}
+		defer func() { _ = kv.Close(context.Background()) }()
+
+		vmInfo, err := kv.ResolveVM(ctx, *vmIdent)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "[1/2] Streaming KVM/libvirt %s (%s) -> FastCDC -> Zstd -> AES-GCM...\n", vmInfo.Name, vmInfo.MoRef)
+		manifest, stats, err := kv.StreamVMBackup(ctx, vmInfo, *quiesce, r, func(src io.Reader, idx int, label string, baseOff, totalB int64) io.Reader {
+			return newControlledProgressReader(src, ctrl, idx, label, baseOff, totalB)
+		})
+		if err != nil {
+			return err
+		}
+		return printBackupOutput(manifest, stats, *asJSON)
+	}
 
 	if azure.IsAzureConfig(*drvFlag, *endpoint, *user) {
 		az := azure.New()

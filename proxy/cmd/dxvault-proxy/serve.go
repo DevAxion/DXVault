@@ -81,6 +81,8 @@ func runServe(args []string) error {
 	mux.HandleFunc("/v1/repo/delete-backup", d.auth(d.handleRepoDeleteBackup))
 	mux.HandleFunc("/v1/repo/retention", d.auth(d.handleRepoRetention))
 	mux.HandleFunc("/v1/repo/gc", d.auth(d.handleRepoGC))
+	mux.HandleFunc("/v1/repo/flr-list", d.auth(d.handleRepoFLRList))
+	mux.HandleFunc("/v1/repo/flr-extract", d.auth(d.handleRepoFLRExtract))
 	mux.HandleFunc("/v1/restore", d.auth(d.handleRestoreLocal))
 	mux.HandleFunc("/v1/restore-esxi", d.auth(d.handleRestoreESXi))
 	mux.HandleFunc("/v1/backup/start", d.auth(d.handleBackupStart))
@@ -317,6 +319,65 @@ func (d *proxyDaemon) handleRepoGC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, stats)
+}
+
+func (d *proxyDaemon) handleRepoFLRList(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RepoPath   string `json:"repo_path"`
+		Passphrase string `json:"passphrase"`
+		BackupID   string `json:"backup_id"`
+		DiskIndex  int    `json:"disk_index"`
+		Prefix     string `json:"prefix"`
+		Limit      int    `json:"limit"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rp, err := repo.Open(req.RepoPath, req.Passphrase)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer rp.Close()
+
+	entries, sourceKind, err := rp.InspectBackupEntries(req.BackupID, req.DiskIndex, req.Prefix, req.Limit)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"backup_id":   req.BackupID,
+		"disk_index":  req.DiskIndex,
+		"source_kind": sourceKind,
+		"entries":     entries,
+	})
+}
+
+func (d *proxyDaemon) handleRepoFLRExtract(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RepoPath   string `json:"repo_path"`
+		Passphrase string `json:"passphrase"`
+		BackupID   string `json:"backup_id"`
+		DiskIndex  int    `json:"disk_index"`
+		EntryPath  string `json:"entry_path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rp, err := repo.Open(req.RepoPath, req.Passphrase)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer rp.Close()
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if _, err := rp.ExtractBackupEntry(req.BackupID, req.DiskIndex, req.EntryPath, w); err != nil {
+		// Note: headers already flushed if partial write occurred; report error on stderr cleanly.
+		fmt.Fprintf(os.Stderr, "flr-extract error: %v\n", err)
+	}
 }
 
 func (d *proxyDaemon) handleRestoreLocal(w http.ResponseWriter, r *http.Request) {

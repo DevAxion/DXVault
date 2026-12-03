@@ -282,6 +282,24 @@
             Seçilmiş repository-də backup tapılmadı.
           </div>
         </div>
+
+        <div id="liveMountsCard" class="card hidden" style="margin-top: 14px;">
+          <h3 style="margin-top: 0;">Aktiv Instant Live Mount Endpoint-ləri (NBD / HTTP Range)</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Backup / Disk</th>
+                  <th>HTTP Range URL</th>
+                  <th>NBD TCP URL</th>
+                  <th>Başlama</th>
+                  <th class="right">Əməliyyat</th>
+                </tr>
+              </thead>
+              <tbody id="liveMountsBody"></tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
       <!-- TAB: SCHEDULES & RETENTION -->
@@ -665,6 +683,8 @@
               <option value="vmware">VMware vCenter / ESXi</option>
               <option value="proxmox">Proxmox VE (API + SSH)</option>
               <option value="azure">Microsoft Azure VM (ARM + SAS)</option>
+              <option value="aws">AWS EC2 + EBS Direct (aws://region)</option>
+              <option value="kvm">KVM / QEMU / libvirt (SSH virsh)</option>
             </select>
           </label>
         </div>
@@ -1143,6 +1163,95 @@
     </div>
   </div>
 
+  <!-- MODAL: FILE-LEVEL RECOVERY (FLR) -->
+  <div id="flrModal" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h2>Fayl Səviyyəli Bərpa (FLR) &amp; Disk Mündəricatı</h2>
+        <button class="icon-btn" onclick="closeModal('flrModal')">&times;</button>
+      </div>
+      <div class="muted" id="flrInfo" style="margin-bottom: 10px;"></div>
+      <div class="toolbar" style="margin-bottom: 10px;">
+        <input type="text" id="flrPrefix" placeholder="Yol filtri (məs. etc/nginx)..." style="flex:1;" />
+        <button type="button" class="btn btn-primary btn-sm" id="btnFlrSearch">Axtar</button>
+      </div>
+      <div class="table-wrap" style="max-height: 360px; overflow: auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Növ</th>
+              <th>Yol / Fayl</th>
+              <th>Ölçü</th>
+              <th class="right">Yüklə</th>
+            </tr>
+          </thead>
+          <tbody id="flrEntriesBody"></tbody>
+        </table>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('flrModal')">Bağla</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: DB POINT-IN-TIME RECOVERY (PITR) -->
+  <div id="pitrModal" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h2 id="pitrModalTitle">DB Point-in-Time Recovery (PITR)</h2>
+        <button class="icon-btn" onclick="closeModal('pitrModal')">&times;</button>
+      </div>
+      <input type="hidden" id="pitrAgentId" />
+      <div class="grid-2" style="margin-bottom: 12px;">
+        <label>
+          <span>Verilənlər Bazası Mühərriki</span>
+          <select id="pitrEngine">
+            <option value="postgres">PostgreSQL (WAL Archive &amp; recovery.signal)</option>
+            <option value="mysql">MySQL / MariaDB (Binlog Archive &amp; Replay)</option>
+          </select>
+        </label>
+        <label>
+          <span>Repository</span>
+          <select id="pitrRepoId"></select>
+        </label>
+      </div>
+      <form id="pitrArchiveForm" class="card" style="padding: 12px; margin-bottom: 12px;">
+        <h3 style="margin-top:0;">1. WAL / Binlog Seqmentlərini Arxivlə</h3>
+        <div class="grid-2" style="align-items: end;">
+          <label>
+            <span>Log Qovluğu (Agent maşınında)</span>
+            <input type="text" id="pitrLogDir" required placeholder="/var/lib/postgresql/16/main/pg_wal" />
+          </label>
+          <button type="submit" class="btn btn-primary" id="btnPitrArchive">Logları Arxivlə</button>
+        </div>
+      </form>
+      <form id="pitrRestoreForm" class="card" style="padding: 12px;">
+        <h3 style="margin-top:0;">2. Dəqiq Zamana (Point-in-Time) Bərpa</h3>
+        <div class="grid-2">
+          <label>
+            <span>Hədəf Zaman (RFC3339 UTC)</span>
+            <input type="text" id="pitrTargetTime" required placeholder="2026-12-03T09:00:00Z" />
+          </label>
+          <label>
+            <span>Çıxarış Qovluğu (Agent maşınında)</span>
+            <input type="text" id="pitrOutDir" required placeholder="/var/lib/dxvault-pitr-restore" />
+          </label>
+        </div>
+        <label class="checkbox-row" style="margin: 8px 0;">
+          <input type="checkbox" id="pitrIncludeBase" checked />
+          <span>Hədəf zamandan əvvəlki son baza backup-ını da bərpa et</span>
+        </label>
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary" id="btnPitrRestore">PITR Bərpa Et</button>
+        </div>
+      </form>
+      <pre id="pitrResultPre" class="log-pre hidden" style="margin-top: 10px; max-height: 180px;"></pre>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('pitrModal')">Bağla</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: ADD CLOUD / COPY TARGET -->
   <div id="cloudModal" class="modal-backdrop hidden">
     <div class="modal">
@@ -1336,6 +1445,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=6"></script>
+  <script src="/app.js?v=7"></script>
 </body>
 </html>

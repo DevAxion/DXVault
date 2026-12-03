@@ -624,6 +624,54 @@ public sealed record CloudOAuthStartRequest(
     string RedirectUri
 );
 
+// === File-Level Recovery (FLR), Instant Live Mount & DB PITR ===
+
+public sealed record FlrEntryDto(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("size")] long Size,
+    [property: JsonPropertyName("mode")] long Mode,
+    [property: JsonPropertyName("mod_time_utc")] string? ModTimeUtc,
+    [property: JsonPropertyName("is_dir")] bool IsDir,
+    [property: JsonPropertyName("kind")] string Kind
+);
+
+public sealed record FlrListResponseDto(
+    [property: JsonPropertyName("backup_id")] string BackupId,
+    [property: JsonPropertyName("disk_index")] int DiskIndex,
+    [property: JsonPropertyName("source_kind")] string SourceKind,
+    [property: JsonPropertyName("entries")] List<FlrEntryDto>? Entries
+);
+
+public sealed record LiveMountStartRequest(
+    string RepositoryId,
+    string BackupId,
+    int DiskIndex = 0
+);
+
+public sealed record LiveMountDto(
+    string MountId,
+    string RepositoryId,
+    string BackupId,
+    int DiskIndex,
+    string HttpUrl,
+    string NbdUrl,
+    string StartedUtc
+);
+
+public sealed record AgentPitrArchiveRequest(
+    string Engine,
+    string LogDir,
+    string RepositoryId
+);
+
+public sealed record AgentPitrRestoreRequest(
+    string Engine,
+    string TargetTimeUtc,
+    string RepositoryId,
+    string OutDir,
+    bool IncludeBase = true
+);
+
 
 
 

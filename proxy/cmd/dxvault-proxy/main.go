@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/aws"
 	"github.com/devaxion/dxvault/proxy/internal/driver/azure"
+	"github.com/devaxion/dxvault/proxy/internal/driver/kvm"
 	"github.com/devaxion/dxvault/proxy/internal/driver/proxmox"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
 )
@@ -55,6 +57,12 @@ func main() {
 		err = runCloudSync(os.Args[2:])
 	case "cloud-pull":
 		err = runCloudPull(os.Args[2:])
+	case "flr-list":
+		err = runFLRList(os.Args[2:])
+	case "flr-extract":
+		err = runFLRExtract(os.Args[2:])
+	case "live-mount":
+		err = runLiveMount(os.Args[2:])
 	case "serve":
 		err = runServe(os.Args[2:])
 	case "version":
@@ -93,6 +101,9 @@ Usage:
   dxvault-proxy cleanup-vm    --endpoint <host> --user <u> --vm <name|moref>
   dxvault-proxy cloud-sync    --repo <dir> [--json]   (reads DXVAULT_CLOUD_CONFIG)
   dxvault-proxy cloud-pull    --repo <dir> [--json]   (reads DXVAULT_CLOUD_CONFIG)
+  dxvault-proxy flr-list      --repo <dir> --backup-id <id> [--disk-index 0] [--json]
+  dxvault-proxy flr-extract   --repo <dir> --backup-id <id> --path <entry> --out <file|->
+  dxvault-proxy live-mount    --repo <dir> --backup-id <id> [--listen-http :18080] [--listen-nbd :10809]
   dxvault-proxy serve         --listen :8443 --token <secret> [--tls-cert c --tls-key k]
   dxvault-proxy version
 
@@ -198,6 +209,22 @@ func printReport(r driver.InventoryReport) {
 }
 
 func fetchInventoryByDriver(ctx context.Context, drvFlag string, cfg driver.ConnectionConfig) (driver.InventoryReport, error) {
+	if aws.IsAWSConfig(drvFlag, cfg.Endpoint, cfg.Username) {
+		drv := aws.New()
+		if err := drv.Connect(ctx, cfg); err != nil {
+			return driver.InventoryReport{}, err
+		}
+		defer func() { _ = drv.Close(context.Background()) }()
+		return drv.Inventory(ctx)
+	}
+	if kvm.IsKVMConfig(drvFlag, cfg.Endpoint, cfg.Username) {
+		drv := kvm.New()
+		if err := drv.Connect(ctx, cfg); err != nil {
+			return driver.InventoryReport{}, err
+		}
+		defer func() { _ = drv.Close(context.Background()) }()
+		return drv.Inventory(ctx)
+	}
 	if azure.IsAzureConfig(drvFlag, cfg.Endpoint, cfg.Username) {
 		drv := azure.New()
 		if err := drv.Connect(ctx, cfg); err != nil {

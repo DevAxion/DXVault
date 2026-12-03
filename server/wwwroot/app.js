@@ -9,6 +9,7 @@ const state = {
   proxies: [],
   agents: [],
   cloudTargets: [],
+  liveMounts: [],
   security: null,
   mailSettings: null,
   users: [],
@@ -106,7 +107,7 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings, users] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings, users, liveMounts] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
@@ -119,6 +120,7 @@ async function refreshAll() {
     api("/api/security/overview"),
     api("/api/alerts/mail"),
     api("/api/users").catch(() => []),
+    api("/api/live-mounts").catch(() => []),
   ]);
   state.targets = targets;
   state.hosts = hosts;
@@ -131,6 +133,7 @@ async function refreshAll() {
   state.security = security;
   state.mailSettings = mailSettings;
   state.users = users || [];
+  state.liveMounts = liveMounts || [];
 
   renderSummary(summary);
   renderTargets();
@@ -141,6 +144,7 @@ async function refreshAll() {
   renderProxies();
   renderAgents();
   renderCloudTargets();
+  renderLiveMounts();
   renderSecurity();
   renderMailSettings();
   renderUsers();
@@ -494,6 +498,7 @@ function renderAgents() {
         <td>${st}</td>
         <td class="right">
           <button class="btn btn-primary btn-sm" onclick="openAgentBackupModal(${idx})">Backup Al</button>
+          <button class="btn btn-secondary btn-sm" onclick="openPitrModal(${idx})">DB PITR</button>
           <button class="btn btn-secondary btn-sm" onclick="testAgent('${a.id}')">Test</button>
           <button class="btn btn-danger btn-sm" onclick="deleteAgent('${a.id}', '${esc(a.name)}')">Sil</button>
         </td>
@@ -698,9 +703,11 @@ function renderRepoBackups() {
     const kind = b.backup_type === "incremental"
       ? `<span class="badge badge-ok">Incremental</span>`
       : `<span class="badge badge-muted">Full</span>`;
-    const isAgentBackup = b.disk_format === "agent-tar" || b.disk_format === "agent-system" || b.disk_format === "agent-raw";
+    const isAgentBackup = b.disk_format === "agent-tar" || b.disk_format === "agent-system" || b.disk_format === "agent-raw" || (b.disk_format || "").startsWith("db-");
     const isProxmoxBackup = b.disk_format === "proxmox-qemu" || b.disk_format === "proxmox-lxc";
     const isAzureBackup = b.disk_format === "azure-vhd";
+    const isAwsBackup = b.disk_format === "aws-ebs-raw";
+    const isKvmBackup = b.disk_format === "kvm-qcow2";
     const isLocked = b.locked_until_utc && new Date(b.locked_until_utc) > new Date();
     const lockBadge = isLocked
       ? `<span class="badge badge-ok" title="Silinməyə qarşı kilidli: ${formatTime(b.locked_until_utc)}">Immutable</span>`
@@ -714,6 +721,10 @@ function renderRepoBackups() {
       ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'proxmox')">Proxmox-a Restore</button>`
       : isAzureBackup
       ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'azure')">Azure-a Restore</button>`
+      : isAwsBackup
+      ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'aws')">AWS-ə Restore</button>`
+      : isKvmBackup
+      ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'kvm')">KVM-ə Restore</button>`
       : `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'vmware')">ESXi-yə Restore</button>`;
     const bmrBtn = (b.disk_format === "agent-raw" || b.disk_format === "agent-system" || isProxmoxBackup)
       ? `<button class="btn btn-secondary btn-sm" onclick="openBmrKitModal('${esc(b.backup_id)}')">BMR Kit</button>`
@@ -727,6 +738,8 @@ function renderRepoBackups() {
         <td>${formatBytes(total)}</td>
         <td class="right">
           ${restoreAction}
+          <button class="btn btn-secondary btn-sm" onclick="openFlrModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Fayllar (FLR)</button>
+          <button class="btn btn-secondary btn-sm" onclick="startLiveMount('${esc(b.backup_id)}')">Live Mount</button>
           ${bmrBtn}
           <button class="btn btn-secondary btn-sm" onclick="lockRepoBackup('${esc(b.backup_id)}', 14)">Kilidlə (14g)</button>
           <button class="btn btn-secondary btn-sm" onclick="openRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Lokal Restore</button>
@@ -750,6 +763,7 @@ function populateRepoSelectors() {
   $("bRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
   $("sRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
   $("abRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
+  $("pitrRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
   $("cRepoId").innerHTML = opts || `<option value="">Əvvəlcə Repository yaradın</option>`;
   const curRestore = $("restoreRepoSelect").value;
   $("restoreRepoSelect").innerHTML = opts || `<option value="">Repository yoxdur</option>`;
@@ -958,7 +972,12 @@ window.openRestoreEsxiModal = async (backupId, vmName, driverKind = "vmware") =>
   $("reInfo").textContent = `Mənbə VM: ${vmName} | Backup: ${backupId}`;
   $("reVmName").value = `${vmName}-restored`;
   const sorted = [...state.targets].sort((a, b) => {
-    const matchFn = (t) => driverKind === "proxmox" ? t.apiType === "ProxmoxVE" : driverKind === "azure" ? t.apiType === "AzureRM" : (t.apiType !== "ProxmoxVE" && t.apiType !== "AzureRM");
+    const matchFn = (t) =>
+      driverKind === "proxmox" ? t.apiType === "ProxmoxVE" :
+      driverKind === "azure" ? t.apiType === "AzureRM" :
+      driverKind === "aws" ? t.apiType === "AWS-EC2" :
+      driverKind === "kvm" ? t.apiType === "KVM-Libvirt" :
+      !["ProxmoxVE", "AzureRM", "AWS-EC2", "KVM-Libvirt"].includes(t.apiType);
     return Number(matchFn(b)) - Number(matchFn(a));
   });
   $("reTargetId").innerHTML = sorted
@@ -1902,5 +1921,143 @@ $("btnThemeToggle").addEventListener("click", () => {
 });
 
 applyTheme(document.documentElement.dataset.theme || localStorage.getItem("dxvault_theme") || "dark");
+
+// === FLR, Live Mount & DB PITR Handlers ===
+let flrContext = { repoId: "", backupId: "" };
+
+function renderLiveMounts() {
+  const card = $("liveMountsCard");
+  const body = $("liveMountsBody");
+  card.classList.toggle("hidden", state.liveMounts.length === 0);
+  body.innerHTML = state.liveMounts.map((m) => `
+    <tr>
+      <td><code>${esc(m.backupId)}</code> (Disk #${m.diskIndex})</td>
+      <td><code>${esc(m.httpUrl)}</code></td>
+      <td><code>${esc(m.nbdUrl)}</code></td>
+      <td>${formatTime(m.startedUtc)}</td>
+      <td class="right"><button class="btn btn-danger btn-sm" onclick="stopLiveMount('${esc(m.mountId)}')">Dayandır</button></td>
+    </tr>
+  `).join("");
+}
+
+async function loadFlrEntries() {
+  const body = $("flrEntriesBody");
+  body.innerHTML = `<tr><td colspan="4" class="muted">Yüklənir...</td></tr>`;
+  try {
+    const prefix = $("flrPrefix").value.trim();
+    const q = new URLSearchParams({ diskIndex: "0", limit: "300" });
+    if (prefix) q.set("prefix", prefix);
+    const res = await api(`/api/repositories/${flrContext.repoId}/backups/${flrContext.backupId}/flr?${q}`);
+    const list = res.entries || [];
+    $("flrInfo").textContent = `Backup: ${flrContext.backupId} | Format: ${res.source_kind} | Tapılan elementlər: ${list.length}`;
+    if (list.length === 0) {
+      body.innerHTML = `<tr><td colspan="4" class="muted">Fayl və ya bölmə tapılmadı.</td></tr>`;
+      return;
+    }
+    body.innerHTML = list.map((e) => {
+      const dlUrl = `/api/repositories/${encodeURIComponent(flrContext.repoId)}/backups/${encodeURIComponent(flrContext.backupId)}/flr/download?diskIndex=0&path=${encodeURIComponent(e.path)}`;
+      const btn = e.is_dir
+        ? `<span class="muted">Qovluq</span>`
+        : `<a class="btn btn-primary btn-sm" href="${dlUrl}" download>Yüklə</a>`;
+      return `<tr><td><span class="badge badge-muted">${esc(e.kind)}</span></td><td><code>${esc(e.path)}</code></td><td>${formatBytes(e.size)}</td><td class="right">${btn}</td></tr>`;
+    }).join("");
+  } catch (err) {
+    body.innerHTML = `<tr><td colspan="4" style="color:var(--err-text);">${esc(err.message)}</td></tr>`;
+  }
+}
+
+window.openFlrModal = async (backupId, vmName) => {
+  flrContext = { repoId: $("restoreRepoSelect").value, backupId };
+  $("flrPrefix").value = "";
+  $("flrInfo").textContent = `VM: ${vmName} | Backup: ${backupId}`;
+  $("flrModal").classList.remove("hidden");
+  await loadFlrEntries();
+};
+$("btnFlrSearch").addEventListener("click", loadFlrEntries);
+
+window.startLiveMount = async (backupId) => {
+  const repositoryId = $("restoreRepoSelect").value;
+  try {
+    showToast("Instant Live Mount açılır (NBD + HTTP Range)...");
+    const m = await api("/api/live-mounts/start", {
+      method: "POST",
+      body: JSON.stringify({ repositoryId, backupId, diskIndex: 0 }),
+    });
+    state.liveMounts = await api("/api/live-mounts");
+    renderLiveMounts();
+    showToast(`Live Mount hazırdır: ${m.nbdUrl}`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.stopLiveMount = async (mountId) => {
+  try {
+    await api(`/api/live-mounts/${mountId}/stop`, { method: "POST" });
+    state.liveMounts = await api("/api/live-mounts");
+    renderLiveMounts();
+    showToast("Live Mount dayandırıldı.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.openPitrModal = (idx) => {
+  const a = state.agents[idx];
+  if (!a) return;
+  $("pitrAgentId").value = a.id;
+  $("pitrModalTitle").textContent = `DB PITR: ${a.name}`;
+  $("pitrTargetTime").value = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  $("pitrResultPre").classList.add("hidden");
+  $("pitrModal").classList.remove("hidden");
+};
+
+$("pitrArchiveForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnPitrArchive");
+  btn.disabled = true;
+  try {
+    const res = await api(`/api/agents/${$("pitrAgentId").value}/pitr/archive`, {
+      method: "POST",
+      body: JSON.stringify({
+        engine: $("pitrEngine").value,
+        logDir: $("pitrLogDir").value.trim(),
+        repositoryId: $("pitrRepoId").value,
+      }),
+    });
+    $("pitrResultPre").textContent = JSON.stringify(res, null, 2);
+    $("pitrResultPre").classList.remove("hidden");
+    showToast(`PITR: ${res.segments_archived || 0} log seqmenti arxivləndi.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("pitrRestoreForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnPitrRestore");
+  btn.disabled = true;
+  try {
+    const res = await api(`/api/agents/${$("pitrAgentId").value}/pitr/restore`, {
+      method: "POST",
+      body: JSON.stringify({
+        engine: $("pitrEngine").value,
+        targetTimeUtc: $("pitrTargetTime").value.trim(),
+        repositoryId: $("pitrRepoId").value,
+        outDir: $("pitrOutDir").value.trim(),
+        includeBase: $("pitrIncludeBase").checked,
+      }),
+    });
+    $("pitrResultPre").textContent = JSON.stringify(res, null, 2);
+    $("pitrResultPre").classList.remove("hidden");
+    showToast("DB PITR bərpası tamamlandı!", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 initConsole().catch((e) => showToast(e.message, "err"));

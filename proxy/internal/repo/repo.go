@@ -176,6 +176,11 @@ func Open(root, passphrase string) (*Repo, error) {
 	return r, nil
 }
 
+// Root returns the repository root directory path.
+func (r *Repo) Root() string {
+	return r.root
+}
+
 // Close releases zstd encoder/decoder resources.
 func (r *Repo) Close() error {
 	if r.encoder != nil {

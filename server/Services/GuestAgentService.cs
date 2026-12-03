@@ -184,6 +184,53 @@ public sealed class GuestAgentService
         return req.OutDir;
     }
 
+    public async Task<string> ArchiveDbLogsAsync(string agentId, AgentPitrArchiveRequest req, CancellationToken ct)
+    {
+        var agent = _db.GetGuestAgentSecret(agentId)
+            ?? throw new InvalidOperationException("In-Guest Agent tapılmadı.");
+        var repo = _db.GetRepositorySecret(req.RepositoryId)
+            ?? throw new InvalidOperationException("Repository tapılmadı.");
+
+        var body = JsonContent(new
+        {
+            engine = req.Engine,
+            log_dir = req.LogDir,
+            repo_path = repo.Path,
+            passphrase = repo.PlainPassphrase
+        });
+        using var client = CreateClient(agent, TimeSpan.FromMinutes(5));
+        using var res = await client.PostAsync($"{agent.BaseUrl}/v1/pitr/archive", body, ct);
+        var raw = await res.Content.ReadAsStringAsync(ct);
+        if (!res.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Agent PITR archive xətası ({(int)res.StatusCode}): {raw}");
+        return raw;
+    }
+
+    public async Task<string> RestoreDbPitrAsync(string agentId, AgentPitrRestoreRequest req, CancellationToken ct)
+    {
+        var agent = _db.GetGuestAgentSecret(agentId)
+            ?? throw new InvalidOperationException("In-Guest Agent tapılmadı.");
+        var repo = _db.GetRepositorySecret(req.RepositoryId)
+            ?? throw new InvalidOperationException("Repository tapılmadı.");
+
+        var body = JsonContent(new
+        {
+            engine = req.Engine,
+            target_time = req.TargetTimeUtc,
+            host_name = "",
+            repo_path = repo.Path,
+            passphrase = repo.PlainPassphrase,
+            out_dir = req.OutDir,
+            include_base = req.IncludeBase
+        });
+        using var client = CreateClient(agent, TimeSpan.FromMinutes(15));
+        using var res = await client.PostAsync($"{agent.BaseUrl}/v1/pitr/restore", body, ct);
+        var raw = await res.Content.ReadAsStringAsync(ct);
+        if (!res.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Agent PITR bərpa xətası ({(int)res.StatusCode}): {raw}");
+        return raw;
+    }
+
     private static HttpClient CreateClient(GuestAgentSecretRecord agent, TimeSpan timeout)
     {
         var handler = new HttpClientHandler();

@@ -61,6 +61,10 @@ func main() {
 		err = runRestoreCLI(os.Args[2:])
 	case "restore-raw":
 		err = runRestoreRawCLI(os.Args[2:])
+	case "archive-db-logs":
+		err = runArchiveDBLogsCLI(os.Args[2:])
+	case "restore-db-pitr":
+		err = runRestoreDBPITRCLI(os.Args[2:])
 	case "version":
 		fmt.Printf("dxvault-agent %s\n", agentVersion)
 		return
@@ -84,7 +88,9 @@ Usage:
   dxvault-agent serve   --listen :8444 --token <secret> [--tls-cert c --tls-key k]
   dxvault-agent backup  --path <dir> --repo <dir> [--passphrase <p>] [--snapshot=true]
   dxvault-agent restore     --repo <dir> --backup-id <id> --out <dir> [--passphrase <p>]
-  dxvault-agent restore-raw --repo <dir> --backup-id <id> --disk-index 0 --target <device_or_img> [--passphrase <p>]
+  dxvault-agent restore-raw     --repo <dir> --backup-id <id> --disk-index 0 --target <device_or_img> [--passphrase <p>]
+  dxvault-agent archive-db-logs --engine <postgres|mysql> --log-dir <dir> --repo <dir> [--passphrase <p>]
+  dxvault-agent restore-db-pitr --engine <postgres|mysql> --target-time <RFC3339> --repo <dir> --out <dir>
   dxvault-agent version
 `, agentVersion)
 }
@@ -108,6 +114,8 @@ func runServe(args []string) error {
 	mux.HandleFunc("/v1/backup/start", d.auth(d.handleBackupStart))
 	mux.HandleFunc("/v1/jobs/", d.auth(d.handleJobAction))
 	mux.HandleFunc("/v1/restore", d.auth(d.handleRestore))
+	mux.HandleFunc("/v1/pitr/archive", d.auth(d.handlePITRArchive))
+	mux.HandleFunc("/v1/pitr/restore", d.auth(d.handlePITRRestore))
 
 	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 15 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -470,6 +478,141 @@ func runRestoreRawCLI(args []string) error {
 	}
 	fmt.Printf("BMR restored %d bytes (%s) to %s (SHA-256 verified)\n", disk.StreamBytes, disk.Label, *target)
 	return nil
+}
+
+func runArchiveDBLogsCLI(args []string) error {
+	fs := flag.NewFlagSet("archive-db-logs", flag.ContinueOnError)
+	engine := fs.String("engine", "postgres", "postgres or mysql")
+	logDir := fs.String("log-dir", "", "WAL / binlog directory")
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository path")
+	pass := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository passphrase")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rp, err := openOrInitRepo(*repoPath, *pass)
+	if err != nil {
+		return err
+	}
+	defer rp.Close()
+	host, _ := os.Hostname()
+	res, err := agent.ArchiveWALSegments(context.Background(), rp, agent.PITRArchiveConfig{
+		Engine: *engine, HostName: host, LogDir: *logDir,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(res)
+	}
+	fmt.Printf("PITR archived %d %s segments (backup_id=%s)\n", res.SegmentsArchived, res.Engine, res.BackupID)
+	return nil
+}
+
+func runRestoreDBPITRCLI(args []string) error {
+	fs := flag.NewFlagSet("restore-db-pitr", flag.ContinueOnError)
+	engine := fs.String("engine", "postgres", "postgres or mysql")
+	targetStr := fs.String("target-time", "", "RFC3339 target timestamp (e.g. 2026-12-02T10:20:00Z)")
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository path")
+	pass := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository passphrase")
+	outDir := fs.String("out", "", "output directory")
+	hostFilter := fs.String("host", "", "optional host filter")
+	includeBase := fs.Bool("include-base", true, "restore base backup prior to logs")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	tt, err := time.Parse(time.RFC3339, strings.TrimSpace(*targetStr))
+	if err != nil {
+		return fmt.Errorf("invalid --target-time (expected RFC3339): %w", err)
+	}
+	rp, err := repo.Open(*repoPath, *pass)
+	if err != nil {
+		return err
+	}
+	defer rp.Close()
+	res, err := agent.RestoreDBPointInTime(context.Background(), rp, agent.PITRRestoreConfig{
+		Engine: *engine, HostName: *hostFilter, TargetTime: tt, OutDir: *outDir, IncludeBase: *includeBase,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(res)
+	}
+	fmt.Printf("PITR restored %d segments to %s (config: %s)\n", len(res.RestoredSegments), res.LogsDir, res.RecoveryConfigPath)
+	return nil
+}
+
+func (d *agentDaemon) handlePITRArchive(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Engine     string `json:"engine"`
+		LogDir     string `json:"log_dir"`
+		RepoPath   string `json:"repo_path"`
+		Passphrase string `json:"passphrase"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rp, err := openOrInitRepo(req.RepoPath, req.Passphrase)
+	if err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer rp.Close()
+	host, _ := os.Hostname()
+	res, err := agent.ArchiveWALSegments(r.Context(), rp, agent.PITRArchiveConfig{
+		Engine: req.Engine, HostName: host, LogDir: req.LogDir,
+	})
+	if err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (d *agentDaemon) handlePITRRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Engine      string `json:"engine"`
+		TargetTime  string `json:"target_time"`
+		HostName    string `json:"host_name"`
+		RepoPath    string `json:"repo_path"`
+		Passphrase  string `json:"passphrase"`
+		OutDir      string `json:"out_dir"`
+		IncludeBase bool   `json:"include_base"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	tt, err := time.Parse(time.RFC3339, strings.TrimSpace(req.TargetTime))
+	if err != nil {
+		writeJSONErr(w, http.StatusBadRequest, "invalid target_time (RFC3339 required)")
+		return
+	}
+	rp, err := repo.Open(req.RepoPath, req.Passphrase)
+	if err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer rp.Close()
+	res, err := agent.RestoreDBPointInTime(r.Context(), rp, agent.PITRRestoreConfig{
+		Engine: req.Engine, HostName: req.HostName, TargetTime: tt, OutDir: req.OutDir, IncludeBase: req.IncludeBase,
+	})
+	if err != nil {
+		writeJSONErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func openOrInitRepo(path, passphrase string) (*repo.Repo, error) {

@@ -35,6 +35,8 @@ public interface IProxyRunner
     Task<CloudSyncStatsDto> SyncCloudAsync(string repoPath, string cloudConfigJson, CancellationToken ct);
     Task<CloudSyncStatsDto> PullCloudAsync(string localDir, string cloudConfigJson, CancellationToken ct);
     Task<ProxyBackupManifest> LockBackupAsync(string repoPath, string passphrase, string backupId, int days, CancellationToken ct);
+    Task<FlrListResponseDto> InspectFlrEntriesAsync(string repoPath, string passphrase, string backupId, int diskIndex, string? prefix, int limit, CancellationToken ct);
+    Task StreamFlrEntryAsync(string repoPath, string passphrase, string backupId, int diskIndex, string entryPath, Stream destination, CancellationToken ct);
 }
 
 public sealed class LocalCliProxyRunner : IProxyRunner
@@ -326,6 +328,69 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromSeconds(30), ct);
         return JsonSerializer.Deserialize<ProxyBackupManifest>(stdout)
             ?? throw new InvalidOperationException("Proxy returned empty lock-backup JSON.");
+    }
+
+    public async Task<FlrListResponseDto> InspectFlrEntriesAsync(
+        string repoPath, string passphrase, string backupId, int diskIndex, string? prefix, int limit, CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = passphrase };
+        var args = new List<string>
+        {
+            "flr-list",
+            "--repo", repoPath,
+            "--backup-id", backupId,
+            "--disk-index", Math.Max(0, diskIndex).ToString(),
+            "--limit", Math.Clamp(limit, 1, 2000).ToString(),
+            "--json"
+        };
+        if (!string.IsNullOrWhiteSpace(prefix))
+        {
+            args.Add("--prefix");
+            args.Add(prefix.Trim());
+        }
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(2), ct);
+        return JsonSerializer.Deserialize<FlrListResponseDto>(stdout)
+            ?? new FlrListResponseDto(backupId, diskIndex, "unknown", []);
+    }
+
+    public async Task StreamFlrEntryAsync(
+        string repoPath, string passphrase, string backupId, int diskIndex, string entryPath, Stream destination, CancellationToken ct)
+    {
+        if (!File.Exists(_proxyBinaryPath))
+            throw new InvalidOperationException($"Go proxy binary not found at '{_proxyBinaryPath}'.");
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = _proxyBinaryPath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.Environment["DXVAULT_REPO_PASSPHRASE"] = passphrase;
+        foreach (var a in new[]
+        {
+            "flr-extract",
+            "--repo", repoPath,
+            "--backup-id", backupId,
+            "--disk-index", Math.Max(0, diskIndex).ToString(),
+            "--path", entryPath,
+            "--out", "-"
+        })
+        {
+            psi.ArgumentList.Add(a);
+        }
+
+        using var proc = new Process { StartInfo = psi };
+        if (!proc.Start())
+            throw new InvalidOperationException("Failed to start dxvault-proxy for FLR extract.");
+
+        var errTask = proc.StandardError.ReadToEndAsync(ct);
+        await proc.StandardOutput.BaseStream.CopyToAsync(destination, ct);
+        await proc.WaitForExitAsync(ct);
+        var err = await errTask;
+        if (proc.ExitCode != 0)
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(err) ? $"flr-extract exited with {proc.ExitCode}" : err.Trim());
     }
 
     private async Task<(string Stdout, string Stderr)> RunProxyAsync(

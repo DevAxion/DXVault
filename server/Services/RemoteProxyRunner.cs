@@ -275,4 +275,10 @@ public sealed class RoutingProxyRunner(
 
     public Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct) =>
         local.RunGCAsync(repoPath, repoPassphrase, ct);
+
+    public Task<FlrListResponseDto> InspectFlrEntriesAsync(string repoPath, string passphrase, string backupId, int diskIndex, string? prefix, int limit, CancellationToken ct) =>
+        local.InspectFlrEntriesAsync(repoPath, passphrase, backupId, diskIndex, prefix, limit, ct);
+
+    public Task StreamFlrEntryAsync(string repoPath, string passphrase, string backupId, int diskIndex, string entryPath, Stream destination, CancellationToken ct) =>
+        local.StreamFlrEntryAsync(repoPath, passphrase, backupId, diskIndex, entryPath, destination, ct);
 }
