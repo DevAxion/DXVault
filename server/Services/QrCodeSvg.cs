@@ -25,7 +25,7 @@ public static class QrCodeSvg
         new(10, 274, 18, 4, [6, 28, 50]),
     ];
 
-    public static string GenerateSvg(string text, int quietZone = 3)
+    public static string GenerateSvg(string text, int quietZone = 4)
     {
         var payload = Encoding.UTF8.GetBytes(text);
         var spec = PickVersion(payload.Length);
@@ -59,7 +59,7 @@ public static class QrCodeSvg
         var m = bestModules!;
         int totalDim = size + quietZone * 2;
         var sb = new StringBuilder();
-        sb.Append($"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {totalDim} {totalDim}\" shape-rendering=\"crispEdges\" style=\"background:#fff;border-radius:8px;width:168px;height:168px;\">");
+        sb.Append($"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {totalDim} {totalDim}\" shape-rendering=\"crispEdges\" style=\"background:#fff;border-radius:6px;width:200px;height:200px;display:block;\">");
         sb.Append("<path fill=\"#000\" d=\"");
         for (int y = 0; y < size; y++)
         {
@@ -342,14 +342,16 @@ public static class QrCodeSvg
             rem = (rem << 1) ^ ((rem >> 9) * 0x537);
         int bits = ((data << 10) | rem) ^ 0x5412;
 
-        for (int i = 0; i <= 5; i++) m[8, i] = ((bits >> i) & 1) != 0;
-        m[8, 7] = ((bits >> 6) & 1) != 0;
+        // Copy 1: top-left finder perimeter (bit 0 at (8,0) .. bit 14 at (0,8))
+        for (int i = 0; i <= 5; i++) m[i, 8] = ((bits >> i) & 1) != 0;
+        m[7, 8] = ((bits >> 6) & 1) != 0;
         m[8, 8] = ((bits >> 7) & 1) != 0;
-        m[7, 8] = ((bits >> 8) & 1) != 0;
-        for (int i = 9; i < 15; i++) m[14 - i, 8] = ((bits >> i) & 1) != 0;
+        m[8, 7] = ((bits >> 8) & 1) != 0;
+        for (int i = 9; i < 15; i++) m[8, 14 - i] = ((bits >> i) & 1) != 0;
 
-        for (int i = 0; i < 8; i++) m[size - 1 - i, 8] = ((bits >> i) & 1) != 0;
-        for (int i = 8; i < 15; i++) m[8, size - 15 + i] = ((bits >> i) & 1) != 0;
+        // Copy 2: top-right horizontal (bits 0..7) and bottom-left vertical (bits 8..14)
+        for (int i = 0; i < 8; i++) m[8, size - 1 - i] = ((bits >> i) & 1) != 0;
+        for (int i = 8; i < 15; i++) m[size - 15 + i, 8] = ((bits >> i) & 1) != 0;
         m[size - 8, 8] = true;
     }
 

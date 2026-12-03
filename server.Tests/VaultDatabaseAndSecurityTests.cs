@@ -306,6 +306,68 @@ public sealed class VaultDatabaseAndSecurityTests : IDisposable
         Assert.Null(db.UpdateSchedule("non-existent", new ScheduleCreateRequest("x", target.Id, "vm-5", repo.Id)));
     }
 
+    [Fact]
+    public void QrCodeSvg_GeneratesValidIsoFormatBitsAndQuietZone()
+    {
+        var secret = SecurityCrypto.GenerateTotpSecret();
+        var uri = SecurityCrypto.BuildOtpAuthUri("DXVault", "admin", secret);
+        var svg = QrCodeSvg.GenerateSvg(uri);
+
+        var vbPrefix = "viewBox=\"0 0 ";
+        var vbStart = svg.IndexOf(vbPrefix, StringComparison.Ordinal);
+        Assert.True(vbStart >= 0);
+        var vbRest = svg[(vbStart + vbPrefix.Length)..];
+        var totalDim = int.Parse(vbRest.Split(' ')[0]);
+        const int quietZone = 4;
+        var size = totalDim - quietZone * 2;
+        Assert.True(size >= 29 && (size - 17) % 4 == 0);
+
+        var grid = new bool[totalDim, totalDim];
+        var dPrefix = " d=\"";
+        var dStart = svg.IndexOf(dPrefix, StringComparison.Ordinal) + dPrefix.Length;
+        var dEnd = svg.IndexOf("\"/>", dStart, StringComparison.Ordinal);
+        var path = svg[dStart..dEnd];
+        foreach (var token in path.Split('M', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var coords = token.Replace("h1v1h-1z", "").Split(',');
+            int x = int.Parse(coords[0]);
+            int y = int.Parse(coords[1]);
+            Assert.InRange(x, quietZone, totalDim - quietZone - 1);
+            Assert.InRange(y, quietZone, totalDim - quietZone - 1);
+            grid[y, x] = true;
+        }
+
+        bool Mod(int x, int y) => grid[y + quietZone, x + quietZone];
+
+        // Read Copy 1 format bits (0..14)
+        int copy1 = 0;
+        for (int i = 0; i <= 5; i++) if (Mod(8, i)) copy1 |= 1 << i;
+        if (Mod(8, 7)) copy1 |= 1 << 6;
+        if (Mod(8, 8)) copy1 |= 1 << 7;
+        if (Mod(7, 8)) copy1 |= 1 << 8;
+        for (int i = 9; i < 15; i++) if (Mod(14 - i, 8)) copy1 |= 1 << i;
+
+        // Read Copy 2 format bits (0..14) and dark module
+        int copy2 = 0;
+        for (int i = 0; i < 8; i++) if (Mod(size - 1 - i, 8)) copy2 |= 1 << i;
+        for (int i = 8; i < 15; i++) if (Mod(8, size - 15 + i)) copy2 |= 1 << i;
+        Assert.True(Mod(8, size - 8));
+
+        Assert.Equal(copy1, copy2);
+
+        // Unmask format info (XOR 0x5412) and verify BCH(15, 5) remainder == 0 and EC Level == L (01)
+        int unmasked = copy1 ^ 0x5412;
+        int ecLevel = (unmasked >> 13) & 0b11;
+        Assert.Equal(0b01, ecLevel);
+        int rem = unmasked;
+        for (int bit = 14; bit >= 10; bit--)
+        {
+            if (((rem >> bit) & 1) != 0)
+                rem ^= 0x537 << (bit - 10);
+        }
+        Assert.Equal(0, rem);
+    }
+
     private static string ComputeCurrentTotp(string base32)
     {
         const string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
