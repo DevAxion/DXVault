@@ -685,18 +685,7 @@ function renderSanStorage() {
   const luns = ov.luns || [];
   const mounts = ov.mounts || [];
 
-  if (hbas.length > 0) {
-    const hbaPills = hbas.map((h) => {
-      const ok = (h.portState || "").toLowerCase() === "online";
-      const cls = ok ? "badge-ok" : "badge-warn";
-      return `<span class="badge ${cls}" title="WWNN: ${esc(h.nodeNameWwnn || "-")}">${esc(h.hostName)}: <code>${esc(h.portNameWwpn || "-")}</code> • ${esc(h.portState || "?")} (${esc(h.speed || "-")})</span>`;
-    }).join(" ");
-    hbaEl.innerHTML = `<div class="inv-stat-pills"><span class="muted">Initiator portları (storage-də bu WWPN / IQN-ə LUN təqdim edin):</span> ${hbaPills}</div>`;
-  } else {
-    hbaEl.innerHTML = state.serverPlatform === "windows"
-      ? `<div class="muted">FC / iSCSI initiator portu oxunmadı (server Administrator kimi işləməlidir və ya HBA yoxdur). Disklər aşağıda göstərilir.</div>`
-      : `<div class="muted">FC HBA (/sys/class/fc_host) aşkarlanmadı — iSCSI / multipath / lokal blok cihazlar aşağıda göstərilir.</div>`;
-  }
+  hbaEl.innerHTML = renderSanIdentity(hbas, ov.host);
 
   emptyEl.classList.toggle("hidden", luns.length > 0);
   body.innerHTML = luns.map((l) => {
@@ -740,6 +729,45 @@ function renderSanStorage() {
       </tr>
     `;
   }).join("");
+}
+
+function sanIdRow(label, value, sub) {
+  return `<div class="ov-row"><div class="ov-rt" style="flex-wrap:wrap"><span class="muted" style="min-width:92px">${esc(label)}</span>
+    <code style="white-space:normal;word-break:break-all">${esc(value)}</code>${sub ? `<span class="cell-sub">${sub}</span>` : ""}
+    <button type="button" class="btn btn-secondary btn-sm" style="margin-left:auto" onclick="copySanId(this, '${esc(value)}')">Kopyala</button></div></div>`;
+}
+
+window.copySanId = async (btn, value) => {
+  try {
+    await navigator.clipboard.writeText(value);
+    btn.textContent = "Kopyalandı";
+    setTimeout(() => (btn.textContent = "Kopyala"), 1500);
+  } catch {
+    showToast(value, "ok");
+  }
+};
+
+function renderSanIdentity(hbas, host) {
+  const rows = [];
+  for (const h of hbas.filter((x) => x.hostName !== "iSCSI")) {
+    const ok = (h.portState || "").toLowerCase() === "online";
+    rows.push(sanIdRow(`FC WWPN`, h.portNameWwpn || "-",
+      `<span class="badge ${ok ? "badge-ok" : "badge-warn"}">${esc(h.portState || "?")}</span>${h.nodeNameWwnn ? ` WWNN ${esc(h.nodeNameWwnn)}` : ""}`));
+  }
+  if (host?.iscsiIqn) {
+    rows.push(sanIdRow("iSCSI IQN", host.iscsiIqn,
+      host.iscsiIqnIsDefault ? `<span class="badge badge-warn" title="Admin hüququ olmadan oxunmadı; Windows-un standart adıdır">standart (təxmini)</span>` : ""));
+  }
+  if (!rows.length) {
+    rows.push(`<div class="ov-empty">Bu serverdə FC WWPN və ya iSCSI IQN tapılmadı.</div>`);
+  }
+  const hints = (host?.hints || []).map((t) => ovAlert("warn", t, "")).join("");
+  return `<div class="card" style="margin-bottom:12px">
+    <div class="card-head"><h3>Bu serverin storage identifikatorları</h3>
+      <div class="r">Storage-də host yaradın → bu WWPN / IQN-i əlavə edin → LUN-u həmin hosta map edin → <b>Rescan</b></div></div>
+    ${rows.join("")}
+    ${hints}
+  </div>`;
 }
 
 window.openSanMountModal = (devicePath, name, fsType, sizeBytes) => {

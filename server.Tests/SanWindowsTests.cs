@@ -82,6 +82,10 @@ public sealed class SanWindowsTests
     }
 
     [Fact]
+    public void Default_iqn_follows_microsoft_format() =>
+        Assert.Equal("iqn.1991-05.com.microsoft:backup01.corp.local", SanStorageService.DefaultMicrosoftIqn("BACKUP01.corp.local."));
+
+    [Fact]
     public void Windows_mount_path_is_under_system_drive()
     {
         var p = SanStorageService.BuildWindowsSanMountPath("Prod LUN!", "abcdef123456");

@@ -49,12 +49,12 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
         {
             var winPorts = await DiscoverWindowsPortsAsync(ct);
             var winLuns = await DiscoverWindowsLunsAsync(ct);
-            return new SanInventoryDto(winPorts, winLuns, RefreshMountsLive(db.ListSanMounts()));
+            return new SanInventoryDto(winPorts, winLuns, RefreshMountsLive(db.ListSanMounts()), await GetWindowsHostInfoAsync(winPorts, ct));
         }
         var hbas = DiscoverFcHbas();
         var luns = OperatingSystem.IsLinux() ? await DiscoverLinuxSanLunsAsync(ct) : new List<SanLunDto>();
         var mounts = RefreshMountsLive(db.ListSanMounts());
-        return new SanInventoryDto(hbas, luns, mounts);
+        return new SanInventoryDto(hbas, luns, mounts, GetLinuxHostInfo(hbas));
     }
 
     public async Task<SanInventoryDto> RescanFcAndScsiAsync(CancellationToken ct)
@@ -230,6 +230,25 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
             }
         }
         return outList;
+    }
+
+    private static SanHostInfoDto GetLinuxHostInfo(List<FcHbaInfoDto> hbas)
+    {
+        string? iqn = null;
+        try
+        {
+            const string f = "/etc/iscsi/initiatorname.iscsi";
+            if (File.Exists(f))
+                iqn = File.ReadLines(f).Select(l => l.Trim())
+                    .FirstOrDefault(l => l.StartsWith("InitiatorName=", StringComparison.Ordinal))?["InitiatorName=".Length..].Trim();
+        }
+        catch { /* unreadable */ }
+        var elevated = Environment.IsPrivilegedProcess;
+        var hints = new List<string>();
+        if (!elevated) hints.Add("Server root kimi işləmir: rescan, format və mount alınmayacaq (systemd xidməti root ilə işləməlidir).");
+        if (hbas.Count == 0) hints.Add("FC HBA tapılmadı (/sys/class/fc_host boşdur). FC kartı və driver-i yoxlayın; iSCSI üçün aşağıdakı IQN istifadə olunur.");
+        if (iqn is null) hints.Add("iSCSI initiator quraşdırılmayıb: sudo apt-get install -y open-iscsi (IQN /etc/iscsi/initiatorname.iscsi faylında yaranır).");
+        return new SanHostInfoDto("linux", elevated, iqn, false, iqn is not null, hints);
     }
 
     private static List<FcHbaInfoDto> DiscoverFcHbas()

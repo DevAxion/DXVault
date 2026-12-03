@@ -191,6 +191,37 @@ public sealed partial class SanStorageService
         return list;
     }
 
+    private async Task<SanHostInfoDto> GetWindowsHostInfoAsync(List<FcHbaInfoDto> ports, CancellationToken ct)
+    {
+        var elevated = Environment.IsPrivilegedProcess;
+        var iqn = ports.FirstOrDefault(p => p.HostName == "iSCSI")?.PortNameWwpn;
+        var isDefault = false;
+        if (string.IsNullOrWhiteSpace(iqn))
+        {
+            // Without admin rights Windows hides initiator ports. Unless an admin changed it, the
+            // Microsoft initiator name is derived from the FQDN, so show that as a best guess.
+            iqn = DefaultMicrosoftIqn(System.Net.Dns.GetHostEntry("").HostName);
+            isDefault = true;
+        }
+        var svcRunning = false;
+        try
+        {
+            var st = await RunPowerShellAsync("(Get-Service MSiSCSI).Status", null, TimeSpan.FromSeconds(10), ct);
+            svcRunning = st.Trim().Equals("Running", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { /* ignore */ }
+
+        var hints = new List<string>();
+        if (!elevated) hints.Add("Server Administrator kimi işləmir: Windows WWPN/IQN-i gizlədir, rescan/format/mount da alınmayacaq. DXVault-u xidmət kimi və ya \"Run as administrator\" ilə başladın.");
+        if (!ports.Any(p => p.HostName == "FC"))
+            hints.Add(elevated ? "FC HBA tapılmadı. FC kartı və driver-i yoxlayın; iSCSI üçün aşağıdakı IQN istifadə olunur." : "FC WWPN-lər Administrator hüququ olmadan oxunmur.");
+        if (!svcRunning) hints.Add("iSCSI üçün Microsoft iSCSI Initiator xidməti dayanıb: Set-Service MSiSCSI -StartupType Automatic; Start-Service MSiSCSI");
+        return new SanHostInfoDto("windows", elevated, iqn, isDefault, svcRunning, hints);
+    }
+
+    public static string DefaultMicrosoftIqn(string fqdn) =>
+        "iqn.1991-05.com.microsoft:" + (fqdn ?? "").Trim().TrimEnd('.').ToLowerInvariant();
+
     /// <summary>"2100001B32A0B1C2" → "0x2100001b32a0b1c2" (same shape as Linux sysfs); IQNs pass through.</summary>
     public static string FormatWwn(string? raw)
     {

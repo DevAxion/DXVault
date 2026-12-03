@@ -780,7 +780,18 @@ public sealed record SanMountDto(
 public sealed record SanInventoryDto(
     List<FcHbaInfoDto> Hbas,
     List<SanLunDto> Luns,
-    List<SanMountDto> Mounts
+    List<SanMountDto> Mounts,
+    SanHostInfoDto? Host = null
+);
+
+/// <summary>What the storage admin needs to present a LUN to this server.</summary>
+public sealed record SanHostInfoDto(
+    string Platform,
+    bool Elevated,
+    string? IscsiIqn,
+    bool IscsiIqnIsDefault,
+    bool IscsiServiceRunning,
+    List<string> Hints
 );
 
 public sealed record SanMountRequest(
