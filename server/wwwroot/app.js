@@ -154,8 +154,7 @@ async function refreshAll() {
   populateProxySelector();
   await refreshVms();
 
-  if (state.repos.length > 0 && !$("restoreRepoSelect").value) {
-    $("restoreRepoSelect").value = state.repos[0].id;
+  if (state.repos.length > 0 && $("restoreRepoSelect").value) {
     await loadRepoBackups();
   }
   scheduleJobPollIfRunning();
@@ -608,6 +607,7 @@ function renderJobs() {
       : j.status === "Cancelled" ? `<span class="badge badge-muted">Cancelled</span>`
       : `<span class="badge badge-err" title="${esc(j.errorMessage)}">Failed</span>`;
 
+    const isRestore = j.backupType === "restore";
     let middleHtml = "";
     if (isJobActive(j)) {
       const pct = (j.progressPercent || 0).toFixed(1);
@@ -619,17 +619,19 @@ function renderJobs() {
         </div>
       `;
     } else if (j.status === "Succeeded") {
-      middleHtml = `${formatBytes(j.rawBytes)} &rarr; <strong>${formatBytes(j.storedBytes)}</strong> <div class="muted" style="font-size:11px;">${j.uniqueChunks} unique / ${j.dedupedChunks} dedup</div>`;
+      middleHtml = isRestore
+        ? `<strong>${j.rawBytes > 0 ? formatBytes(j.rawBytes) : "Tamamlandı"}</strong> bərpa olundu <div class="muted" style="font-size:11px;">${j.storedBytes || 1} disk • MoRef: ${esc(j.vmMoRef || "-")}</div>`
+        : `${formatBytes(j.rawBytes)} &rarr; <strong>${formatBytes(j.storedBytes)}</strong> <div class="muted" style="font-size:11px;">${j.uniqueChunks} unique / ${j.dedupedChunks} dedup</div>`;
     } else {
       middleHtml = j.errorMessage ? `<span style="color:var(--err-text);font-size:12px;">${esc(j.errorMessage)}</span>` : "-";
     }
 
     let actionsHtml = "";
     if (j.status === "Running") {
-      actionsHtml = `
-        <button class="btn btn-secondary btn-sm" title="Qısa fasilə üçün (snapshot açıq qalır)" onclick="controlJob('${j.id}', 'pause')">Pause</button>
-        <button class="btn btn-danger btn-sm" onclick="controlJob('${j.id}', 'cancel')">Ləğv Et</button>
-      `;
+      const pauseBtn = isRestore
+        ? ""
+        : `<button class="btn btn-secondary btn-sm" title="Qısa fasilə üçün (snapshot açıq qalır)" onclick="controlJob('${j.id}', 'pause')">Pause</button> `;
+      actionsHtml = `${pauseBtn}<button class="btn btn-danger btn-sm" onclick="controlJob('${j.id}', 'cancel')">Ləğv Et</button>`;
     } else if (j.status === "Paused") {
       actionsHtml = `
         <button class="btn btn-primary btn-sm" onclick="controlJob('${j.id}', 'resume')">Davam Et</button>
@@ -640,16 +642,21 @@ function renderJobs() {
       actionsHtml = `${logBtn}<button class="btn btn-danger btn-sm" onclick="deleteJob('${j.id}')">Sil</button>`;
     }
 
-    const typeBadge = j.backupType === "incremental"
+    const typeBadge = isRestore
+      ? `<span class="badge badge-ok" style="margin-left:4px;">Restore</span>`
+      : j.backupType === "incremental"
       ? `<span class="badge badge-ok" style="margin-left:4px;">CBT Inc</span>`
       : j.backupType === "full"
       ? `<span class="badge badge-muted" style="margin-left:4px;">Full</span>`
       : "";
+    const flowText = isRestore
+      ? `${esc(j.repositoryName)} &rarr; ${esc(j.targetName)}`
+      : `${esc(j.targetName)} &rarr; ${esc(j.repositoryName)}`;
 
     return `
       <tr>
         <td><strong>${esc(j.vmName)}</strong> <span class="muted">(${esc(j.vmMoRef)})</span></td>
-        <td>${esc(j.targetName)} &rarr; ${esc(j.repositoryName)}</td>
+        <td>${flowText}</td>
         <td>${st}${typeBadge}</td>
         <td>${middleHtml}</td>
         <td><code>${esc(j.backupId || "-")}</code></td>
@@ -1213,6 +1220,9 @@ function switchTab(tab) {
   if (location.hash !== `#${tab}`) {
     history.replaceState(null, "", `#${tab}`);
   }
+  if (tab === "jobs" && $("restoreRepoSelect")?.value) {
+    void loadRepoBackups();
+  }
 }
 
 $("btnAddTarget").addEventListener("click", openAddTarget);
@@ -1376,11 +1386,7 @@ $("restoreEsxiForm").addEventListener("submit", async (e) => {
   const btn = $("btnRunRestoreEsxi");
   const statusEl = $("reStatus");
   btn.disabled = true;
-  statusEl.classList.remove("hidden");
-  statusEl.style.color = "";
-  statusEl.textContent = "VM yaradılır və disklər yüklənir (böyük disklərdə bir neçə dəqiqə çəkə bilər)...";
   try {
-    showToast("VM ESXi/vCenter-ə bərpa edilir...");
     const payload = {
       repositoryId: $("reRepoId").value,
       backupId: $("reBackupId").value,
@@ -1392,26 +1398,11 @@ $("restoreEsxiForm").addEventListener("submit", async (e) => {
       memoryMb: parseInt($("reMem").value, 10) || 4096,
       powerOn: $("rePowerOn").checked,
     };
-    const started = await api("/api/restore-esxi/start", { method: "POST", body: JSON.stringify(payload) });
-    while (true) {
-      await new Promise((r) => setTimeout(r, 1500));
-      const job = await api(`/api/restore-esxi/${started.jobId}`);
-      const progText = job.totalBytes > 0
-        ? `${job.percent}% (${formatBytes(job.bytesProcessed)} / ${formatBytes(job.totalBytes)} • ${job.speedMbS} MB/s)`
-        : "Hazırlanır...";
-      const tail = job.logTail ? `\n${job.logTail}` : "";
-      if (job.status === "Succeeded") {
-        const res = job.result;
-        closeModal("restoreEsxiModal");
-        showToast(`VM "${res.vm_name}" (${res.vm_moref}) datastore "${res.datastore_name}" üzərinə bərpa olundu!`, "ok");
-        break;
-      }
-      if (job.status === "Failed") {
-        throw new Error(`${job.error || "Restore xətası"}${tail}`);
-      }
-      statusEl.style.whiteSpace = "pre-wrap";
-      statusEl.textContent = `Yüklənir: ${progText}${tail}`;
-    }
+    await api("/api/restore-esxi/start", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("restoreEsxiModal");
+    switchTab("jobs");
+    await refreshAll();
+    showToast(`Restore tapşırığı başladıldı: "${payload.vmName}"`, "ok");
   } catch (err) {
     statusEl.classList.remove("hidden");
     statusEl.style.whiteSpace = "pre-wrap";

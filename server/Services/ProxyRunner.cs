@@ -322,6 +322,7 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         catch (OperationCanceledException)
         {
             try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+            if (ct.IsCancellationRequested) throw;
             throw new TimeoutException("dxvault-proxy restore-esxi timed out after 185m.");
         }
 

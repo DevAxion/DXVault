@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using DXVault.Server.Models;
 
 namespace DXVault.Server.Services;
@@ -10,6 +11,7 @@ public sealed class BackupExecutionService
         public string TargetId { get; init; } = "";
         public string VmMoRef { get; init; } = "";
         public IProxyJobHandle? Handle { get; set; }
+        public CancellationTokenSource? Cts { get; init; }
         public volatile bool CancelRequested;
     }
 
@@ -122,6 +124,73 @@ public sealed class BackupExecutionService
         return job;
     }
 
+    public BackupJobDto StartRestoreToEsxi(RestoreToEsxiRequest req)
+    {
+        var target = _db.GetTargetSecret(req.TargetId)
+            ?? throw new InvalidOperationException("Target tapılmadı.");
+        var repo = _db.GetRepositorySecret(req.RepositoryId)
+            ?? throw new InvalidOperationException("Repository tapılmadı.");
+
+        var job = _db.CreateRestoreJob(target.Id, target.Name, req.VmName.Trim(), repo.Id, repo.Name, req.BackupId);
+        var cts = new CancellationTokenSource();
+        var state = new ActiveJobState { TargetId = target.Id, VmMoRef = "restore", Cts = cts };
+        _active[job.Id] = state;
+
+        _ = Task.Run(async () =>
+        {
+            var logs = new StringBuilder();
+            long lastBytes = 0;
+            try
+            {
+                _logger.LogInformation("Starting direct restore job {JobId}: {BackupId} -> {TargetName}/{VmName}",
+                    job.Id, req.BackupId, target.Name, req.VmName);
+
+                var res = await _proxy.RestoreToEsxiAsync(
+                    target,
+                    repo.Path,
+                    repo.PlainPassphrase,
+                    req,
+                    cts.Token,
+                    prog =>
+                    {
+                        if (prog.TotalBytes > 0) lastBytes = prog.TotalBytes;
+                        else if (prog.BytesProcessed > lastBytes) lastBytes = prog.BytesProcessed;
+                        _db.UpdateBackupJobProgress(job.Id, prog.BytesProcessed, prog.TotalBytes, prog.Percent, prog.SpeedMbS);
+                    },
+                    line => logs.AppendLine(line));
+
+                _db.CompleteRestoreJobSuccess(job.Id, res, lastBytes, logs.ToString().Trim());
+                _logger.LogInformation("Direct restore job {JobId} succeeded: vm={VmName} moref={MoRef}",
+                    job.Id, res.VmName, res.VmMoRef);
+            }
+            catch (ProxyCommandException ex) when (state.CancelRequested)
+            {
+                _db.CompleteBackupJobCancelled(job.Id, ex.LogOutput);
+            }
+            catch (OperationCanceledException) when (state.CancelRequested)
+            {
+                _db.CompleteBackupJobCancelled(job.Id, logs.ToString().Trim());
+            }
+            catch (ProxyCommandException ex)
+            {
+                _logger.LogWarning("Direct restore job {JobId} failed: {Message}", job.Id, ex.Message);
+                _db.CompleteBackupJobError(job.Id, ex.Message, ex.LogOutput);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Direct restore job {JobId} failed", job.Id);
+                _db.CompleteBackupJobError(job.Id, ex.Message, logs.ToString().Trim());
+            }
+            finally
+            {
+                _active.TryRemove(job.Id, out _);
+                cts.Dispose();
+            }
+        });
+
+        return job;
+    }
+
     public async Task<BackupJobDto?> PauseJobAsync(string jobId)
     {
         if (!_active.TryGetValue(jobId, out var state) || state.Handle is null)
@@ -171,6 +240,10 @@ public sealed class BackupExecutionService
                     state.Handle?.ForceKill();
                 }
             });
+        }
+        else
+        {
+            state.Cts?.Cancel();
         }
 
         return _db.GetBackupJob(jobId);

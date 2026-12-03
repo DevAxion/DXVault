@@ -232,6 +232,28 @@ public sealed class VaultDatabaseAndSecurityTests : IDisposable
         Assert.Equal(1, maxObserved);
     }
 
+    [Fact]
+    public void VaultDatabase_TracksRestoreJobLifecycle()
+    {
+        var db = CreateTempDb();
+        var job = db.CreateRestoreJob("tgt-1", "esxi05.mgmt", "Win10-restored", "repo-1", "Repo-backup", "20261203T084631Z-2b249696");
+        Assert.Equal("Running", job.Status);
+        Assert.Equal("restore", job.BackupType);
+        Assert.Equal("20261203T084631Z-2b249696", job.BackupId);
+
+        db.UpdateBackupJobProgress(job.Id, 1024 * 1024 * 512, 1024L * 1024 * 1024, 50.0, 42.5);
+        var mid = db.GetBackupJob(job.Id)!;
+        Assert.Equal(50.0, mid.ProgressPercent);
+        Assert.Equal(42.5, mid.SpeedMbS);
+
+        db.CompleteRestoreJobSuccess(job.Id, new DirectRestoreResult("vm-99", "Win10-restored", "ds1", 1, false), 1024L * 1024 * 1024, "Uploading...\nDone");
+        var done = db.GetBackupJob(job.Id)!;
+        Assert.Equal("Succeeded", done.Status);
+        Assert.Equal("vm-99", done.VmMoRef);
+        Assert.Equal(100.0, done.ProgressPercent);
+        Assert.Equal("Uploading...\nDone", done.LogOutput);
+    }
+
     private static string ComputeCurrentTotp(string base32)
     {
         const string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

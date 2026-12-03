@@ -1065,6 +1065,56 @@ public sealed class VaultDatabase
         cmd.ExecuteNonQuery();
     }
 
+    public BackupJobDto CreateRestoreJob(string targetId, string targetName, string vmName, string repoId, string repoName, string backupId)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO backup_jobs (id, target_id, target_name, vm_moref, vm_name, repository_id, repository_name, status, backup_type, backup_id, started_utc)
+            VALUES ($id, $tid, $tname, 'restore', $vname, $rid, $rname, 'Running', 'restore', $bid, $started);
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$tid", targetId);
+        cmd.Parameters.AddWithValue("$tname", targetName);
+        cmd.Parameters.AddWithValue("$vname", vmName);
+        cmd.Parameters.AddWithValue("$rid", repoId);
+        cmd.Parameters.AddWithValue("$rname", repoName);
+        cmd.Parameters.AddWithValue("$bid", backupId);
+        cmd.Parameters.AddWithValue("$started", now);
+        cmd.ExecuteNonQuery();
+        return GetBackupJob(id)!;
+    }
+
+    public void CompleteRestoreJobSuccess(string jobId, DirectRestoreResult res, long bytesProcessed, string? logOutput = null)
+    {
+        var finished = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE backup_jobs
+            SET status = 'Succeeded',
+                vm_moref = COALESCE(NULLIF($vmoref, ''), vm_moref),
+                progress_percent = 100,
+                bytes_processed = CASE WHEN $bp > 0 THEN $bp ELSE bytes_processed END,
+                total_bytes = CASE WHEN $bp > 0 THEN $bp ELSE total_bytes END,
+                raw_bytes = CASE WHEN $bp > 0 THEN $bp ELSE raw_bytes END,
+                stored_bytes = $dc,
+                speed_mb_s = 0,
+                log_output = $log,
+                finished_utc = $fin
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", jobId);
+        cmd.Parameters.AddWithValue("$vmoref", res.VmMoRef ?? "");
+        cmd.Parameters.AddWithValue("$bp", bytesProcessed);
+        cmd.Parameters.AddWithValue("$dc", res.DiskCount);
+        cmd.Parameters.AddWithValue("$log", (object?)logOutput ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$fin", finished);
+        cmd.ExecuteNonQuery();
+    }
+
     public void CompleteBackupJobCancelled(string jobId, string? logOutput = null)
     {
         var finished = DateTime.UtcNow.ToString("O");
