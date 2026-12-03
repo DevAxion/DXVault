@@ -705,62 +705,119 @@ window.controlJob = async (jobId, action) => {
   }
 };
 
+window._expandedBackupVms = new Set();
+
+function backupGroupKey(b) {
+  return `${b.vm_moref || ""}|${b.vm_name || ""}`;
+}
+
+function buildBackupBadgesAndActions(b) {
+  const disks = b.disks || [];
+  const total = disks.reduce((acc, d) => acc + (d.stream_bytes || 0), 0);
+  const kind = b.backup_type === "incremental"
+    ? `<span class="badge badge-ok">Incremental</span>`
+    : `<span class="badge badge-muted">Full</span>`;
+  const isAgentBackup = b.disk_format === "agent-tar" || b.disk_format === "agent-system" || b.disk_format === "agent-raw" || (b.disk_format || "").startsWith("db-");
+  const isProxmoxBackup = b.disk_format === "proxmox-qemu" || b.disk_format === "proxmox-lxc";
+  const isAzureBackup = b.disk_format === "azure-vhd";
+  const isAwsBackup = b.disk_format === "aws-ebs-raw";
+  const isKvmBackup = b.disk_format === "kvm-qcow2";
+  const isHyperVBackup = b.disk_format === "hyperv-vhdx";
+  const isLocked = b.locked_until_utc && new Date(b.locked_until_utc) > new Date();
+  const lockBadge = isLocked
+    ? `<span class="badge badge-ok" title="Silinməyə qarşı kilidli: ${formatTime(b.locked_until_utc)}">Immutable</span>`
+    : "";
+  const entropyBadge = b.entropy_alert
+    ? `<span class="badge badge-err" title="${esc(b.anomaly_reason || "Yüksək entropiya aşkarlandı")}">Ransomware Şübhəsi (H:${Number(b.entropy_score || 0).toFixed(2)})</span>`
+    : "";
+  const restoreAction = isAgentBackup
+    ? `<button class="btn btn-primary btn-sm" onclick="openAgentRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Agent-ə Restore</button>`
+    : isProxmoxBackup
+    ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'proxmox')">Proxmox-a Restore</button>`
+    : isAzureBackup
+    ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'azure')">Azure-a Restore</button>`
+    : isAwsBackup
+    ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'aws')">AWS-ə Restore</button>`
+    : isKvmBackup
+    ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'kvm')">KVM-ə Restore</button>`
+    : isHyperVBackup
+    ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'hyperv')">Hyper-V-yə Restore</button>`
+    : `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'vmware')">ESXi-yə Restore</button>`;
+  const bmrBtn = (b.disk_format === "agent-raw" || b.disk_format === "agent-system" || isProxmoxBackup)
+    ? `<button class="btn btn-secondary btn-sm" onclick="openBmrKitModal('${esc(b.backup_id)}')">BMR Kit</button>`
+    : "";
+  const actions = `
+    ${restoreAction}
+    <button class="btn btn-secondary btn-sm" onclick="openFlrModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Fayllar (FLR)</button>
+    <button class="btn btn-secondary btn-sm" onclick="startLiveMount('${esc(b.backup_id)}')">Live Mount</button>
+    ${bmrBtn}
+    <button class="btn btn-secondary btn-sm" onclick="lockRepoBackup('${esc(b.backup_id)}', 14)">Kilidlə (14g)</button>
+    <button class="btn btn-secondary btn-sm" onclick="openRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Lokal Restore</button>
+    <button class="btn btn-danger btn-sm" onclick="deleteRepoBackup('${esc(b.backup_id)}')">Sil</button>
+  `;
+  return { disks, total, badges: `${kind} ${lockBadge} ${entropyBadge}`, actions };
+}
+
+window.toggleRestorePoints = (encodedKey) => {
+  const key = decodeURIComponent(encodedKey);
+  if (window._expandedBackupVms.has(key)) window._expandedBackupVms.delete(key);
+  else window._expandedBackupVms.add(key);
+  renderRepoBackups();
+};
+
 function renderRepoBackups() {
   const body = $("repoBackupsBody");
   $("repoBackupsEmpty").classList.toggle("hidden", state.repoBackups.length > 0);
-  body.innerHTML = state.repoBackups.map((b) => {
-    const disks = b.disks || [];
-    const total = disks.reduce((acc, d) => acc + (d.stream_bytes || 0), 0);
-    const kind = b.backup_type === "incremental"
-      ? `<span class="badge badge-ok">Incremental</span>`
-      : `<span class="badge badge-muted">Full</span>`;
-    const isAgentBackup = b.disk_format === "agent-tar" || b.disk_format === "agent-system" || b.disk_format === "agent-raw" || (b.disk_format || "").startsWith("db-");
-    const isProxmoxBackup = b.disk_format === "proxmox-qemu" || b.disk_format === "proxmox-lxc";
-    const isAzureBackup = b.disk_format === "azure-vhd";
-    const isAwsBackup = b.disk_format === "aws-ebs-raw";
-    const isKvmBackup = b.disk_format === "kvm-qcow2";
-    const isHyperVBackup = b.disk_format === "hyperv-vhdx";
-    const isLocked = b.locked_until_utc && new Date(b.locked_until_utc) > new Date();
-    const lockBadge = isLocked
-      ? `<span class="badge badge-ok" title="Silinməyə qarşı kilidli: ${formatTime(b.locked_until_utc)}">Immutable</span>`
-      : "";
-    const entropyBadge = b.entropy_alert
-      ? `<span class="badge badge-err" title="${esc(b.anomaly_reason || "Yüksək entropiya aşkarlandı")}">Ransomware Şübhəsi (H:${Number(b.entropy_score || 0).toFixed(2)})</span>`
-      : "";
-    const restoreAction = isAgentBackup
-      ? `<button class="btn btn-primary btn-sm" onclick="openAgentRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Agent-ə Restore</button>`
-      : isProxmoxBackup
-      ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'proxmox')">Proxmox-a Restore</button>`
-      : isAzureBackup
-      ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'azure')">Azure-a Restore</button>`
-      : isAwsBackup
-      ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'aws')">AWS-ə Restore</button>`
-      : isKvmBackup
-      ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'kvm')">KVM-ə Restore</button>`
-      : isHyperVBackup
-      ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'hyperv')">Hyper-V-yə Restore</button>`
-      : `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'vmware')">ESXi-yə Restore</button>`;
-    const bmrBtn = (b.disk_format === "agent-raw" || b.disk_format === "agent-system" || isProxmoxBackup)
-      ? `<button class="btn btn-secondary btn-sm" onclick="openBmrKitModal('${esc(b.backup_id)}')">BMR Kit</button>`
-      : "";
-    return `
+  if ($("repoPointCount")) {
+    $("repoPointCount").textContent = `${state.repoBackups.length} Restore Point`;
+  }
+
+  const groupsMap = new Map();
+  for (const b of state.repoBackups) {
+    const key = backupGroupKey(b);
+    if (!groupsMap.has(key)) groupsMap.set(key, []);
+    groupsMap.get(key).push(b);
+  }
+  const groups = [...groupsMap.entries()].map(([key, pts]) => {
+    pts.sort((a, b) => new Date(b.created_utc) - new Date(a.created_utc));
+    return { key, points: pts, latest: pts[0] };
+  });
+  groups.sort((a, b) => new Date(b.latest.created_utc) - new Date(a.latest.created_utc));
+
+  body.innerHTML = groups.map((g) => {
+    const b = g.latest;
+    const { disks, total, badges, actions } = buildBackupBadgesAndActions(b);
+    const expanded = window._expandedBackupVms.has(g.key);
+    const encKey = encodeURIComponent(g.key);
+    const pointBtn = `<button type="button" class="badge badge-ok" style="cursor:pointer;border:0;margin-left:6px;" onclick="toggleRestorePoints('${encKey}')" title="Bütün restore point-ləri göstər/gizlət">${g.points.length} Restore Point ${expanded ? "▴" : "▾"}</button>`;
+
+    let rowsHtml = `
       <tr>
-        <td><code>${esc(b.backup_id)}</code> ${kind} ${lockBadge} ${entropyBadge}</td>
-        <td><strong>${esc(b.vm_name)}</strong> <span class="muted">(${esc(b.vm_moref)})</span></td>
+        <td><code>${esc(b.backup_id)}</code> ${badges}</td>
+        <td><strong>${esc(b.vm_name)}</strong> <span class="muted">(${esc(b.vm_moref)})</span>${pointBtn}</td>
         <td>${formatTime(b.created_utc)}</td>
         <td>${disks.length}</td>
         <td>${formatBytes(total)}</td>
-        <td class="right">
-          ${restoreAction}
-          <button class="btn btn-secondary btn-sm" onclick="openFlrModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Fayllar (FLR)</button>
-          <button class="btn btn-secondary btn-sm" onclick="startLiveMount('${esc(b.backup_id)}')">Live Mount</button>
-          ${bmrBtn}
-          <button class="btn btn-secondary btn-sm" onclick="lockRepoBackup('${esc(b.backup_id)}', 14)">Kilidlə (14g)</button>
-          <button class="btn btn-secondary btn-sm" onclick="openRestoreModal('${esc(b.backup_id)}', '${esc(b.vm_name)}')">Lokal Restore</button>
-          <button class="btn btn-danger btn-sm" onclick="deleteRepoBackup('${esc(b.backup_id)}')">Sil</button>
-        </td>
+        <td class="right">${actions}</td>
       </tr>
     `;
+
+    if (expanded) {
+      rowsHtml += g.points.map((pt, idx) => {
+        const info = buildBackupBadgesAndActions(pt);
+        return `
+          <tr style="background: rgba(148, 163, 184, 0.06);">
+            <td style="padding-left: 24px;"><span class="muted">#${idx + 1}</span> <code>${esc(pt.backup_id)}</code> ${info.badges}</td>
+            <td class="muted">${idx === 0 ? "Ən son nöqtə" : "Əvvəlki nöqtə"}</td>
+            <td>${formatTime(pt.created_utc)}</td>
+            <td>${info.disks.length}</td>
+            <td>${formatBytes(info.total)}</td>
+            <td class="right">${info.actions}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+    return rowsHtml;
   }).join("");
 }
 
@@ -1008,12 +1065,34 @@ window.openBackupModal = (idx) => {
   $("backupModal").classList.remove("hidden");
 };
 
+function populateRestorePointSelect(selectEl, backupId, vmName, onChanged) {
+  const clicked = state.repoBackups.find((x) => x.backup_id === backupId);
+  const key = clicked ? backupGroupKey(clicked) : null;
+  const points = state.repoBackups
+    .filter((x) => (key ? backupGroupKey(x) === key : x.vm_name === vmName))
+    .sort((a, b) => new Date(b.created_utc) - new Date(a.created_utc));
+  const list = points.length > 0 ? points : (clicked ? [clicked] : []);
+
+  selectEl.innerHTML = list.map((p, idx) => {
+    const total = (p.disks || []).reduce((acc, d) => acc + (d.stream_bytes || 0), 0);
+    const kind = p.backup_type === "incremental" ? "Incremental" : "Full";
+    const warn = p.entropy_alert ? " [Ransomware!]" : "";
+    return `<option value="${esc(p.backup_id)}">#${idx + 1} • ${formatTime(p.created_utc)} • ${kind} • ${formatBytes(total)}${warn} (${esc(p.backup_id)})</option>`;
+  }).join("");
+  if (backupId) selectEl.value = backupId;
+  selectEl.onchange = () => onChanged(selectEl.value);
+}
+
 window.openRestoreModal = (backupId, vmName) => {
   const repoId = $("restoreRepoSelect").value;
   $("resRepoId").value = repoId;
-  $("resBackupId").value = backupId;
-  $("resInfo").textContent = `VM: ${vmName} | Backup: ${backupId}`;
-  $("resOutDir").value = state.serverPlatform === "linux" ? `/var/lib/dxvault/restore/${backupId}` : `D:\\DXVaultRestore\\${backupId}`;
+  const applySelection = (selId) => {
+    $("resBackupId").value = selId;
+    $("resInfo").textContent = `VM: ${vmName} | Backup: ${selId}`;
+    $("resOutDir").value = state.serverPlatform === "linux" ? `/var/lib/dxvault/restore/${selId}` : `D:\\DXVaultRestore\\${selId}`;
+  };
+  populateRestorePointSelect($("resBackupSelect"), backupId, vmName, applySelection);
+  applySelection($("resBackupSelect").value || backupId);
   $("restoreModal").classList.remove("hidden");
 };
 
@@ -1045,8 +1124,12 @@ window.openRestoreEsxiModal = async (backupId, vmName, driverKind = "vmware") =>
     return;
   }
   $("reRepoId").value = $("restoreRepoSelect").value;
-  $("reBackupId").value = backupId;
-  $("reInfo").textContent = `Mənbə VM: ${vmName} | Backup: ${backupId}`;
+  const applySelection = (selId) => {
+    $("reBackupId").value = selId;
+    $("reInfo").textContent = `Mənbə VM: ${vmName} | Backup: ${selId}`;
+  };
+  populateRestorePointSelect($("reBackupSelect"), backupId, vmName, applySelection);
+  applySelection($("reBackupSelect").value || backupId);
   $("reStatus").classList.add("hidden");
   $("reStatus").textContent = "";
   $("reStatus").style.color = "";

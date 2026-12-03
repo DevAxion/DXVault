@@ -258,7 +258,7 @@
         </div>
 
         <div class="toolbar" style="align-items: center;">
-          <h3 class="section-title" style="margin: 0; margin-right: auto;">Repository-dəki Mövcud Backuplar (Restore)</h3>
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">Repository-dəki Mövcud Backuplar (Restore) <span class="badge badge-muted" id="repoPointCount" style="margin-left:6px;">0 Restore Point</span></h3>
           <select id="restoreRepoSelect"></select>
           <button class="btn btn-secondary btn-sm" id="btnLoadRepoBackups">Yenilə</button>
         </div>
@@ -267,9 +267,9 @@
             <table>
               <thead>
                 <tr>
-                  <th>Backup ID</th>
-                  <th>VM</th>
-                  <th>Tarix</th>
+                  <th>Son Backup ID</th>
+                  <th>VM / Restore Point</th>
+                  <th>Son Tarix</th>
                   <th>Disklər</th>
                   <th>Ölçü</th>
                   <th class="right">Əməliyyat</th>
@@ -807,6 +807,10 @@
         <input type="hidden" id="resBackupId" />
         <div class="muted" id="resInfo"></div>
         <label>
+          <span>Restore Point (Tarix / Backup Nöqtəsi)</span>
+          <select id="resBackupSelect"></select>
+        </label>
+        <label>
           <span>Çıxarılacaq qovluq (VMDK faylları bura yazılacaq + SHA-256 yoxlanacaq)</span>
           <input type="text" id="resOutDir" required placeholder="D:\DXVaultRestore" />
         </label>
@@ -982,6 +986,10 @@
         <input type="hidden" id="reRepoId" />
         <input type="hidden" id="reBackupId" />
         <div class="muted" id="reInfo"></div>
+        <label>
+          <span>Restore Point (Tarix / Backup Nöqtəsi)</span>
+          <select id="reBackupSelect"></select>
+        </label>
         <label>
           <span>Hədəf vCenter / ESXi</span>
           <select id="reTargetId" required></select>
