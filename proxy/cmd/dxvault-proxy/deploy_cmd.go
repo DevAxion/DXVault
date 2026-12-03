@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/deploy"
@@ -14,17 +15,18 @@ import (
 func runDeployAgent(args []string) error {
 	fs := flag.NewFlagSet("deploy-agent", flag.ContinueOnError)
 	targetOS := fs.String("os", "linux", "target VM OS: linux or windows")
+	transport := fs.String("transport", "auto", "transport: auto, ssh, or winrm")
 	host := fs.String("host", "", "target VM IP or hostname")
-	sshPort := fs.Int("ssh-port", 22, "SSH port")
-	user := fs.String("user", os.Getenv("DXVAULT_USER"), "SSH username")
-	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "SSH password")
+	sshPort := fs.Int("ssh-port", 22, "SSH or WinRM port")
+	user := fs.String("user", os.Getenv("DXVAULT_USER"), "SSH/WinRM username")
+	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "SSH/WinRM password")
 	agentBin := fs.String("agent-bin", "", "path to dxvault-agent binary matching target OS")
 	agentPort := fs.Int("agent-port", 8444, "agent daemon listen port")
 	token := fs.String("token", os.Getenv("DXVAULT_AGENT_TOKEN"), "bearer token")
 	useTLS := fs.Bool("tls", false, "enable HTTPS TLS on Linux agent")
 	svcName := fs.String("service-name", "", "optional service name override")
 	asJSON := fs.Bool("json", false, "output JSON")
-	timeout := fs.Duration("timeout", 3*time.Minute, "deploy timeout")
+	timeout := fs.Duration("timeout", 4*time.Minute, "deploy timeout")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -33,7 +35,7 @@ func runDeployAgent(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
-	res, err := deploy.DeployOverSSH(ctx, deploy.AgentDeploySpec{
+	spec := deploy.AgentDeploySpec{
 		TargetOS:     *targetOS,
 		Host:         *host,
 		SSHPort:      *sshPort,
@@ -44,7 +46,19 @@ func runDeployAgent(args []string) error {
 		BearerToken:  *token,
 		UseTLS:       *useTLS,
 		ServiceName:  *svcName,
-	}, nil)
+	}
+
+	tr := strings.ToLower(strings.TrimSpace(*transport))
+	isWin := strings.EqualFold(strings.TrimSpace(*targetOS), "windows")
+	useWinRM := isWin && (tr == "winrm" || (tr == "auto" && (*sshPort == 5985 || *sshPort == 5986)))
+
+	var res deploy.AgentDeployResult
+	var err error
+	if useWinRM {
+		res, err = deploy.DeployOverWinRM(ctx, spec)
+	} else {
+		res, err = deploy.DeployOverSSH(ctx, spec, nil)
+	}
 	if err != nil {
 		return err
 	}

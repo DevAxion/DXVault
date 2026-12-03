@@ -460,9 +460,11 @@ public sealed class LocalCliProxyRunner : IProxyRunner
     public async Task<AgentDeployResultDto> DeployAgentOverSshAsync(
         AgentDeployRequest req, string agentBinPath, string bearerToken, CancellationToken ct)
     {
-        var sshPort = req.RemotePort > 0 ? req.RemotePort : 22;
-        var agentPort = req.AgentPort > 0 ? req.AgentPort : 8444;
         var targetOs = req.TargetOs.Trim().ToLowerInvariant() == "windows" ? "windows" : "linux";
+        var transport = string.IsNullOrWhiteSpace(req.Transport) ? "auto" : req.Transport.Trim().ToLowerInvariant();
+        var defaultRemotePort = targetOs == "windows" && transport == "winrm" ? 5985 : 22;
+        var sshPort = req.RemotePort > 0 ? req.RemotePort : defaultRemotePort;
+        var agentPort = req.AgentPort > 0 ? req.AgentPort : 8444;
         var env = new Dictionary<string, string>
         {
             ["DXVAULT_PASSWORD"] = req.Password ?? "",
@@ -472,6 +474,7 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         {
             "deploy-agent",
             "--os", targetOs,
+            "--transport", transport,
             "--host", req.Host.Trim(),
             "--ssh-port", sshPort.ToString(),
             "--user", req.Username.Trim(),
@@ -482,7 +485,7 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         if (req.UseTls && targetOs == "linux")
             args.Add("--tls");
 
-        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(3), ct);
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(4), ct);
         return JsonSerializer.Deserialize<AgentDeployResultDto>(stdout)
             ?? throw new InvalidOperationException("Proxy deploy-agent boş JSON qaytardı.");
     }

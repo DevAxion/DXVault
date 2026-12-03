@@ -277,14 +277,25 @@ public sealed class GuestAgentService
             InsecureTls: true));
 
         var secret = _db.GetGuestAgentSecret(created.Id)!;
-        try
+        Exception? lastHealthErr = null;
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            var health = await CheckHealthAsync(secret, ct);
-            _db.SaveGuestAgentHealth(created.Id, health);
+            try
+            {
+                var health = await CheckHealthAsync(secret, ct);
+                _db.SaveGuestAgentHealth(created.Id, health);
+                lastHealthErr = null;
+                break;
+            }
+            catch (Exception ex)
+            {
+                lastHealthErr = ex;
+                if (attempt < 2) await Task.Delay(1000, ct);
+            }
         }
-        catch (Exception ex)
+        if (lastHealthErr is not null)
         {
-            _db.SaveGuestAgentError(created.Id, ex.Message);
+            _db.SaveGuestAgentError(created.Id, lastHealthErr.Message);
         }
 
         _db.RecordSecurityEvent("INFO", "AGENT_REMOTE_DEPLOYED",

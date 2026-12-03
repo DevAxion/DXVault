@@ -95,7 +95,7 @@ func deployLinuxSystemd(ctx context.Context, r Runner, spec AgentDeploySpec, hos
 	if svcName == "" {
 		svcName = "dxvault-agent"
 	}
-	tmpBin := "/tmp/dxvault-agent.upload"
+	tmpBin := fmt.Sprintf("/tmp/dxvault-agent.upload.%d", time.Now().UnixNano())
 	if err := r.UploadFile(ctx, spec.AgentBinPath, tmpBin, false); err != nil {
 		return AgentDeployResult{}, fmt.Errorf("upload Linux agent binary: %w", err)
 	}
@@ -137,9 +137,10 @@ UNIT
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then ufw allow %d/tcp >/dev/null 2>&1 || true; fi
 if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld; then firewall-cmd --permanent --add-port=%d/tcp >/dev/null 2>&1 || true; firewall-cmd --reload >/dev/null 2>&1 || true; fi
 systemctl daemon-reload
-systemctl enable --now %s.service
+systemctl enable %s.service
+systemctl restart %s.service
 systemctl is-active %s.service
-`, tmpBin, tlsSetup, svcName, agentPort, spec.BearerToken, tlsFlags, agentPort, agentPort, svcName, svcName)
+`, tmpBin, tlsSetup, svcName, agentPort, spec.BearerToken, tlsFlags, agentPort, agentPort, svcName, svcName, svcName)
 
 	cmd := "sh -c " + shellQuote(script)
 	if !strings.EqualFold(strings.TrimSpace(spec.Username), "root") && spec.Password != "" {
@@ -274,17 +275,40 @@ func (s *sshRunner) UploadFile(_ context.Context, localPath, remotePath string, 
 		return err
 	}
 	defer sess.Close()
-	sess.Stdin = f
-	var stderr bytes.Buffer
-	sess.Stderr = &stderr
-
+	var stdinReader io.Reader = f
 	var cmd string
 	if isWindows {
-		ps := fmt.Sprintf("$in=[Console]::OpenStandardInput();$out=[IO.File]::Create(%s);try{$in.CopyTo($out)}finally{$out.Dispose()}", psQuote(remotePath))
+		pr, pw := io.Pipe()
+		go func() {
+			buf := make([]byte, 48*1024)
+			for {
+				n, rErr := f.Read(buf)
+				if n > 0 {
+					line := base64.StdEncoding.EncodeToString(buf[:n]) + "\n"
+					if _, wErr := io.WriteString(pw, line); wErr != nil {
+						_ = pw.CloseWithError(wErr)
+						return
+					}
+				}
+				if rErr == io.EOF {
+					_ = pw.Close()
+					return
+				}
+				if rErr != nil {
+					_ = pw.CloseWithError(rErr)
+					return
+				}
+			}
+		}()
+		stdinReader = pr
+		ps := fmt.Sprintf("$in=[Console]::In;$out=[IO.File]::Create(%s);try{while(($l=$in.ReadLine()) -ne $null){if($l.Length -gt 0){$b=[Convert]::FromBase64String($l);$out.Write($b,0,$b.Length)}}}finally{$out.Dispose()}", psQuote(remotePath))
 		cmd = "powershell -NoProfile -NonInteractive -EncodedCommand " + encodePSCommand(ps)
 	} else {
 		cmd = "cat > " + shellQuote(remotePath)
 	}
+	sess.Stdin = stdinReader
+	var stderr bytes.Buffer
+	sess.Stderr = &stderr
 	if err := sess.Run(cmd); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}

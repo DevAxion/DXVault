@@ -1293,13 +1293,17 @@ $("btnDeployAgent").addEventListener("click", () => {
   $("adTransport").value = "auto";
   $("adRemotePort").value = "22";
   $("adUser").value = "root";
+  $("adStatus").classList.add("hidden");
+  $("adStatus").textContent = "";
+  $("adStatus").style.color = "";
   $("agentDeployModal").classList.remove("hidden");
 });
 $("adOs").addEventListener("change", () => {
   const isWin = $("adOs").value === "windows";
+  const tr = $("adTransport").value;
   $("adUser").value = isWin ? "Administrator" : "root";
-  if ($("adRemotePort").value === "22" && isWin && $("adTransport").value !== "ssh") {
-    $("adRemotePort").value = state.serverPlatform === "windows" ? "5985" : "22";
+  if (isWin && (tr === "winrm" || tr === "auto")) {
+    $("adRemotePort").value = tr === "winrm" ? "5985" : ($("adRemotePort").value === "22" ? "5985" : $("adRemotePort").value);
   } else if (!isWin) {
     $("adRemotePort").value = "22";
   }
@@ -1312,7 +1316,12 @@ $("adTransport").addEventListener("change", () => {
 $("agentDeployForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("btnRunAgentDeploy");
+  const statusEl = $("adStatus");
   btn.disabled = true;
+  statusEl.classList.remove("hidden");
+  statusEl.style.color = "";
+  statusEl.style.whiteSpace = "pre-wrap";
+  statusEl.textContent = "Hədəf VM-ə qoşulur və agent quraşdırılır...";
   try {
     showToast("Agent hədəf VM-ə göndərilir və servis qurulur...");
     const res = await api("/api/agents/deploy", {
@@ -1336,6 +1345,9 @@ $("agentDeployForm").addEventListener("submit", async (e) => {
     await refreshAll();
     showToast(`Agent deploy edildi və qoşuldu: ${res.deploy.agent_url} (${res.deploy.service_name})`, "ok");
   } catch (err) {
+    statusEl.classList.remove("hidden");
+    statusEl.style.color = "var(--err-text)";
+    statusEl.textContent = `Deploy xətası: ${err.message}`;
     showToast(err.message, "err");
   } finally {
     btn.disabled = false;
