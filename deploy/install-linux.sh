@@ -94,6 +94,16 @@ ensure_go_binary() {
   fi
 }
 
+atomic_copy_bin() {
+  local src="$1"
+  local dst="$2"
+  local mode="${3:-0755}"
+  local tmp="${dst}.tmp.$$"
+  cp -f "$src" "$tmp"
+  chmod "$mode" "$tmp"
+  mv -f "$tmp" "$dst"
+}
+
 install_go_unit() {
   local name="$1"
   local bin_src="$2"
@@ -102,8 +112,7 @@ install_go_unit() {
   local bin_dst="$INSTALL_DIR/bin/$name"
 
   ensure_go_binary "$bin_src" "$pkg"
-  cp "$bin_src" "$bin_dst"
-  chmod +x "$bin_dst"
+  atomic_copy_bin "$bin_src" "$bin_dst" 0755
 
   cat > "/etc/systemd/system/${name}.service" <<EOF
 [Unit]
@@ -124,7 +133,8 @@ EOF
 
   open_firewall_port "$port"
   systemctl daemon-reload
-  systemctl enable --now "${name}.service"
+  systemctl enable "${name}.service"
+  systemctl restart "${name}.service"
   echo "[OK] ${name}.service aktivdir -> ${SCHEME}://${HOST_IP}:${port}"
 }
 
@@ -132,17 +142,15 @@ if [[ "$ROLE" == "server" || "$ROLE" == "all" ]]; then
   PROXY_SRC="$REPO_ROOT/proxy/bin/dxvault-proxy-linux"
   PROXY_DST="$INSTALL_DIR/bin/dxvault-proxy"
   ensure_go_binary "$PROXY_SRC" "./cmd/dxvault-proxy" "linux"
-  cp "$PROXY_SRC" "$PROXY_DST"
-  chmod +x "$PROXY_DST"
+  atomic_copy_bin "$PROXY_SRC" "$PROXY_DST" 0755
 
   # Remote Push-Deploy funksiyasının Web Konsoldan dərhal işləməsi üçün Linux və Windows agent binarilərini də hazırla
   AGENT_LIN_SRC="$REPO_ROOT/proxy/bin/dxvault-agent-linux"
   AGENT_WIN_SRC="$REPO_ROOT/proxy/bin/dxvault-agent.exe"
   ensure_go_binary "$AGENT_LIN_SRC" "./cmd/dxvault-agent" "linux"
   ensure_go_binary "$AGENT_WIN_SRC" "./cmd/dxvault-agent" "windows"
-  cp "$AGENT_LIN_SRC" "$INSTALL_DIR/bin/dxvault-agent"
-  cp "$AGENT_WIN_SRC" "$INSTALL_DIR/bin/dxvault-agent.exe"
-  chmod +x "$INSTALL_DIR/bin/dxvault-agent"
+  atomic_copy_bin "$AGENT_LIN_SRC" "$INSTALL_DIR/bin/dxvault-agent" 0755
+  atomic_copy_bin "$AGENT_WIN_SRC" "$INSTALL_DIR/bin/dxvault-agent.exe" 0644
 
   SRV_DIR="$INSTALL_DIR/server"
   mkdir -p "$SRV_DIR"
@@ -180,7 +188,8 @@ EOF
     open_firewall_port "$HTTPS_PORT"
   fi
   systemctl daemon-reload
-  systemctl enable --now dxvault-server.service
+  systemctl enable dxvault-server.service
+  systemctl restart dxvault-server.service
   echo "[OK] dxvault-server.service aktivdir -> ${SCHEME}://${HOST_IP}:${CONSOLE_PORT}"
 fi
 
