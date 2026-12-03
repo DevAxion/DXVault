@@ -52,6 +52,12 @@ if ($Role -in @("Server", "All")) {
     Write-Host "DXVault Server publish edilir -> $srvDest ..." -ForegroundColor Cyan
     dotnet publish (Join-Path $repoRoot "server\DXVault.Server.csproj") -c Release -o $srvDest | Out-Host
     Copy-Item (Join-Path $repoRoot "proxy\bin\dxvault-proxy.exe") (Join-Path $proxyDest "dxvault-proxy.exe") -Force
+    $agentDest = Join-Path $InstallDir "agent"
+    New-Item -ItemType Directory -Path $agentDest -Force | Out-Null
+    foreach ($ab in @("dxvault-agent.exe", "dxvault-agent-linux")) {
+        $srcAb = Join-Path $repoRoot "proxy\bin\$ab"
+        if (Test-Path $srcAb) { Copy-Item $srcAb (Join-Path $agentDest $ab) -Force }
+    }
 
     $pfxArgs = ""
     $openPort = $ServerPort

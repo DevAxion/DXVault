@@ -114,8 +114,10 @@ public static class PlatformHelper
             {
                 Path.GetFullPath(Path.Combine(contentRoot, "../proxy/bin/dxvault-agent-linux")),
                 Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../proxy/bin/dxvault-agent-linux")),
+                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../agent/dxvault-agent-linux")),
                 Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "dxvault-agent-linux")),
                 "/opt/dxvault/bin/dxvault-agent",
+                "/opt/dxvault/bin/dxvault-agent-linux",
                 "/usr/local/bin/dxvault-agent"
             };
 

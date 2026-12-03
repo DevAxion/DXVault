@@ -84,10 +84,11 @@ open_firewall_port() {
 ensure_go_binary() {
   local bin_path="$1"
   local pkg="$2"
+  local target_os="${3:-linux}"
   if [[ ! -f "$bin_path" ]]; then
     if command -v go >/dev/null 2>&1; then
-      echo "Go binary tapılmadı ($bin_path), source-dan yığılır..."
-      (cd "$REPO_ROOT/proxy" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "$bin_path" "$pkg")
+      echo "Go binary yığılır ($target_os -> $bin_path)..."
+      (cd "$REPO_ROOT/proxy" && CGO_ENABLED=0 GOOS="$target_os" GOARCH=amd64 go build -o "$bin_path" "$pkg")
     else
       echo "XƏTA: $bin_path tapılmadı və Go compiler quraşdırılmayıb."
       exit 1
@@ -132,9 +133,18 @@ EOF
 if [[ "$ROLE" == "server" || "$ROLE" == "all" ]]; then
   PROXY_SRC="$REPO_ROOT/proxy/bin/dxvault-proxy-linux"
   PROXY_DST="$INSTALL_DIR/bin/dxvault-proxy"
-  ensure_go_binary "$PROXY_SRC" "./cmd/dxvault-proxy"
+  ensure_go_binary "$PROXY_SRC" "./cmd/dxvault-proxy" "linux"
   cp "$PROXY_SRC" "$PROXY_DST"
   chmod +x "$PROXY_DST"
+
+  # Remote Push-Deploy funksiyasının Web Konsoldan dərhal işləməsi üçün Linux və Windows agent binarilərini də hazırla
+  AGENT_LIN_SRC="$REPO_ROOT/proxy/bin/dxvault-agent-linux"
+  AGENT_WIN_SRC="$REPO_ROOT/proxy/bin/dxvault-agent.exe"
+  ensure_go_binary "$AGENT_LIN_SRC" "./cmd/dxvault-agent" "linux"
+  ensure_go_binary "$AGENT_WIN_SRC" "./cmd/dxvault-agent" "windows"
+  cp "$AGENT_LIN_SRC" "$INSTALL_DIR/bin/dxvault-agent"
+  cp "$AGENT_WIN_SRC" "$INSTALL_DIR/bin/dxvault-agent.exe"
+  chmod +x "$INSTALL_DIR/bin/dxvault-agent"
 
   SRV_DIR="$INSTALL_DIR/server"
   mkdir -p "$SRV_DIR"
@@ -161,6 +171,7 @@ Restart=always
 RestartSec=5
 LimitNOFILE=65536
 Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=HOME=/root
 
 [Install]
 WantedBy=multi-user.target
