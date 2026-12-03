@@ -141,37 +141,43 @@
       <!-- TAB: VMs -->
       <section id="tab-vms" class="tab-panel">
         <div class="toolbar">
-          <input type="search" id="vmSearch" placeholder="VM adı, OS və ya datastore axtar..." />
+          <input type="search" id="vmSearch" placeholder="VM adı, OS, host və ya datastore axtar..." />
           <select id="vmTargetFilter">
             <option value="">Bütün vCenter / ESXi-lər</option>
           </select>
           <select id="vmPowerFilter">
-            <option value="">Bütün Power State</option>
-            <option value="poweredOn">poweredOn</option>
-            <option value="poweredOff">poweredOff</option>
-            <option value="suspended">suspended</option>
+            <option value="">Power: Hamısı</option>
+            <option value="poweredOn">Aktiv (On)</option>
+            <option value="poweredOff">Sönülü (Off)</option>
+            <option value="suspended">Dayandırılıb</option>
           </select>
           <select id="vmCbtFilter">
             <option value="">CBT: Hamısı</option>
             <option value="true">CBT: Aktiv</option>
             <option value="false">CBT: Bağlı</option>
           </select>
+          <select id="vmGroupMode">
+            <option value="target">Qrupla: Target üzrə</option>
+            <option value="host">Qrupla: ESXi Host üzrə</option>
+            <option value="flat">Sadə Siyahı</option>
+          </select>
+        </div>
+
+        <div class="inv-stats">
+          <div class="inv-stat-pills" id="vmStatsBar"></div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnToggleVmGroups">Hamısını Aç / Yığ</button>
         </div>
 
         <div class="card">
           <div class="table-wrap">
-            <table>
+            <table class="vm-compact">
               <thead>
                 <tr>
-                  <th>VM Adı</th>
-                  <th>Target</th>
-                  <th>Power</th>
-                  <th>CBT</th>
-                  <th>Snapshot</th>
-                  <th>Disklər</th>
-                  <th>Provisioned</th>
-                  <th>Committed</th>
-                  <th class="right">Backup</th>
+                  <th>VM / Əməliyyat Sistemi</th>
+                  <th>Vəziyyət</th>
+                  <th>Hədəf / ESXi Host</th>
+                  <th>Disk &amp; İstifadə (Committed / Prov.)</th>
+                  <th class="right">Əməliyyat</th>
                 </tr>
               </thead>
               <tbody id="vmsBody"></tbody>

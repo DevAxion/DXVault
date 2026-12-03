@@ -280,37 +280,145 @@ function renderHosts() {
   }).join("");
 }
 
+window._collapsedVmGroups = new Set();
+
+function buildHostLookup() {
+  const map = new Map();
+  for (const h of state.hosts || []) {
+    map.set(`${h.targetId}|${h.moRef}`, h.name);
+  }
+  return map;
+}
+
+function formatOsTag(guestOs) {
+  const g = (guestOs || "").toLowerCase();
+  if (g.includes("windows")) return `<span class="os-tag win">Win</span>`;
+  if (g.includes("linux") || g.includes("ubuntu") || g.includes("centos") || g.includes("debian") || g.includes("rhel") || g.includes("suse")) {
+    return `<span class="os-tag lin">Linux</span>`;
+  }
+  return `<span class="os-tag">VM</span>`;
+}
+
+function renderVmRow(vm, idx, hostMap) {
+  const pwrClass = vm.powerState === "poweredOn" ? "on" : vm.powerState === "suspended" ? "susp" : "off";
+  const pwrLabel = vm.powerState === "poweredOn"
+    ? `<span class="badge badge-ok">On</span>`
+    : vm.powerState === "suspended"
+    ? `<span class="badge badge-warn">Susp</span>`
+    : `<span class="badge badge-muted">Off</span>`;
+  const cbtBadge = vm.cbtEnabled
+    ? `<span class="badge badge-ok" title="CBT Aktiv">CBT</span>`
+    : `<span class="badge badge-muted" title="CBT Bağlı">No CBT</span>`;
+  const snapBadge = vm.hasSnapshot
+    ? ` <span class="badge badge-warn" title="Aktiv Snapshot var">Snap</span>`
+    : "";
+  const hostName = hostMap.get(`${vm.targetId}|${vm.hostMoRef}`) || "";
+  const prov = vm.totalDiskBytes || 0;
+  const comm = vm.committedBytes || 0;
+  const ratio = prov > 0 ? Math.min(Math.round((comm / prov) * 100), 100) : 0;
+
+  return `
+    <tr>
+      <td class="clickable" onclick="openVmDetails(${idx})">
+        <div class="vm-name-line">
+          <span class="pwr-dot ${pwrClass}" title="${esc(vm.powerState)}"></span>
+          <strong>${esc(vm.name)}</strong>
+          <span class="muted" style="font-size:11px;">(${esc(vm.moRef)})</span>
+        </div>
+        <div class="vm-sub">${formatOsTag(vm.guestOs)} <span>${esc(vm.guestOs || "Guest OS məlum deyil")}</span></div>
+      </td>
+      <td>${pwrLabel} ${cbtBadge}${snapBadge}</td>
+      <td>
+        <div><strong>${esc(vm.targetName)}</strong></div>
+        <div class="muted" style="font-size:11px;">${esc(hostName || "-")}</div>
+      </td>
+      <td>
+        <div class="mini-bar-wrap">
+          <div class="mini-bar-text">
+            <span><strong>${formatBytes(comm)}</strong> / ${formatBytes(prov)}</span>
+            <span class="muted">${vm.disks.length}d</span>
+          </div>
+          <div class="mini-bar"><div class="mini-bar-fill" style="width:${ratio}%"></div></div>
+        </div>
+      </td>
+      <td class="right">
+        <button class="btn btn-secondary btn-sm" onclick="openVmDetails(${idx})">Disklər</button>
+        <button class="btn btn-primary btn-sm" onclick="openBackupModal(${idx})">Backup Al</button>
+      </td>
+    </tr>
+  `;
+}
+
+window.toggleVmGroup = (encodedKey) => {
+  const key = decodeURIComponent(encodedKey);
+  if (window._collapsedVmGroups.has(key)) window._collapsedVmGroups.delete(key);
+  else window._collapsedVmGroups.add(key);
+  renderVms();
+};
+
 function renderVms() {
   const body = $("vmsBody");
+  const mode = $("vmGroupMode")?.value || "target";
+  const hostMap = buildHostLookup();
   $("vmsEmpty").classList.toggle("hidden", state.vms.length > 0);
-  body.innerHTML = state.vms.map((vm, idx) => {
-    const pwr = vm.powerState === "poweredOn" ? "badge-ok" : "badge-muted";
-    const cbt = vm.cbtEnabled
-      ? `<span class="badge badge-ok">true</span>`
-      : `<span class="badge badge-muted">false</span>`;
-    const snap = vm.hasSnapshot
-      ? `<span class="badge badge-warn">Var</span>`
-      : `<span class="badge badge-muted">Yox</span>`;
+  if ($("btnToggleVmGroups")) {
+    $("btnToggleVmGroups").classList.toggle("hidden", mode === "flat" || state.vms.length === 0);
+  }
 
-    return `
-      <tr>
-        <td class="clickable" onclick="openVmDetails(${idx})">
-          <strong>${esc(vm.name)}</strong>
-          <div class="muted" style="font-size:12px;">${esc(vm.guestOs || vm.moRef)}</div>
-        </td>
-        <td>${esc(vm.targetName)}</td>
-        <td><span class="badge ${pwr}">${esc(vm.powerState)}</span></td>
-        <td>${cbt}</td>
-        <td>${snap}</td>
-        <td>${vm.disks.length}</td>
-        <td>${formatBytes(vm.totalDiskBytes)}</td>
-        <td>${formatBytes(vm.committedBytes)}</td>
-        <td class="right">
-          <button class="btn btn-primary btn-sm" onclick="openBackupModal(${idx})">Backup Al</button>
+  const onCnt = state.vms.filter((v) => v.powerState === "poweredOn").length;
+  const cbtCnt = state.vms.filter((v) => v.cbtEnabled).length;
+  const snapCnt = state.vms.filter((v) => v.hasSnapshot).length;
+  const totalProv = state.vms.reduce((a, v) => a + (v.totalDiskBytes || 0), 0);
+  const totalComm = state.vms.reduce((a, v) => a + (v.committedBytes || 0), 0);
+  if ($("vmStatsBar")) {
+    $("vmStatsBar").innerHTML = `
+      <span class="badge badge-muted">${state.vms.length} VM</span>
+      <span class="badge badge-ok">${onCnt} İşlək</span>
+      <span class="badge badge-ok">${cbtCnt} CBT</span>
+      ${snapCnt > 0 ? `<span class="badge badge-warn">${snapCnt} Snapshot</span>` : ""}
+      <span>Həcm: <strong>${formatBytes(totalComm)}</strong> / ${formatBytes(totalProv)}</span>
+    `;
+  }
+
+  if (mode === "flat") {
+    body.innerHTML = state.vms.map((vm, idx) => renderVmRow(vm, idx, hostMap)).join("");
+    return;
+  }
+
+  const groups = new Map();
+  state.vms.forEach((vm, idx) => {
+    const hostName = hostMap.get(`${vm.targetId}|${vm.hostMoRef}`) || "Host təyin olunmayıb";
+    const key = mode === "host" ? `${vm.targetName} → ${hostName}` : vm.targetName;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ vm, idx });
+  });
+
+  const html = [];
+  for (const [groupKey, items] of groups.entries()) {
+    const collapsed = window._collapsedVmGroups.has(groupKey);
+    const enc = encodeURIComponent(groupKey);
+    const gOn = items.filter((x) => x.vm.powerState === "poweredOn").length;
+    const gProv = items.reduce((a, x) => a + (x.vm.totalDiskBytes || 0), 0);
+    html.push(`
+      <tr class="vm-group-row" onclick="toggleVmGroup('${enc}')">
+        <td colspan="5">
+          <div class="vm-group-meta">
+            <span>${collapsed ? "▸" : "▾"}</span>
+            <span>${esc(groupKey)}</span>
+            <span class="badge badge-muted">${items.length} VM</span>
+            <span class="badge badge-ok">${gOn} On</span>
+            <span class="muted" style="font-weight:500;">${formatBytes(gProv)}</span>
+          </div>
         </td>
       </tr>
-    `;
-  }).join("");
+    `);
+    if (!collapsed) {
+      for (const item of items) {
+        html.push(renderVmRow(item.vm, item.idx, hostMap));
+      }
+    }
+  }
+  body.innerHTML = html.join("");
 }
 
 function renderRepos() {
@@ -1774,6 +1882,22 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 ["vmTargetFilter", "vmPowerFilter", "vmCbtFilter"].forEach((id) =>
   $(id).addEventListener("change", refreshVms)
 );
+$("vmGroupMode").addEventListener("change", renderVms);
+$("btnToggleVmGroups").addEventListener("click", () => {
+  const mode = $("vmGroupMode").value;
+  if (mode === "flat") return;
+  const hostMap = buildHostLookup();
+  const keys = new Set(
+    state.vms.map((vm) => {
+      const hostName = hostMap.get(`${vm.targetId}|${vm.hostMoRef}`) || "Host təyin olunmayıb";
+      return mode === "host" ? `${vm.targetName} → ${hostName}` : vm.targetName;
+    })
+  );
+  const allCollapsed = [...keys].every((k) => window._collapsedVmGroups.has(k));
+  if (allCollapsed) window._collapsedVmGroups.clear();
+  else keys.forEach((k) => window._collapsedVmGroups.add(k));
+  renderVms();
+});
 $("vmSearch").addEventListener("input", () => {
   clearTimeout(window._searchT);
   window._searchT = setTimeout(refreshVms, 200);
