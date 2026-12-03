@@ -1,9 +1,12 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
+	"crypto/rc4"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -96,51 +99,145 @@ func TestDeployOverWinRM_NTLMChallengeAndDeploy(t *testing.T) {
 	winBin := filepath.Join(dir, "dxvault-agent.exe")
 	_ = os.WriteFile(winBin, []byte("MZ-WIN-BINARY"), 0o755)
 
+	srvChallenge := []byte{1, 2, 3, 4, 5, 6, 7, 8}
 	type2 := make([]byte, 48)
 	copy(type2[0:8], "NTLMSSP\x00")
 	binary.LittleEndian.PutUint32(type2[8:12], 2)
-	binary.LittleEndian.PutUint32(type2[20:24], 0x00088205)
-	copy(type2[24:32], []byte{1, 2, 3, 4, 5, 6, 7, 8})
-	chalHdr := "NTLM " + base64.StdEncoding.EncodeToString(type2)
+	binary.LittleEndian.PutUint32(type2[20:24], ntlmFlagUnicode|ntlmFlagNTLM|ntlmFlagExtSec|ntlmFlagSign|ntlmFlagSeal|ntlmFlagKeyExch|ntlmFlag128)
+	copy(type2[24:32], srvChallenge)
+	chalHdr := "Negotiate " + base64.StdEncoding.EncodeToString(wrapSPNEGOResp(type2))
 
+	var mu sync.Mutex
+	var srvSide *ntlmSession
+	var srvSeq uint32
 	var seenType3, seenCreate, seenCmd, seenDelete bool
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
-		if strings.HasPrefix(auth, "NTLM ") {
-			raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(auth, "NTLM "))
-			if len(raw) >= 12 && binary.LittleEndian.Uint32(raw[8:12]) == 1 {
+		if strings.HasPrefix(auth, "Negotiate ") {
+			wire, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(auth, "Negotiate "))
+			tok := extractNTLMSSP(wire)
+			if len(tok) >= 12 && binary.LittleEndian.Uint32(tok[8:12]) == 1 {
 				w.Header().Set("WWW-Authenticate", chalHdr)
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			if len(raw) >= 12 && binary.LittleEndian.Uint32(raw[8:12]) == 3 {
+			if len(tok) >= 64 && binary.LittleEndian.Uint32(tok[8:12]) == 3 {
 				seenType3 = true
+				ntLen := int(binary.LittleEndian.Uint16(tok[20:22]))
+				ntOff := int(binary.LittleEndian.Uint32(tok[24:28]))
+				keyLen := int(binary.LittleEndian.Uint16(tok[52:54]))
+				keyOff := int(binary.LittleEndian.Uint32(tok[56:60]))
+				ntProof := tok[ntOff : ntOff+16]
+				_ = ntLen
+				encKey := tok[keyOff : keyOff+keyLen]
+
+				ntHash := ntowfv1("Secret123!")
+				ntv2Hash := hmacMD5(ntHash, toUTF16LE("ADMINISTRATORMILLA"))
+				sessBase := hmacMD5(ntv2Hash, ntProof)
+				rk, _ := rc4.NewCipher(sessBase)
+				expKey := make([]byte, len(encKey))
+				rk.XORKeyStream(expKey, encKey)
+
+				cSign := md5Sum(expKey, "session key to client-to-server signing key magic constant\x00")
+				sSign := md5Sum(expKey, "session key to server-to-client signing key magic constant\x00")
+				cSeal, _ := rc4.NewCipher(md5Sum(expKey, "session key to client-to-server sealing key magic constant\x00"))
+				sSeal, _ := rc4.NewCipher(md5Sum(expKey, "session key to server-to-client sealing key magic constant\x00"))
+
+				mu.Lock()
+				srvSide = &ntlmSession{
+					keyExch:       true,
+					clientSignKey: cSign,
+					serverSignKey: sSign,
+					clientSealRC4: cSeal,
+					serverSealRC4: sSeal,
+				}
+				srvSeq = 0
+				mu.Unlock()
 			}
 		} else {
-			w.Header().Set("WWW-Authenticate", "Negotiate, NTLM")
-			w.WriteHeader(http.StatusUnauthorized)
-			return
+			mu.Lock()
+			hasSess := srvSide != nil
+			mu.Unlock()
+			if !hasSess {
+				w.Header().Set("WWW-Authenticate", "Negotiate, Kerberos")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 		}
 
-		bodyBytes, _ := io.ReadAll(r.Body)
-		body := string(bodyBytes)
-		w.Header().Set("Content-Type", "application/soap+xml;charset=UTF-8")
+		rawBytes, _ := io.ReadAll(r.Body)
+		ct := r.Header.Get("Content-Type")
+		mu.Lock()
+		ss := srvSide
+		mu.Unlock()
+
+		var body string
+		if strings.Contains(ct, "multipart/encrypted") {
+			// Server unseals client payload using clientSealRC4 + clientSignKey.
+			plain, err := unwrapAndUnsealWinRM(ct, rawBytes, &ntlmSession{
+				keyExch:       true,
+				serverSignKey: ss.clientSignKey,
+				serverSealRC4: ss.clientSealRC4,
+			})
+			if err != nil {
+				t.Fatalf("server unseal failed: %v", err)
+			}
+			body = string(plain)
+		} else {
+			body = string(rawBytes)
+		}
+
+		var respXML string
 		switch {
 		case strings.Contains(body, "transfer/Create"):
 			seenCreate = true
-			_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><rsp:Shell xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell"><rsp:ShellId>shell-123</rsp:ShellId></rsp:Shell></s:Body></s:Envelope>`)
+			respXML = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><rsp:Shell xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell"><rsp:ShellId>shell-123</rsp:ShellId></rsp:Shell></s:Body></s:Envelope>`
 		case strings.Contains(body, "windows/shell/Command"):
 			seenCmd = true
-			_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><rsp:CommandResponse xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell"><rsp:CommandId>cmd-456</rsp:CommandId></rsp:CommandResponse></s:Body></s:Envelope>`)
+			respXML = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><rsp:CommandResponse xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell"><rsp:CommandId>cmd-456</rsp:CommandId></rsp:CommandResponse></s:Body></s:Envelope>`
 		case strings.Contains(body, "windows/shell/Receive"):
 			outB64 := base64.StdEncoding.EncodeToString([]byte("SERVICE_RUNNING\n"))
-			_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><rsp:ReceiveResponse xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell"><rsp:Stream Name="stdout" CommandId="cmd-456">`+outB64+`</rsp:Stream><rsp:CommandState CommandId="cmd-456" State="http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Done"><rsp:ExitCode>0</rsp:ExitCode></rsp:CommandState></rsp:ReceiveResponse></s:Body></s:Envelope>`)
+			respXML = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><rsp:ReceiveResponse xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell"><rsp:Stream Name="stdout" CommandId="cmd-456">` + outB64 + `</rsp:Stream><rsp:CommandState CommandId="cmd-456" State="http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Done"><rsp:ExitCode>0</rsp:ExitCode></rsp:CommandState></rsp:ReceiveResponse></s:Body></s:Envelope>`
 		case strings.Contains(body, "transfer/Delete"):
 			seenDelete = true
-			_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body/></s:Envelope>`)
+			respXML = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body/></s:Envelope>`
 		default:
-			_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body/></s:Envelope>`)
+			respXML = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body/></s:Envelope>`
 		}
+
+		// Server seals response using serverSealRC4 + serverSignKey (and Windows-style leading tab / no blank line).
+		mu.Lock()
+		plainResp := []byte(respXML)
+		sealedResp := make([]byte, len(plainResp))
+		ss.serverSealRC4.XORKeyStream(sealedResp, plainResp)
+		macIn := make([]byte, 4+len(plainResp))
+		binary.LittleEndian.PutUint32(macIn[0:4], srvSeq)
+		copy(macIn[4:], plainResp)
+		dig := hmacMD5(ss.serverSignKey, macIn)[:8]
+		ss.serverSealRC4.XORKeyStream(dig, dig)
+		sig := make([]byte, 16)
+		binary.LittleEndian.PutUint32(sig[0:4], 1)
+		copy(sig[4:12], dig)
+		binary.LittleEndian.PutUint32(sig[12:16], srvSeq)
+		srvSeq++
+		mu.Unlock()
+
+		var out bytes.Buffer
+		fmt.Fprintf(&out, "--%s\r\n", winrmMultipartBound)
+		out.WriteString("\tContent-Type: application/HTTP-SPNEGO-session-encrypted\r\n")
+		fmt.Fprintf(&out, "\tOriginalContent: type=application/soap+xml;charset=UTF-8;Length=%d\r\n", len(plainResp))
+		fmt.Fprintf(&out, "--%s\r\n", winrmMultipartBound)
+		out.WriteString("\tContent-Type: application/octet-stream\r\n")
+		var lenBuf [4]byte
+		binary.LittleEndian.PutUint32(lenBuf[:], uint32(len(sig)))
+		out.Write(lenBuf[:])
+		out.Write(sig)
+		out.Write(sealedResp)
+		fmt.Fprintf(&out, "--%s--\r\n", winrmMultipartBound)
+
+		w.Header().Set("Content-Type", fmt.Sprintf(`multipart/encrypted;protocol="application/HTTP-SPNEGO-session-encrypted";boundary="%s"`, winrmMultipartBound))
+		_, _ = w.Write(out.Bytes())
 	}))
 	defer srv.Close()
 
@@ -151,7 +248,7 @@ func TestDeployOverWinRM_NTLMChallengeAndDeploy(t *testing.T) {
 		TargetOS:     "windows",
 		Host:         u.Hostname(),
 		SSHPort:      port,
-		Username:     `WORKGROUP\Administrator`,
+		Username:     `MILLA\Administrator`,
 		Password:     "Secret123!",
 		AgentBinPath: winBin,
 		AgentPort:    8444,

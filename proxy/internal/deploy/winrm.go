@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/rand"
+	"crypto/rc4"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
@@ -15,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -22,8 +24,23 @@ import (
 	"golang.org/x/crypto/md4"
 )
 
+const (
+	ntlmFlagUnicode      uint32 = 0x00000001
+	ntlmFlagRequestTgt   uint32 = 0x00000004
+	ntlmFlagSign         uint32 = 0x00000010
+	ntlmFlagSeal         uint32 = 0x00000020
+	ntlmFlagNTLM         uint32 = 0x00000200
+	ntlmFlagAlwaysSign   uint32 = 0x00008000
+	ntlmFlagExtSec       uint32 = 0x00080000
+	ntlmFlag128          uint32 = 0x20000000
+	ntlmFlagKeyExch      uint32 = 0x40000000
+	ntlmFlag56           uint32 = 0x80000000
+	winrmMultipartBound         = "Encrypted Boundary"
+)
+
 // DeployOverWinRM pushes dxvault-agent.exe to a Windows target over WS-Man HTTP (5985) or HTTPS (5986)
-// using Basic or NTLMv2 authentication and registers the silent DXVaultAgent Windows Service.
+// using Negotiate (SPNEGO/NTLMv2 with HTTP-SPNEGO-session-encrypted sealing), NTLM, or Basic authentication,
+// and registers the silent DXVaultAgent Windows Service.
 func DeployOverWinRM(ctx context.Context, spec AgentDeploySpec) (AgentDeployResult, error) {
 	host := strings.TrimSpace(spec.Host)
 	if host == "" || strings.TrimSpace(spec.Username) == "" || strings.TrimSpace(spec.BearerToken) == "" {
@@ -37,10 +54,7 @@ func DeployOverWinRM(ctx context.Context, spec AgentDeploySpec) (AgentDeployResu
 	if winrmPort <= 0 || winrmPort == 22 {
 		winrmPort = 5985
 	}
-	agentPort := spec.AgentPort
-	if agentPort <= 0 {
-		agentPort = 8444
-	}
+	agentPort := reqPositive(spec.AgentPort, 8444)
 	svcName := strings.TrimSpace(spec.ServiceName)
 	if svcName == "" {
 		svcName = "DXVaultAgent"
@@ -53,6 +67,8 @@ func DeployOverWinRM(ctx context.Context, spec AgentDeploySpec) (AgentDeployResu
 	endpoint := fmt.Sprintf("%s://%s:%d/wsman", scheme, host, winrmPort)
 
 	client := newWinRMClient(endpoint, spec.Username, spec.Password)
+	defer client.close()
+
 	shellID, err := client.createShell(ctx)
 	if err != nil {
 		return AgentDeployResult{}, fmt.Errorf("WinRM %s: %w", endpoint, err)
@@ -95,25 +111,55 @@ New-NetFirewallRule -DisplayName "DXVault In-Guest Agent (%d)" -Direction Inboun
 	}, nil
 }
 
+func reqPositive(v, def int) int {
+	if v > 0 {
+		return v
+	}
+	return def
+}
+
 type winrmClient struct {
 	endpoint string
 	user     string
 	password string
 	http     *http.Client
+	tr       *http.Transport
 	useBasic bool
+	sec      *ntlmSession
+}
+
+type ntlmSession struct {
+	keyExch       bool
+	clientSignKey []byte
+	serverSignKey []byte
+	clientSealRC4 *rc4.Cipher
+	serverSealRC4 *rc4.Cipher
+	clientSeq     uint32
 }
 
 func newWinRMClient(endpoint, user, password string) *winrmClient {
+	tr := &http.Transport{
+		MaxIdleConns:        1,
+		MaxIdleConnsPerHost: 1,
+		MaxConnsPerHost:     1,
+		IdleConnTimeout:     90 * time.Second,
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // self-signed WinRM certs
+	}
 	return &winrmClient{
 		endpoint: endpoint,
 		user:     user,
 		password: password,
+		tr:       tr,
 		http: &http.Client{
-			Timeout: 60 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // self-signed WinRM certs
-			},
+			Timeout:   60 * time.Second,
+			Transport: tr,
 		},
+	}
+}
+
+func (c *winrmClient) close() {
+	if c.tr != nil {
+		c.tr.CloseIdleConnections()
 	}
 }
 
@@ -250,8 +296,8 @@ func (c *winrmClient) uploadFileChunked(ctx context.Context, shellID, localPath,
 		return err
 	}
 
-	// Keep each SOAP envelope well below WinRM's 150 KB MaxEnvelopeSize (~24 KB raw -> ~32 KB base64).
-	const chunkSize = 24 * 1024
+	// Keep each SOAP envelope comfortably under WinRM's 150 KB MaxEnvelopeSize (~48 KB raw -> ~64 KB base64).
+	const chunkSize = 48 * 1024
 	for off := 0; off < len(raw); off += chunkSize {
 		end := min(off+chunkSize, len(raw))
 		b64 := base64.StdEncoding.EncodeToString(raw[off:end])
@@ -311,95 +357,298 @@ func (c *winrmClient) deleteShell(ctx context.Context, shellID string) error {
 
 func (c *winrmClient) doSOAP(ctx context.Context, soapBody string) (string, error) {
 	if c.useBasic {
-		return c.sendSingleSOAP(ctx, soapBody, "Basic "+base64.StdEncoding.EncodeToString([]byte(c.user+":"+c.password)))
+		return c.sendPlainSOAP(ctx, soapBody, "Basic "+base64.StdEncoding.EncodeToString([]byte(c.user+":"+c.password)))
 	}
 
-	// Step 1: Try NTLM Type 1 (or probe WWW-Authenticate methods).
-	t1 := buildNTLMType1()
-	status, hdr, body, err := c.rawPost(ctx, soapBody, "NTLM "+base64.StdEncoding.EncodeToString(t1))
-	if err != nil {
-		return "", err
-	}
-	if status == http.StatusOK {
-		return body, nil
-	}
-
-	if status == http.StatusUnauthorized {
-		authHdrs := hdr.Values("Www-Authenticate")
-		for _, h := range authHdrs {
-			for _, part := range strings.Split(h, ",") {
-				p := strings.TrimSpace(part)
-				if strings.HasPrefix(p, "NTLM ") && len(p) > 5 {
-					chal, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(p[5:]))
-					if decErr == nil && len(chal) >= 32 {
-						t3 := buildNTLMType3(chal, c.user, c.password)
-						return c.sendSingleSOAP(ctx, soapBody, "NTLM "+base64.StdEncoding.EncodeToString(t3))
-					}
-				}
-			}
+	if c.sec != nil {
+		status, respCT, rawBody, err := c.postSealed(ctx, soapBody, "")
+		if err == nil && status >= 200 && status < 300 {
+			return c.decodeResponseBody(respCT, rawBody)
 		}
-		for _, h := range authHdrs {
-			if strings.Contains(strings.ToLower(h), "basic") {
-				c.useBasic = true
-				return c.sendSingleSOAP(ctx, soapBody, "Basic "+base64.StdEncoding.EncodeToString([]byte(c.user+":"+c.password)))
-			}
+		if err != nil {
+			return "", err
 		}
-		if strings.HasPrefix(c.endpoint, "http://") {
-			return "", fmt.Errorf("WinRM 401 Unauthorized (%s). Windows HTTP WinRM (5985) adətən şifrəsiz SOAP-a icazə vermir: HTTPS 5986 istifadə edin, və ya Windows-da 'winrm set winrm/config/service @{AllowUnencrypted=\"true\"} ; winrm set winrm/config/service/auth @{Basic=\"true\"}' açın, yaxud OpenSSH (port 22) qurun", strings.Join(authHdrs, "; "))
+		if status != http.StatusUnauthorized {
+			return c.formatErrorStatus(status, respCT, rawBody)
 		}
-		return "", fmt.Errorf("WinRM 401 Unauthorized (istifadəçi adı/şifrə səhvdir və ya auth metodu dəstəklənmir: %s)", strings.Join(authHdrs, "; "))
+		// Persistent socket recycled by server; reset NTLM session and re-authenticate.
+		c.sec = nil
 	}
 
-	return "", fmt.Errorf("WinRM HTTP %d: %s", status, truncateStr(body, 300))
+	return c.authenticateAndSend(ctx, soapBody)
 }
 
-func (c *winrmClient) sendSingleSOAP(ctx context.Context, soapBody, authHeader string) (string, error) {
-	status, _, body, err := c.rawPost(ctx, soapBody, authHeader)
+func (c *winrmClient) authenticateAndSend(ctx context.Context, soapBody string) (string, error) {
+	// Probe supported auth scheme (Negotiate vs NTLM vs Basic) using SPNEGO-wrapped Type 1 first.
+	t1 := buildNTLMType1()
+	scheme := "Negotiate"
+	authVal := scheme + " " + base64.StdEncoding.EncodeToString(wrapSPNEGOInit(t1))
+
+	status, hdr, _, bodyBytes, err := c.rawPost(ctx, "application/soap+xml;charset=UTF-8", nil, authVal)
 	if err != nil {
 		return "", err
 	}
 	if status >= 200 && status < 300 {
-		return body, nil
+		return string(bodyBytes), nil
 	}
+
 	if status == http.StatusUnauthorized {
-		return "", errors.New("WinRM 401 Unauthorized (login/şifrə səhvdir və ya Basic/NTLM bloklanıb)")
+		authHdrs := hdr.Values("Www-Authenticate")
+		chalScheme, chalToken := pickChallenge(authHdrs)
+
+		// If server only lists NTLM (not Negotiate) and ignored our Negotiate Type1, retry with raw NTLM Type1.
+		if chalScheme == "NTLM" && len(chalToken) == 0 {
+			scheme = "NTLM"
+			status, hdr, _, bodyBytes, err = c.rawPost(ctx, "application/soap+xml;charset=UTF-8", nil, "NTLM "+base64.StdEncoding.EncodeToString(t1))
+			if err != nil {
+				return "", err
+			}
+			authHdrs = hdr.Values("Www-Authenticate")
+			chalScheme, chalToken = pickChallenge(authHdrs)
+		}
+
+		if len(chalToken) > 0 {
+			type2 := extractNTLMSSP(chalToken)
+			if len(type2) >= 32 {
+				t3, sess, err := buildNTLMType3AndSession(type2, c.user, c.password)
+				if err != nil {
+					return "", err
+				}
+				c.sec = sess
+
+				var t3Wire []byte
+				if strings.EqualFold(chalScheme, "Negotiate") {
+					t3Wire = wrapSPNEGOResp(t3)
+				} else {
+					t3Wire = t3
+				}
+				t3Hdr := chalScheme + " " + base64.StdEncoding.EncodeToString(t3Wire)
+
+				// Over HTTP (5985), seal payload with HTTP-SPNEGO-session-encrypted so AllowUnencrypted=false succeeds.
+				// Over HTTPS (5986), TLS already encrypts the channel (WinRM HTTPS rejects double multipart sealing on some builds).
+				if strings.HasPrefix(c.endpoint, "http://") {
+					st, rCT, rRaw, pErr := c.postSealed(ctx, soapBody, t3Hdr)
+					if pErr != nil {
+						return "", pErr
+					}
+					if st >= 200 && st < 300 {
+						return c.decodeResponseBody(rCT, rRaw)
+					}
+					return c.formatErrorStatus(st, rCT, rRaw)
+				}
+				return c.sendPlainSOAP(ctx, soapBody, t3Hdr)
+			}
+		}
+
+		for _, h := range authHdrs {
+			if strings.Contains(strings.ToLower(h), "basic") {
+				c.useBasic = true
+				return c.sendPlainSOAP(ctx, soapBody, "Basic "+base64.StdEncoding.EncodeToString([]byte(c.user+":"+c.password)))
+			}
+		}
+		return "", fmt.Errorf("WinRM 401 Unauthorized (istifadəçi adı/şifrə səhvdir və ya auth metodu uyğun gəlmir: %s)", strings.Join(authHdrs, "; "))
 	}
-	if fault := extractTagValue(body, "Text"); fault != "" {
-		return "", fmt.Errorf("WinRM SOAP xətası (%d): %s", status, fault)
-	}
-	return "", fmt.Errorf("WinRM HTTP %d: %s", status, truncateStr(body, 300))
+
+	return "", fmt.Errorf("WinRM HTTP %d: %s", status, truncateStr(string(bodyBytes), 300))
 }
 
-func (c *winrmClient) rawPost(ctx context.Context, soapBody, authHeader string) (int, http.Header, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, strings.NewReader(soapBody))
-	if err != nil {
-		return 0, nil, "", err
+func pickChallenge(hdrs []string) (scheme string, token []byte) {
+	var fallbackScheme string
+	for _, h := range hdrs {
+		for _, part := range strings.Split(h, ",") {
+			p := strings.TrimSpace(part)
+			for _, candidate := range []string{"Negotiate", "NTLM"} {
+				if strings.EqualFold(p, candidate) {
+					if fallbackScheme == "" {
+						fallbackScheme = candidate
+					}
+				} else if len(p) > len(candidate)+1 && strings.EqualFold(p[:len(candidate)], candidate) && p[len(candidate)] == ' ' {
+					if tok, err := base64.StdEncoding.DecodeString(strings.TrimSpace(p[len(candidate)+1:])); err == nil && len(tok) > 0 {
+						return candidate, tok
+					}
+				}
+			}
+		}
 	}
-	req.Header.Set("Content-Type", "application/soap+xml;charset=UTF-8")
+	return fallbackScheme, nil
+}
+
+func (c *winrmClient) postSealed(ctx context.Context, soapBody, authHeader string) (int, string, []byte, error) {
+	plain := []byte(soapBody)
+	sealed, sig := c.sec.seal(plain)
+
+	var body bytes.Buffer
+	fmt.Fprintf(&body, "--%s\r\n", winrmMultipartBound)
+	body.WriteString("Content-Type: application/HTTP-SPNEGO-session-encrypted\r\n")
+	fmt.Fprintf(&body, "OriginalContent: type=application/soap+xml;charset=UTF-8;Length=%d\r\n", len(plain))
+	fmt.Fprintf(&body, "--%s\r\n", winrmMultipartBound)
+	body.WriteString("Content-Type: application/octet-stream\r\n")
+	var lenBuf [4]byte
+	binary.LittleEndian.PutUint32(lenBuf[:], uint32(len(sig)))
+	body.Write(lenBuf[:])
+	body.Write(sig)
+	body.Write(sealed)
+	fmt.Fprintf(&body, "--%s--\r\n", winrmMultipartBound)
+
+	ct := fmt.Sprintf(`multipart/encrypted;protocol="application/HTTP-SPNEGO-session-encrypted";boundary="%s"`, winrmMultipartBound)
+	st, _, rCT, rBytes, err := c.rawPost(ctx, ct, body.Bytes(), authHeader)
+	return st, rCT, rBytes, err
+}
+
+func (c *winrmClient) decodeResponseBody(respCT string, rawBody []byte) (string, error) {
+	if strings.Contains(strings.ToLower(respCT), "multipart/encrypted") && c.sec != nil {
+		plain, err := unwrapAndUnsealWinRM(respCT, rawBody, c.sec)
+		if err != nil {
+			return "", err
+		}
+		return string(plain), nil
+	}
+	return string(rawBody), nil
+}
+
+func (c *winrmClient) formatErrorStatus(status int, respCT string, rawBody []byte) (string, error) {
+	text := string(rawBody)
+	if decoded, err := c.decodeResponseBody(respCT, rawBody); err == nil {
+		text = decoded
+	}
+	if status == http.StatusUnauthorized {
+		return "", errors.New("WinRM 401 Unauthorized (istifadəçi adı/şifrə səhvdir və ya hesabda WinRM icazəsi yoxdur)")
+	}
+	if fault := extractTagValue(text, "Text"); fault != "" {
+		return "", fmt.Errorf("WinRM SOAP xətası (%d): %s", status, fault)
+	}
+	return "", fmt.Errorf("WinRM HTTP %d: %s", status, truncateStr(text, 300))
+}
+
+func (c *winrmClient) sendPlainSOAP(ctx context.Context, soapBody, authHeader string) (string, error) {
+	status, _, respCT, bodyBytes, err := c.rawPost(ctx, "application/soap+xml;charset=UTF-8", []byte(soapBody), authHeader)
+	if err != nil {
+		return "", err
+	}
+	if status >= 200 && status < 300 {
+		return c.decodeResponseBody(respCT, bodyBytes)
+	}
+	return c.formatErrorStatus(status, respCT, bodyBytes)
+}
+
+func (c *winrmClient) rawPost(ctx context.Context, contentType string, bodyBytes []byte, authHeader string) (int, http.Header, string, []byte, error) {
+	var bodyReader io.Reader
+	if bodyBytes != nil {
+		bodyReader = bytes.NewReader(bodyBytes)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bodyReader)
+	if err != nil {
+		return 0, nil, "", nil, err
+	}
+	req.Header.Set("Content-Type", contentType)
 	if authHeader != "" {
 		req.Header.Set("Authorization", authHeader)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, nil, "", err
+		return 0, nil, "", nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-	return resp.StatusCode, resp.Header, string(raw), err
+	return resp.StatusCode, resp.Header, resp.Header.Get("Content-Type"), raw, err
+}
+
+func unwrapAndUnsealWinRM(contentType string, rawBody []byte, sec *ntlmSession) ([]byte, error) {
+	bound := winrmMultipartBound
+	for _, part := range strings.Split(contentType, ";") {
+		p := strings.TrimSpace(part)
+		if strings.HasPrefix(strings.ToLower(p), "boundary=") {
+			bound = strings.Trim(p[len("boundary="):], `"`)
+			break
+		}
+	}
+	marker := []byte("--" + bound)
+	idx := bytes.Index(rawBody, []byte("Content-Type: application/octet-stream"))
+	if idx < 0 {
+		return nil, fmt.Errorf("malformed encrypted WinRM response: missing octet-stream part")
+	}
+	rest := rawBody[idx:]
+	eol := bytes.Index(rest, []byte("\r\n"))
+	if eol < 0 {
+		return nil, errors.New("malformed encrypted WinRM response: missing header EOL")
+	}
+	payload := rest[eol+2:]
+	if bytes.HasPrefix(payload, []byte("\r\n")) {
+		payload = payload[2:]
+	}
+	if endIdx := bytes.LastIndex(payload, append([]byte("--"+bound), []byte("--")...)); endIdx >= 0 {
+		payload = payload[:endIdx]
+	} else if endIdx := bytes.LastIndex(payload, marker); endIdx >= 0 {
+		payload = payload[:endIdx]
+	}
+	if len(payload) < 20 {
+		return nil, fmt.Errorf("encrypted WinRM payload too short (%d bytes)", len(payload))
+	}
+	sigLen := int(binary.LittleEndian.Uint32(payload[0:4]))
+	if sigLen < 16 || 4+sigLen > len(payload) {
+		return nil, fmt.Errorf("invalid NTLM signature length %d", sigLen)
+	}
+	sig := payload[4 : 4+sigLen]
+	cipher := payload[4+sigLen:]
+	return sec.unseal(sig, cipher)
+}
+
+func (s *ntlmSession) seal(plain []byte) (sealed, sig []byte) {
+	sealed = make([]byte, len(plain))
+	s.clientSealRC4.XORKeyStream(sealed, plain)
+
+	macIn := make([]byte, 4+len(plain))
+	binary.LittleEndian.PutUint32(macIn[0:4], s.clientSeq)
+	copy(macIn[4:], plain)
+	digest := hmacMD5(s.clientSignKey, macIn)[:8]
+	if s.keyExch {
+		s.clientSealRC4.XORKeyStream(digest, digest)
+	}
+
+	sig = make([]byte, 16)
+	binary.LittleEndian.PutUint32(sig[0:4], 1)
+	copy(sig[4:12], digest)
+	binary.LittleEndian.PutUint32(sig[12:16], s.clientSeq)
+	s.clientSeq++
+	return sealed, sig
+}
+
+func (s *ntlmSession) unseal(sig, cipher []byte) ([]byte, error) {
+	plain := make([]byte, len(cipher))
+	s.serverSealRC4.XORKeyStream(plain, cipher)
+
+	gotDigest := make([]byte, 8)
+	copy(gotDigest, sig[4:12])
+	if s.keyExch {
+		s.serverSealRC4.XORKeyStream(gotDigest, gotDigest)
+	}
+
+	srvSeq := binary.LittleEndian.Uint32(sig[12:16])
+	macIn := make([]byte, 4+len(plain))
+	binary.LittleEndian.PutUint32(macIn[0:4], srvSeq)
+	copy(macIn[4:], plain)
+	wantDigest := hmacMD5(s.serverSignKey, macIn)[:8]
+	if !bytes.Equal(gotDigest, wantDigest) {
+		return nil, errors.New("WinRM response NTLM signature verification failed")
+	}
+	return plain, nil
 }
 
 func buildNTLMType1() []byte {
-	// NTLMSSP Negotiate (Unicode | OEM | RequestTarget | NTLM | AlwaysSign | ExtendedSessionSecurity)
+	flags := ntlmFlagUnicode | ntlmFlagRequestTgt | ntlmFlagSign | ntlmFlagSeal |
+		ntlmFlagNTLM | ntlmFlagAlwaysSign | ntlmFlagExtSec | ntlmFlag128 | ntlmFlagKeyExch | ntlmFlag56
 	b := make([]byte, 32)
 	copy(b[0:8], "NTLMSSP\x00")
 	binary.LittleEndian.PutUint32(b[8:12], 1)
-	binary.LittleEndian.PutUint32(b[12:16], 0x00088207)
+	binary.LittleEndian.PutUint32(b[12:16], flags)
 	return b
 }
 
-func buildNTLMType3(type2 []byte, rawUser, password string) []byte {
+func buildNTLMType3AndSession(type2 []byte, rawUser, password string) ([]byte, *ntlmSession, error) {
 	var challenge [8]byte
 	copy(challenge[:], type2[24:32])
+	srvFlags := binary.LittleEndian.Uint32(type2[20:24])
+	hasKeyExch := (srvFlags & ntlmFlagKeyExch) != 0
 
 	var targetInfo []byte
 	if len(type2) >= 48 {
@@ -420,7 +669,6 @@ func buildNTLMType3(type2 []byte, rawUser, password string) []byte {
 
 	var clientChal [8]byte
 	_, _ = rand.Read(clientChal[:])
-	// Windows FILETIME: 100ns intervals since Jan 1, 1601
 	ft := uint64(time.Now().UnixNano()/100) + 116444736000000000
 
 	blob := make([]byte, 28+len(targetInfo)+4)
@@ -434,6 +682,40 @@ func buildNTLMType3(type2 []byte, rawUser, password string) []byte {
 	ntResp := append(ntProof, blob...)
 	lmResp := make([]byte, 24)
 
+	sessionBaseKey := hmacMD5(ntv2Hash, ntProof)
+	exportedSessionKey := sessionBaseKey
+	var encRandomKey []byte
+	if hasKeyExch {
+		exportedSessionKey = make([]byte, 16)
+		_, _ = rand.Read(exportedSessionKey)
+		rc4k, err := rc4.NewCipher(sessionBaseKey)
+		if err != nil {
+			return nil, nil, err
+		}
+		encRandomKey = make([]byte, 16)
+		rc4k.XORKeyStream(encRandomKey, exportedSessionKey)
+	}
+
+	clientSignKey := md5Sum(exportedSessionKey, "session key to client-to-server signing key magic constant\x00")
+	serverSignKey := md5Sum(exportedSessionKey, "session key to server-to-client signing key magic constant\x00")
+	clientSealKey := md5Sum(exportedSessionKey, "session key to client-to-server sealing key magic constant\x00")
+	serverSealKey := md5Sum(exportedSessionKey, "session key to server-to-client sealing key magic constant\x00")
+
+	cCipher, err := rc4.NewCipher(clientSealKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	sCipher, err := rc4.NewCipher(serverSealKey)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	negFlags := ntlmFlagUnicode | ntlmFlagRequestTgt | ntlmFlagSign | ntlmFlagSeal |
+		ntlmFlagNTLM | ntlmFlagAlwaysSign | ntlmFlagExtSec | ntlmFlag128 | ntlmFlag56
+	if hasKeyExch {
+		negFlags |= ntlmFlagKeyExch
+	}
+
 	const hdrLen = 72
 	off := hdrLen
 	domOff := off
@@ -446,6 +728,8 @@ func buildNTLMType3(type2 []byte, rawUser, password string) []byte {
 	off += len(lmResp)
 	ntOff := off
 	off += len(ntResp)
+	keyOff := off
+	off += len(encRandomKey)
 
 	msg := make([]byte, off)
 	copy(msg[0:8], "NTLMSSP\x00")
@@ -455,15 +739,71 @@ func buildNTLMType3(type2 []byte, rawUser, password string) []byte {
 	putSecBuf(msg[28:36], len(domUTF16), domOff)
 	putSecBuf(msg[36:44], len(userUTF16), userOff)
 	putSecBuf(msg[44:52], len(wsUTF16), wsOff)
-	putSecBuf(msg[52:60], 0, off)
-	binary.LittleEndian.PutUint32(msg[60:64], 0x00088205)
+	putSecBuf(msg[52:60], len(encRandomKey), keyOff)
+	binary.LittleEndian.PutUint32(msg[60:64], negFlags)
 
 	copy(msg[domOff:], domUTF16)
 	copy(msg[userOff:], userUTF16)
 	copy(msg[wsOff:], wsUTF16)
 	copy(msg[lmOff:], lmResp)
 	copy(msg[ntOff:], ntResp)
-	return msg
+	copy(msg[keyOff:], encRandomKey)
+
+	sess := &ntlmSession{
+		keyExch:       hasKeyExch,
+		clientSignKey: clientSignKey,
+		serverSignKey: serverSignKey,
+		clientSealRC4: cCipher,
+		serverSealRC4: sCipher,
+	}
+	return msg, sess, nil
+}
+
+func wrapSPNEGOInit(ntlmType1 []byte) []byte {
+	oidSPNEGO := []byte{0x06, 0x06, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02}
+	oidNTLMSSP := []byte{0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a}
+	mechTypes := derTLV(0xa0, derTLV(0x30, oidNTLMSSP))
+	mechToken := derTLV(0xa2, derTLV(0x04, ntlmType1))
+	negInit := derTLV(0xa0, derTLV(0x30, append(mechTypes, mechToken...)))
+	return derTLV(0x60, append(oidSPNEGO, negInit...))
+}
+
+func wrapSPNEGOResp(ntlmType3 []byte) []byte {
+	respTok := derTLV(0xa2, derTLV(0x04, ntlmType3))
+	return derTLV(0xa1, derTLV(0x30, respTok))
+}
+
+func derTLV(tag byte, content []byte) []byte {
+	l := len(content)
+	var lenBytes []byte
+	switch {
+	case l < 128:
+		lenBytes = []byte{byte(l)}
+	case l < 256:
+		lenBytes = []byte{0x81, byte(l)}
+	default:
+		lenBytes = []byte{0x82, byte(l >> 8), byte(l)}
+	}
+	out := make([]byte, 0, 1+len(lenBytes)+l)
+	out = append(out, tag)
+	out = append(out, lenBytes...)
+	out = append(out, content...)
+	return out
+}
+
+func extractNTLMSSP(token []byte) []byte {
+	idx := bytes.Index(token, []byte("NTLMSSP\x00"))
+	if idx < 0 {
+		return nil
+	}
+	return token[idx:]
+}
+
+func md5Sum(key []byte, label string) []byte {
+	h := md5.New()
+	_, _ = h.Write(key)
+	_, _ = h.Write([]byte(label))
+	return h.Sum(nil)
 }
 
 func putSecBuf(dst []byte, length, offset int) {
@@ -543,7 +883,9 @@ func parseReceiveResponse(xmlStr string) (stdout, stderr []byte, done bool, exit
 					}
 				}
 			} else if inExitCode {
-				_, _ = fmt.Sscanf(strings.TrimSpace(string(t)), "%d", &exitCode)
+				if v, pErr := strconv.Atoi(strings.TrimSpace(string(t))); pErr == nil {
+					exitCode = v
+				}
 			}
 		case xml.EndElement:
 			if t.Name.Local == "Stream" {
