@@ -169,6 +169,7 @@ async function refreshAll() {
   populateRepoSelectors();
   populateProxySelector();
   await refreshVms();
+  renderOverview();
 
   if (state.repos.length > 0 && $("restoreRepoSelect").value) {
     await loadRepoBackups();
@@ -186,6 +187,7 @@ function scheduleJobPollIfRunning() {
     window._jobPollT = setTimeout(async () => {
       state.jobs = await api("/api/jobs");
       renderJobs();
+      renderOverview();
       $("navJobsCount").textContent = state.jobs.length;
       if (!state.jobs.some(isJobActive)) {
         await refreshAll();
@@ -229,6 +231,158 @@ function renderSummary(s) {
   $("navProxiesCount").textContent = state.proxies.length + 1;
   $("navAgentsCount").textContent = state.agents.length;
   $("navCloudCount").textContent = state.cloudTargets.length;
+}
+
+// ---------- Overview (İcmal) ----------
+const OV_DAY = 86400000;
+const JOB_TYPE_LABELS = { full: "Full", incremental: "Incremental", restore: "Bərpa", deploy: "Agent quraşdırma" };
+
+function isBackupJob(j) {
+  return j.backupType !== "restore" && j.backupType !== "deploy";
+}
+
+function jobTime(j) {
+  const t = Date.parse(j.finishedUtc || j.startedUtc);
+  return Number.isNaN(t) ? 0 : t;
+}
+
+function vmKey(targetId, moRef, name) {
+  return moRef ? `${targetId || ""}|${moRef}` : `name|${name || ""}`;
+}
+
+function formatAgo(ms) {
+  if (ms < 60000) return "indicə";
+  const m = Math.floor(ms / 60000);
+  if (m < 60) return `${m} dəq`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} saat`;
+  return `${Math.floor(h / 24)} gün`;
+}
+
+function formatDuration(j) {
+  const s = Date.parse(j.startedUtc);
+  const e = j.finishedUtc ? Date.parse(j.finishedUtc) : Date.now();
+  if (Number.isNaN(s) || Number.isNaN(e) || e < s) return "-";
+  const sec = Math.round((e - s) / 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(Math.floor(sec / 3600))}:${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`;
+}
+
+function jobBadge(j) {
+  switch (j.status) {
+    case "Succeeded": return `<span class="badge badge-ok">Uğurlu</span>`;
+    case "Running": return `<span class="badge badge-warn">İşləyir</span>`;
+    case "Paused": return `<span class="badge badge-warn">Pauza</span>`;
+    case "Cancelling": return `<span class="badge badge-warn">Dayandırılır</span>`;
+    case "Cancelled": return `<span class="badge badge-muted">Ləğv edildi</span>`;
+    default: return `<span class="badge badge-err" title="${esc(j.errorMessage)}">Xəta</span>`;
+  }
+}
+
+function ovAlert(color, title, sub, tab) {
+  const cls = tab ? "ov-alert ov-link" : "ov-alert";
+  const click = tab ? ` onclick="switchTab('${tab}')"` : "";
+  return `<div class="${cls}"${click}><svg style="color:var(--${color})" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/></svg><div>${esc(title)}${sub ? `<div class="cell-sub" style="max-width:none;white-space:normal">${esc(sub)}</div>` : ""}</div></div>`;
+}
+
+function renderOverview() {
+  if (!$("tab-overview")) return;
+  const now = Date.now();
+  const jobs = state.jobs || [];
+  const backups = jobs.filter(isBackupJob);
+  const finished = backups.filter((j) => !isJobActive(j) && j.status !== "Cancelled");
+  const ok = finished.filter((j) => j.status === "Succeeded");
+
+  // Protected = has a successful backup in the last 7 days.
+  const protectedKeys = new Set(ok.filter((j) => now - jobTime(j) < 7 * OV_DAY).map((j) => vmKey(j.targetId, j.vmMoRef, j.vmName)));
+  const vms = state.vms || [];
+  const unprotected = vms.filter((v) => !protectedKeys.has(vmKey(v.targetId, v.moRef, v.name)));
+  $("ovProtected").textContent = protectedKeys.size;
+  $("ovProtectedSub").innerHTML = vms.length
+    ? `${vms.length} VM · ${unprotected.length ? `<span class="dn">${unprotected.length} qorunmur</span>` : `<span class="up">hamısı qorunur</span>`}`
+    : "Son 7 gündə uğurlu backup olanlar";
+
+  const week = finished.filter((j) => now - jobTime(j) < 7 * OV_DAY);
+  const weekOk = week.filter((j) => j.status === "Succeeded").length;
+  $("ovSuccess").textContent = week.length ? `${((weekOk / week.length) * 100).toFixed(1)}%` : "—";
+  $("ovSuccessSub").textContent = week.length ? `${weekOk} uğurlu · ${week.length - weekOk} xəta` : "Son 7 gündə backup yoxdur";
+
+  const month = ok.filter((j) => now - jobTime(j) < 30 * OV_DAY);
+  const raw = month.reduce((a, j) => a + (j.rawBytes || 0), 0);
+  const stored = month.reduce((a, j) => a + (j.storedBytes || 0), 0);
+  $("ovStored").textContent = formatBytes(stored);
+  $("ovStoredSub").innerHTML = stored > 0 && raw > stored
+    ? `Dedup + sıxma: <b class="up">${(raw / stored).toFixed(1)}×</b> qənaət`
+    : `${month.length} uğurlu backup`;
+
+  const last = ok.slice().sort((a, b) => jobTime(b) - jobTime(a))[0];
+  $("ovLast").textContent = last ? formatAgo(now - jobTime(last)) : "—";
+  $("ovLastSub").textContent = last ? `${last.vmName || "-"} · ${formatTime(last.finishedUtc)}` : "Hələ uğurlu backup yoxdur";
+  $("ovRepoCount").textContent = state.repos.length;
+
+  // 30-day strip (local days, oldest → today)
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = Array.from({ length: 30 }, (_, i) => ({ t: today.getTime() - (29 - i) * OV_DAY, ok: 0, err: 0 }));
+  for (const j of finished) {
+    const jt = new Date(jobTime(j)); jt.setHours(0, 0, 0, 0);
+    const idx = 29 - Math.round((today.getTime() - jt.getTime()) / OV_DAY);
+    if (idx < 0 || idx > 29) continue;
+    if (j.status === "Succeeded") days[idx].ok++; else days[idx].err++;
+  }
+  const maxDay = Math.max(1, ...days.map((d) => d.ok + d.err));
+  $("ovHeat").innerHTML = days.map((d) => {
+    const n = d.ok + d.err;
+    const cls = !n ? "" : d.err && d.ok ? " w" : d.err ? " e" : "";
+    const h = n ? 35 + (65 * n) / maxDay : 0;
+    const label = new Date(d.t).toLocaleDateString();
+    return `<div class="heat-d${cls}" title="${label}: ${d.ok} uğurlu, ${d.err} xəta">${n ? `<i style="height:${h}%"></i>` : ""}</div>`;
+  }).join("");
+
+  // Running jobs
+  const running = jobs.filter(isJobActive);
+  $("ovRunningCount").innerHTML = running.length ? `<span class="badge badge-warn">${running.length} aktiv</span>` : "";
+  $("ovRunning").innerHTML = running.length
+    ? running.map((j) => {
+        const pct = (j.progressPercent || 0).toFixed(0);
+        return `<div class="ov-row ov-link" onclick="switchTab('jobs')">
+          <div class="ov-rt"><b>${esc(j.vmName || "-")}</b><span class="cell-sub">${esc(JOB_TYPE_LABELS[j.backupType] || j.backupType || "")}</span><span class="pct">${pct}%</span></div>
+          <div class="prog-bar"><div class="prog-fill ${j.status === "Paused" ? "paused" : ""}" style="width:${pct}%"></div></div>
+          <div class="ov-rm"><span>${formatBytes(j.bytesProcessed)} / ${formatBytes(j.totalBytes)}</span><span>${(j.speedMbS || 0).toFixed(1)} MB/s</span><span>${formatDuration(j)}</span></div>
+        </div>`;
+      }).join("")
+    : `<div class="ov-empty">Hazırda işləyən tapşırıq yoxdur.</div>`;
+
+  // Recent jobs
+  const recent = jobs.slice().sort((a, b) => Date.parse(b.startedUtc) - Date.parse(a.startedUtc)).slice(0, 7);
+  $("ovJobsEmpty").classList.toggle("hidden", recent.length > 0);
+  $("ovJobs").innerHTML = recent.map((j) => `
+    <tr class="clickable" onclick="switchTab('jobs')">
+      <td><div class="cell-title">${esc(j.vmName || "-")}</div><div class="cell-sub">${esc(j.targetName || "")}${j.repositoryName ? ` · ${esc(j.repositoryName)}` : ""}</div></td>
+      <td>${esc(JOB_TYPE_LABELS[j.backupType] || j.backupType || "-")}</td>
+      <td>${jobBadge(j)}</td>
+      <td class="mono">${formatDuration(j)}</td>
+      <td class="mono">${j.status === "Succeeded" && j.storedBytes > 0 && isBackupJob(j) ? formatBytes(j.storedBytes) : "—"}</td>
+      <td class="cell-sub">${formatTime(j.startedUtc)}</td>
+    </tr>`).join("");
+
+  // Attention list
+  const alerts = [];
+  const latestByVm = new Map();
+  for (const j of finished.slice().sort((a, b) => jobTime(a) - jobTime(b))) latestByVm.set(vmKey(j.targetId, j.vmMoRef, j.vmName), j);
+  const failing = [...latestByVm.values()].filter((j) => j.status !== "Succeeded");
+  for (const j of failing.slice(0, 3)) alerts.push(ovAlert("err", `${j.vmName || "-"} backup-ı uğursuz oldu`, j.errorMessage || formatTime(j.finishedUtc), "jobs"));
+  if (failing.length > 3) alerts.push(ovAlert("err", `Daha ${failing.length - 3} iş yükünün son backup-ı uğursuzdur`, "", "jobs"));
+  if (unprotected.length) {
+    const names = unprotected.slice(0, 3).map((v) => v.name).join(", ") + (unprotected.length > 3 ? " …" : "");
+    alerts.push(ovAlert("warn", `${unprotected.length} VM-in son 7 gündə uğurlu backup-ı yoxdur`, names, "vms"));
+  }
+  const sec = state.security;
+  if (sec && sec.entropyAlertsCount > 0) alerts.push(ovAlert("err", `${sec.entropyAlertsCount} ransomware şübhəsi (entropy) aşkarlandı`, "Təhlükəsizlik bölməsini yoxlayın", "security"));
+  if (sec && sec.authConfigured === false) alerts.push(ovAlert("warn", "Admin istifadəçi yaradılmayıb", "Konsol və API parolsuz açıqdır", "security"));
+  if (!state.repos.length) alerts.push(ovAlert("warn", "Repository yoxdur", "Backup saxlamaq üçün repository yaradın", "repos"));
+  $("ovAlerts").innerHTML = alerts.length
+    ? alerts.join("")
+    : `<div class="ov-empty"><span class="up">●</span> Hər şey qaydasındadır.</div>`;
 }
 
 function renderTargets() {
@@ -1728,9 +1882,24 @@ $("btnSyncAll").addEventListener("click", async () => {
   }
 });
 
+const TAB_TITLES = {
+  overview: "İcmal",
+  jobs: "Backup & Bərpa",
+  schedules: "Planlar & Retention",
+  targets: "Hypervisor / Cloud",
+  vms: "Virtual maşınlar",
+  hosts: "Hostlar & Lisenziya",
+  agents: "In-Guest Agentlər",
+  proxies: "Proxy-lər",
+  repos: "Repository-lər",
+  cloud: "Bulud & Copy",
+  security: "Təhlükəsizlik",
+};
+
 function switchTab(tab) {
   const panel = $(`tab-${tab}`);
-  if (!panel) tab = "targets";
+  if (!panel) tab = "overview";
+  $("pageTitle").textContent = TAB_TITLES[tab] || "DXVault";
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
   localStorage.setItem("dxvault_tab", tab);
@@ -2286,7 +2455,7 @@ $("vmSearch").addEventListener("input", () => {
   window._searchT = setTimeout(refreshVms, 200);
 });
 
-const initialTab = location.hash.replace("#", "") || localStorage.getItem("dxvault_tab") || "targets";
+const initialTab = location.hash.replace("#", "") || localStorage.getItem("dxvault_tab") || "overview";
 switchTab(initialTab);
 window.addEventListener("hashchange", () => {
   const h = location.hash.replace("#", "");
@@ -2310,8 +2479,7 @@ function renderSecurity() {
   const pill = $("navAlertsCount");
   const alertCnt = sec.entropyAlertsCount > 0 ? sec.entropyAlertsCount : (sec.events?.length || 0);
   pill.textContent = sec.entropyAlertsCount > 0 ? `${sec.entropyAlertsCount}!` : alertCnt;
-  pill.style.background = sec.entropyAlertsCount > 0 ? "var(--err-bg)" : "";
-  pill.style.color = sec.entropyAlertsCount > 0 ? "var(--err-text)" : "";
+  pill.classList.toggle("alert", sec.entropyAlertsCount > 0);
 
   setChk("secChkRepo", sec.encryptedReposCount > 0);
   setChk("secChkAuth", sec.authConfigured);
