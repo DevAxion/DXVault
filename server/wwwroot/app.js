@@ -1211,6 +1211,59 @@ function switchTab(tab) {
 }
 
 $("btnAddTarget").addEventListener("click", openAddTarget);
+$("btnDeployAgent").addEventListener("click", () => {
+  $("adOs").value = "linux";
+  $("adTransport").value = "auto";
+  $("adRemotePort").value = "22";
+  $("adUser").value = "root";
+  $("agentDeployModal").classList.remove("hidden");
+});
+$("adOs").addEventListener("change", () => {
+  const isWin = $("adOs").value === "windows";
+  $("adUser").value = isWin ? "Administrator" : "root";
+  if ($("adRemotePort").value === "22" && isWin && $("adTransport").value !== "ssh") {
+    $("adRemotePort").value = state.serverPlatform === "windows" ? "5985" : "22";
+  } else if (!isWin) {
+    $("adRemotePort").value = "22";
+  }
+});
+$("adTransport").addEventListener("change", () => {
+  const t = $("adTransport").value;
+  if (t === "ssh") $("adRemotePort").value = "22";
+  if (t === "winrm") $("adRemotePort").value = "5985";
+});
+$("agentDeployForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnRunAgentDeploy");
+  btn.disabled = true;
+  try {
+    showToast("Agent hədəf VM-ə göndərilir və servis qurulur...");
+    const res = await api("/api/agents/deploy", {
+      method: "POST",
+      body: JSON.stringify({
+        name: $("adName").value.trim(),
+        host: $("adHost").value.trim(),
+        targetOs: $("adOs").value,
+        transport: $("adTransport").value,
+        remotePort: parseInt($("adRemotePort").value, 10) || 0,
+        username: $("adUser").value.trim(),
+        password: $("adPassword").value,
+        agentPort: parseInt($("adAgentPort").value, 10) || 8444,
+        authToken: $("adToken").value.trim() || null,
+        useTls: $("adTls").checked,
+      }),
+    });
+    closeModal("agentDeployModal");
+    $("adPassword").value = "";
+    $("adToken").value = "";
+    await refreshAll();
+    showToast(`Agent deploy edildi və qoşuldu: ${res.deploy.agent_url} (${res.deploy.service_name})`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
 $("btnAddAgent").addEventListener("click", () => $("agentModal").classList.remove("hidden"));
 $("agentForm").addEventListener("submit", async (e) => {
   e.preventDefault();

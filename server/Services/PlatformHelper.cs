@@ -92,4 +92,37 @@ public static class PlatformHelper
             return "/var/lib/dxvault/repo";
         return trimmed.TrimEnd('/') + "/dxvault-repo";
     }
+
+    public static string ResolveAgentBinaryPath(
+        string targetOs,
+        string contentRoot,
+        Func<string, bool>? fileExists = null)
+    {
+        var exists = fileExists ?? File.Exists;
+        var isTargetWin = string.Equals(targetOs?.Trim(), "windows", StringComparison.OrdinalIgnoreCase);
+        var candidates = isTargetWin
+            ? new[]
+            {
+                Path.GetFullPath(Path.Combine(contentRoot, "../proxy/bin/dxvault-agent.exe")),
+                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../proxy/bin/dxvault-agent.exe")),
+                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../agent/dxvault-agent.exe")),
+                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "dxvault-agent.exe")),
+                "/opt/dxvault/bin/dxvault-agent.exe",
+                @"C:\Program Files\DXVault\agent\dxvault-agent.exe"
+            }
+            : new[]
+            {
+                Path.GetFullPath(Path.Combine(contentRoot, "../proxy/bin/dxvault-agent-linux")),
+                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../proxy/bin/dxvault-agent-linux")),
+                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "dxvault-agent-linux")),
+                "/opt/dxvault/bin/dxvault-agent",
+                "/usr/local/bin/dxvault-agent"
+            };
+
+        foreach (var c in candidates)
+        {
+            if (exists(c)) return c;
+        }
+        return candidates[0];
+    }
 }

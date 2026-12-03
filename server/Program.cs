@@ -769,6 +769,21 @@ api.MapPost("/agents", async (GuestAgentCreateRequest req, VaultDatabase db, Gue
     return Results.Created($"/api/agents/{created.Id}", db.GetGuestAgentById(created.Id));
 });
 
+api.MapPost("/agents/deploy", async (AgentDeployRequest req, GuestAgentService agentSvc, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Host) || string.IsNullOrWhiteSpace(req.Username))
+        return Results.BadRequest(new { error = "VM Host/IP və istifadəçi adı vacibdir." });
+    try
+    {
+        var (agent, deploy) = await agentSvc.DeployAgentAsync(req, ct);
+        return Results.Ok(new { agent, deploy });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
 api.MapPost("/agents/{id}/test", async (string id, VaultDatabase db, GuestAgentService agentSvc, CancellationToken ct) =>
 {
     var secret = db.GetGuestAgentSecret(id);

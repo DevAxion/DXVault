@@ -361,6 +361,7 @@
       <section id="tab-agents" class="tab-panel">
         <div class="toolbar" style="align-items: center;">
           <h3 class="section-title" style="margin: 0; margin-right: auto;">In-Guest Agentlər (Windows VSS / Linux LVM)</h3>
+          <button class="btn btn-secondary btn-sm" id="btnDeployAgent">⚡ Remote Push-Deploy</button>
           <button class="btn btn-primary btn-sm" id="btnAddAgent">+ Agent Əlavə Et</button>
         </div>
         <div class="card">
@@ -1085,6 +1086,80 @@
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" onclick="closeModal('agentModal')">Ləğv et</button>
           <button type="submit" class="btn btn-primary" id="btnSaveAgent">Yadda saxla və Yoxla</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: REMOTE PUSH-DEPLOY AGENT -->
+  <div id="agentDeployModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>VM-ə Uzaqdan Agent Push-Deploy (Arxa Plan Servisi)</h2>
+        <button class="icon-btn" onclick="closeModal('agentDeployModal')">&times;</button>
+      </div>
+      <form id="agentDeployForm">
+        <p class="muted" style="margin-top:0;font-size:13px;">
+          Server agent binarisini birbaşa hədəf VM-ə yükləyib səssiz arxa plan servisi (<code>systemd</code> / Windows Service <code>DXVaultAgent</code>) kimi işə salır.
+        </p>
+        <div class="grid-2">
+          <label>
+            <span>Agent Adı (məs. Prod-SQL-01)</span>
+            <input type="text" id="adName" placeholder="Prod-VM-01" />
+          </label>
+          <label>
+            <span>VM IP / Hostname</span>
+            <input type="text" id="adHost" required placeholder="10.30.11.60" />
+          </label>
+        </div>
+        <div class="grid-3">
+          <label>
+            <span>Hədəf OS</span>
+            <select id="adOs">
+              <option value="linux">Linux (systemd)</option>
+              <option value="windows">Windows (Service)</option>
+            </select>
+          </label>
+          <label>
+            <span>Protokol</span>
+            <select id="adTransport">
+              <option value="auto">Avtomatik (Linux: SSH / Win: WinRM)</option>
+              <option value="ssh">SSH (Port 22)</option>
+              <option value="winrm">WinRM PowerShell (5985)</option>
+            </select>
+          </label>
+          <label>
+            <span>SSH / WinRM Port</span>
+            <input type="number" id="adRemotePort" value="22" min="1" max="65535" />
+          </label>
+        </div>
+        <div class="grid-2">
+          <label>
+            <span>VM İstifadəçi (root / Administrator)</span>
+            <input type="text" id="adUser" required value="root" />
+          </label>
+          <label>
+            <span>VM Şifrəsi</span>
+            <input type="password" id="adPassword" required placeholder="••••••••" />
+          </label>
+        </div>
+        <div class="grid-2">
+          <label>
+            <span>Agent Dinləmə Portu</span>
+            <input type="number" id="adAgentPort" value="8444" min="1" max="65535" />
+          </label>
+          <label>
+            <span>Bearer Token (Boş buraxsanız avtomatik yaranır)</span>
+            <input type="text" id="adToken" placeholder="Avtomatik" />
+          </label>
+        </div>
+        <label class="checkbox">
+          <input type="checkbox" id="adTls" checked />
+          <span>HTTPS TLS sertifikatı yarat (Linux VM-lərdə)</span>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('agentDeployModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnRunAgentDeploy">Deploy Et və Qoş</button>
         </div>
       </form>
     </div>

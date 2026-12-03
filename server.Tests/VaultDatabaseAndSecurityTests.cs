@@ -173,6 +173,16 @@ public sealed class VaultDatabaseAndSecurityTests : IDisposable
 
         Assert.Equal("/var/lib/dxvault/repo", PlatformHelper.SuggestRepoPath("/", forceWindows: false));
         Assert.Equal("/mnt/backups/dxvault-repo", PlatformHelper.SuggestRepoPath("/mnt/backups", forceWindows: false));
+
+        var linAgent = PlatformHelper.ResolveAgentBinaryPath(
+            "linux", "/srv/dxvault/server",
+            fileExists: p => p.Replace('\\', '/').EndsWith("/proxy/bin/dxvault-agent-linux", StringComparison.Ordinal));
+        Assert.EndsWith("dxvault-agent-linux", linAgent.Replace('\\', '/'));
+
+        var winAgent = PlatformHelper.ResolveAgentBinaryPath(
+            "windows", "/srv/dxvault/server",
+            fileExists: p => p.Replace('\\', '/').EndsWith("/proxy/bin/dxvault-agent.exe", StringComparison.Ordinal));
+        Assert.EndsWith("dxvault-agent.exe", winAgent.Replace('\\', '/'));
     }
 
     [Fact]

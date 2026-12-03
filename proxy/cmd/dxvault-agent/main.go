@@ -20,6 +20,7 @@ import (
 
 	"github.com/devaxion/dxvault/proxy/internal/agent"
 	"github.com/devaxion/dxvault/proxy/internal/repo"
+	"github.com/devaxion/dxvault/proxy/internal/winsvc"
 )
 
 const agentVersion = "0.1.0-agent"
@@ -55,6 +56,10 @@ func main() {
 	switch os.Args[1] {
 	case "serve":
 		err = runServe(os.Args[2:])
+	case "install-service":
+		err = runInstallService(os.Args[2:])
+	case "uninstall-service":
+		err = runUninstallService(os.Args[2:])
 	case "backup":
 		err = runBackupCLI(os.Args[2:])
 	case "restore":
@@ -85,7 +90,9 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, `dxvault-agent %s
 
 Usage:
-  dxvault-agent serve   --listen :8444 --token <secret> [--tls-cert c --tls-key k]
+  dxvault-agent serve            --listen :8444 --token <secret> [--tls-cert c --tls-key k]
+  dxvault-agent install-service  --listen :8444 --token <secret> [--service-name DXVaultAgent]
+  dxvault-agent uninstall-service [--service-name DXVaultAgent]
   dxvault-agent backup  --path <dir> --repo <dir> [--passphrase <p>] [--snapshot=true]
   dxvault-agent restore     --repo <dir> --backup-id <id> --out <dir> [--passphrase <p>]
   dxvault-agent restore-raw     --repo <dir> --backup-id <id> --disk-index 0 --target <device_or_img> [--passphrase <p>]
@@ -101,6 +108,7 @@ func runServe(args []string) error {
 	token := fs.String("token", os.Getenv("DXVAULT_AGENT_TOKEN"), "bearer token")
 	tlsCert := fs.String("tls-cert", os.Getenv("DXVAULT_TLS_CERT"), "TLS cert path")
 	tlsKey := fs.String("tls-key", os.Getenv("DXVAULT_TLS_KEY"), "TLS key path")
+	serviceName := fs.String("service-name", "DXVaultAgent", "Windows service name")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -108,37 +116,82 @@ func runServe(args []string) error {
 		return errors.New("--token or DXVAULT_AGENT_TOKEN is required")
 	}
 
-	d := &agentDaemon{token: *token, jobs: make(map[string]*agentJob)}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/health", d.auth(d.handleHealth))
-	mux.HandleFunc("/v1/backup/start", d.auth(d.handleBackupStart))
-	mux.HandleFunc("/v1/jobs/", d.auth(d.handleJobAction))
-	mux.HandleFunc("/v1/restore", d.auth(d.handleRestore))
-	mux.HandleFunc("/v1/pitr/archive", d.auth(d.handlePITRArchive))
-	mux.HandleFunc("/v1/pitr/restore", d.auth(d.handlePITRRestore))
+	runServer := func(ctx context.Context) error {
+		d := &agentDaemon{token: *token, jobs: make(map[string]*agentJob)}
+		mux := http.NewServeMux()
+		mux.HandleFunc("/v1/health", d.auth(d.handleHealth))
+		mux.HandleFunc("/v1/backup/start", d.auth(d.handleBackupStart))
+		mux.HandleFunc("/v1/jobs/", d.auth(d.handleJobAction))
+		mux.HandleFunc("/v1/restore", d.auth(d.handleRestore))
+		mux.HandleFunc("/v1/pitr/archive", d.auth(d.handlePITRArchive))
+		mux.HandleFunc("/v1/pitr/restore", d.auth(d.handlePITRRestore))
 
-	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 15 * time.Second}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	go func() {
-		<-ctx.Done()
-		c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(c)
-	}()
+		srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 15 * time.Second}
+		go func() {
+			<-ctx.Done()
+			c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(c)
+		}()
 
-	fmt.Fprintf(os.Stderr, "dxvault-agent %s listening on %s (%s/%s, snapshot=%s)\n",
-		agentVersion, *listen, runtime.GOOS, runtime.GOARCH, agent.SnapshotTechName())
+		fmt.Fprintf(os.Stderr, "dxvault-agent %s listening on %s (%s/%s, snapshot=%s)\n",
+			agentVersion, *listen, runtime.GOOS, runtime.GOARCH, agent.SnapshotTechName())
 
-	if *tlsCert != "" && *tlsKey != "" {
-		if err := srv.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if *tlsCert != "" && *tlsKey != "" {
+			if err := srv.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return err
+			}
+			return nil
+		}
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
 		return nil
 	}
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+
+	if winsvc.IsWindowsService() {
+		return winsvc.RunService(*serviceName, runServer)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runServer(ctx)
+}
+
+func runInstallService(args []string) error {
+	fs := flag.NewFlagSet("install-service", flag.ContinueOnError)
+	listen := fs.String("listen", ":8444", "listen address")
+	token := fs.String("token", os.Getenv("DXVAULT_AGENT_TOKEN"), "bearer token")
+	tlsCert := fs.String("tls-cert", os.Getenv("DXVAULT_TLS_CERT"), "TLS cert path")
+	tlsKey := fs.String("tls-key", os.Getenv("DXVAULT_TLS_KEY"), "TLS key path")
+	serviceName := fs.String("service-name", "DXVaultAgent", "Windows service name")
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if strings.TrimSpace(*token) == "" {
+		return errors.New("--token or DXVAULT_AGENT_TOKEN is required")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	svcArgs := winsvc.BuildServeArgs(*listen, *token, *serviceName, *tlsCert, *tlsKey)
+	if err := winsvc.InstallAndStart(*serviceName, "DXVault In-Guest Backup Agent", "DXVault silent VSS/LVM backup and DB PITR agent service.", exe, svcArgs...); err != nil {
+		return err
+	}
+	fmt.Printf("Windows Service '%s' installed and started (%s)\n", *serviceName, *listen)
+	return nil
+}
+
+func runUninstallService(args []string) error {
+	fs := flag.NewFlagSet("uninstall-service", flag.ContinueOnError)
+	serviceName := fs.String("service-name", "DXVaultAgent", "Windows service name")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := winsvc.Uninstall(*serviceName); err != nil {
+		return err
+	}
+	fmt.Printf("Windows Service '%s' uninstalled\n", *serviceName)
 	return nil
 }
 

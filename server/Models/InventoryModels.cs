@@ -672,6 +672,30 @@ public sealed record AgentPitrRestoreRequest(
     bool IncludeBase = true
 );
 
+public sealed record AgentDeployRequest(
+    string Name,
+    string Host,
+    string TargetOs = "linux",
+    string Transport = "auto",
+    int RemotePort = 0,
+    string Username = "root",
+    string Password = "",
+    int AgentPort = 8444,
+    string? AuthToken = null,
+    bool UseTls = false
+);
+
+public sealed record AgentDeployResultDto(
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("host")] string Host,
+    [property: JsonPropertyName("target_os")] string TargetOs,
+    [property: JsonPropertyName("transport")] string Transport,
+    [property: JsonPropertyName("service_name")] string ServiceName,
+    [property: JsonPropertyName("agent_url")] string AgentUrl,
+    [property: JsonPropertyName("token")] string Token,
+    [property: JsonPropertyName("log")] string? Log = null
+);
+
 
 
 

@@ -64,8 +64,14 @@ func main() {
 		err = runFLRExtract(os.Args[2:])
 	case "live-mount":
 		err = runLiveMount(os.Args[2:])
+	case "deploy-agent":
+		err = runDeployAgent(os.Args[2:])
 	case "serve":
 		err = runServe(os.Args[2:])
+	case "install-service":
+		err = runInstallProxyService(os.Args[2:])
+	case "uninstall-service":
+		err = runUninstallProxyService(os.Args[2:])
 	case "version":
 		fmt.Printf("dxvault-proxy %s\n", version)
 		return
@@ -104,8 +110,11 @@ Usage:
   dxvault-proxy cloud-pull    --repo <dir> [--json]   (reads DXVAULT_CLOUD_CONFIG)
   dxvault-proxy flr-list      --repo <dir> --backup-id <id> [--disk-index 0] [--json]
   dxvault-proxy flr-extract   --repo <dir> --backup-id <id> --path <entry> --out <file|->
-  dxvault-proxy live-mount    --repo <dir> --backup-id <id> [--listen-http :18080] [--listen-nbd :10809]
-  dxvault-proxy serve         --listen :8443 --token <secret> [--tls-cert c --tls-key k]
+  dxvault-proxy live-mount        --repo <dir> --backup-id <id> [--listen-http :18080] [--listen-nbd :10809]
+  dxvault-proxy deploy-agent      --os <linux|windows> --host <ip> --user <u> --agent-bin <file> --token <t>
+  dxvault-proxy serve             --listen :8443 --token <secret> [--tls-cert c --tls-key k]
+  dxvault-proxy install-service   --listen :8443 --token <secret> [--service-name DXVaultProxy]
+  dxvault-proxy uninstall-service [--service-name DXVaultProxy]
   dxvault-proxy version
 
 Environment fallbacks:

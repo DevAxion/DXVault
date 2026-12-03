@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -13,13 +15,22 @@ public sealed class GuestAgentService
 
     private readonly VaultDatabase _db;
     private readonly EmailAlertService _alerts;
+    private readonly IProxyRunner _proxy;
+    private readonly IHostEnvironment _env;
     private readonly ILogger<GuestAgentService> _logger;
     private readonly ConcurrentDictionary<string, ActiveAgentHandle> _active = new();
 
-    public GuestAgentService(VaultDatabase db, EmailAlertService alerts, ILogger<GuestAgentService> logger)
+    public GuestAgentService(
+        VaultDatabase db,
+        EmailAlertService alerts,
+        IProxyRunner proxy,
+        IHostEnvironment env,
+        ILogger<GuestAgentService> logger)
     {
         _db = db;
         _alerts = alerts;
+        _proxy = proxy;
+        _env = env;
         _logger = logger;
     }
 
@@ -229,6 +240,128 @@ public sealed class GuestAgentService
         if (!res.IsSuccessStatusCode)
             throw new InvalidOperationException($"Agent PITR bərpa xətası ({(int)res.StatusCode}): {raw}");
         return raw;
+    }
+
+    public async Task<(GuestAgentDto Agent, AgentDeployResultDto DeployResult)> DeployAgentAsync(
+        AgentDeployRequest req, CancellationToken ct)
+    {
+        var targetOs = string.Equals(req.TargetOs?.Trim(), "windows", StringComparison.OrdinalIgnoreCase)
+            ? "windows"
+            : "linux";
+        var binPath = PlatformHelper.ResolveAgentBinaryPath(targetOs, _env.ContentRootPath);
+        if (!File.Exists(binPath))
+            throw new InvalidOperationException($"Agent binary tapılmadı: '{binPath}'.");
+
+        var token = string.IsNullOrWhiteSpace(req.AuthToken)
+            ? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant()
+            : req.AuthToken.Trim();
+        var transport = (req.Transport ?? "auto").Trim().ToLowerInvariant();
+        var useWinRm = targetOs == "windows" && OperatingSystem.IsWindows() &&
+                       (transport == "winrm" || (transport == "auto" && req.RemotePort != 22));
+
+        AgentDeployResultDto deployRes;
+        if (useWinRm)
+        {
+            deployRes = await DeployWindowsViaWinRmAsync(req, binPath, token, ct);
+        }
+        else
+        {
+            deployRes = await _proxy.DeployAgentOverSshAsync(req, binPath, token, ct);
+        }
+
+        var agentName = string.IsNullOrWhiteSpace(req.Name) ? req.Host.Trim() : req.Name.Trim();
+        var created = _db.CreateGuestAgent(new GuestAgentCreateRequest(
+            Name: agentName,
+            BaseUrl: deployRes.AgentUrl,
+            AuthToken: token,
+            InsecureTls: true));
+
+        var secret = _db.GetGuestAgentSecret(created.Id)!;
+        try
+        {
+            var health = await CheckHealthAsync(secret, ct);
+            _db.SaveGuestAgentHealth(created.Id, health);
+        }
+        catch (Exception ex)
+        {
+            _db.SaveGuestAgentError(created.Id, ex.Message);
+        }
+
+        _db.RecordSecurityEvent("INFO", "AGENT_REMOTE_DEPLOYED",
+            $"Uzaq VM-ə agent deploy edildi: {agentName} ({deployRes.TargetOs}/{deployRes.Transport}) -> {deployRes.AgentUrl}");
+
+        var dto = _db.GetGuestAgentById(created.Id) ?? created;
+        return (dto, deployRes);
+    }
+
+    private static async Task<AgentDeployResultDto> DeployWindowsViaWinRmAsync(
+        AgentDeployRequest req, string localExePath, string bearerToken, CancellationToken ct)
+    {
+        var host = req.Host.Trim();
+        var agentPort = req.AgentPort > 0 ? req.AgentPort : 8444;
+        var winrmPort = req.RemotePort > 0 ? req.RemotePort : 5985;
+        var useSsl = winrmPort == 5986;
+
+        static string PsEsc(string s) => "'" + s.Replace("'", "''") + "'";
+        var script = $$"""
+            $ErrorActionPreference = 'Stop'
+            $sec = ConvertTo-SecureString -String {{PsEsc(req.Password ?? "")}} -AsPlainText -Force
+            $cred = New-Object System.Management.Automation.PSCredential({{PsEsc(req.Username.Trim())}}, $sec)
+            $opt = New-PSSessionOption -SkipCACheck -SkipCNCheck -SkipRevocationCheck
+            $sessArgs = @{ ComputerName = {{PsEsc(host)}}; Port = {{winrmPort}}; Credential = $cred; SessionOption = $opt }
+            if (${{useSsl.ToString().ToLowerInvariant()}}) { $sessArgs['UseSSL'] = $true }
+            $sess = New-PSSession @sessArgs
+            try {
+                Invoke-Command -Session $sess -ScriptBlock {
+                    New-Item -ItemType Directory -Force -Path 'C:\Program Files\DXVault\agent' | Out-Null
+                }
+                Copy-Item -Path {{PsEsc(localExePath)}} -Destination 'C:\Program Files\DXVault\agent\dxvault-agent.exe' -ToSession $sess -Force
+                $out = Invoke-Command -Session $sess -ScriptBlock {
+                    param($port, $tok)
+                    New-NetFirewallRule -DisplayName "DXVault In-Guest Agent ($port)" -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow -ErrorAction SilentlyContinue | Out-Null
+                    & 'C:\Program Files\DXVault\agent\dxvault-agent.exe' install-service --listen "0.0.0.0:$port" --token $tok --service-name 'DXVaultAgent'
+                } -ArgumentList {{agentPort}}, {{PsEsc(bearerToken)}}
+                $out | Out-String
+            } finally {
+                if ($sess) { Remove-PSSession $sess -ErrorAction SilentlyContinue }
+            }
+            """;
+
+        var enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        var psi = new ProcessStartInfo
+        {
+            FileName = "powershell",
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("-NoProfile");
+        psi.ArgumentList.Add("-NonInteractive");
+        psi.ArgumentList.Add("-EncodedCommand");
+        psi.ArgumentList.Add(enc);
+
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("PowerShell WinRM deploy başladılmadı.");
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+        var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+        await proc.WaitForExitAsync(ct);
+        var stdout = await stdoutTask;
+        var stderr = await stderrTask;
+        if (proc.ExitCode != 0)
+        {
+            var err = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
+            throw new InvalidOperationException($"WinRM deploy xətası: {err.Trim()}");
+        }
+
+        return new AgentDeployResultDto(
+            Status: "ok",
+            Host: host,
+            TargetOs: "windows",
+            Transport: "winrm",
+            ServiceName: "DXVaultAgent",
+            AgentUrl: $"http://{host}:{agentPort}",
+            Token: bearerToken,
+            Log: stdout.Trim());
     }
 
     private static HttpClient CreateClient(GuestAgentSecretRecord agent, TimeSpan timeout)

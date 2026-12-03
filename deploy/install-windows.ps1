@@ -78,17 +78,19 @@ if ($Role -in @("Server", "All")) {
 if ($Role -in @("Proxy", "All")) {
     $proxyDest = Join-Path $InstallDir "proxy"
     New-Item -ItemType Directory -Path $proxyDest -Force | Out-Null
-    Copy-Item (Join-Path $repoRoot "proxy\bin\dxvault-proxy.exe") (Join-Path $proxyDest "dxvault-proxy.exe") -Force
+    $proxyExe = Join-Path $proxyDest "dxvault-proxy.exe"
+    Copy-Item (Join-Path $repoRoot "proxy\bin\dxvault-proxy.exe") $proxyExe -Force
     New-NetFirewallRule -DisplayName "DXVault Remote Proxy ($ProxyPort)" -Direction Inbound -Protocol TCP -LocalPort $ProxyPort -Action Allow -ErrorAction SilentlyContinue | Out-Null
-    $pArgs = "serve --listen :$ProxyPort --token `"$Token`""
-    Register-SystemBootTask "DXVault-Proxy" (Join-Path $proxyDest "dxvault-proxy.exe") $pArgs $proxyDest "DXVault Backup Proxy Daemon"
+    & $proxyExe install-service --listen "0.0.0.0:$ProxyPort" --token "$Token" --service-name "DXVaultProxy" | Out-Host
+    Write-Host "[OK] Native Windows Service quraşdırıldı və başladıldı: DXVaultProxy" -ForegroundColor Green
 }
 
 if ($Role -in @("Agent", "All")) {
     $agentDest = Join-Path $InstallDir "agent"
     New-Item -ItemType Directory -Path $agentDest -Force | Out-Null
-    Copy-Item (Join-Path $repoRoot "proxy\bin\dxvault-agent.exe") (Join-Path $agentDest "dxvault-agent.exe") -Force
+    $agentExe = Join-Path $agentDest "dxvault-agent.exe"
+    Copy-Item (Join-Path $repoRoot "proxy\bin\dxvault-agent.exe") $agentExe -Force
     New-NetFirewallRule -DisplayName "DXVault In-Guest Agent ($AgentPort)" -Direction Inbound -Protocol TCP -LocalPort $AgentPort -Action Allow -ErrorAction SilentlyContinue | Out-Null
-    $aArgs = "serve --listen :$AgentPort --token `"$Token`""
-    Register-SystemBootTask "DXVault-Agent" (Join-Path $agentDest "dxvault-agent.exe") $aArgs $agentDest "DXVault In-Guest Backup Agent"
+    & $agentExe install-service --listen "0.0.0.0:$AgentPort" --token "$Token" --service-name "DXVaultAgent" | Out-Host
+    Write-Host "[OK] Native Windows Service quraşdırıldı və başladıldı: DXVaultAgent (services.msc-də görünür)" -ForegroundColor Green
 }

@@ -281,4 +281,7 @@ public sealed class RoutingProxyRunner(
 
     public Task StreamFlrEntryAsync(string repoPath, string passphrase, string backupId, int diskIndex, string entryPath, Stream destination, CancellationToken ct) =>
         local.StreamFlrEntryAsync(repoPath, passphrase, backupId, diskIndex, entryPath, destination, ct);
+
+    public Task<AgentDeployResultDto> DeployAgentOverSshAsync(AgentDeployRequest req, string agentBinPath, string bearerToken, CancellationToken ct) =>
+        local.DeployAgentOverSshAsync(req, agentBinPath, bearerToken, ct);
 }

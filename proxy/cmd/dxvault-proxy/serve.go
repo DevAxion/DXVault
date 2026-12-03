@@ -25,6 +25,7 @@ import (
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vddk"
 	"github.com/devaxion/dxvault/proxy/internal/repo"
+	"github.com/devaxion/dxvault/proxy/internal/winsvc"
 )
 
 type daemonJob struct {
@@ -60,6 +61,7 @@ func runServe(args []string) error {
 	token := fs.String("token", os.Getenv("DXVAULT_PROXY_TOKEN"), "bearer auth token")
 	tlsCert := fs.String("tls-cert", os.Getenv("DXVAULT_TLS_CERT"), "optional TLS certificate path")
 	tlsKey := fs.String("tls-key", os.Getenv("DXVAULT_TLS_KEY"), "optional TLS private key path")
+	serviceName := fs.String("service-name", "DXVaultProxy", "Windows service name")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -67,55 +69,99 @@ func runServe(args []string) error {
 		return errors.New("--token or DXVAULT_PROXY_TOKEN is required")
 	}
 
-	d := &proxyDaemon{
-		token: *token,
-		jobs:  make(map[string]*daemonJob),
-	}
+	runServer := func(ctx context.Context) error {
+		d := &proxyDaemon{
+			token: *token,
+			jobs:  make(map[string]*daemonJob),
+		}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/health", d.auth(d.handleHealth))
-	mux.HandleFunc("/v1/inventory", d.auth(d.handleInventory))
-	mux.HandleFunc("/v1/resources", d.auth(d.handleResources))
-	mux.HandleFunc("/v1/repo/init", d.auth(d.handleRepoInit))
-	mux.HandleFunc("/v1/repo/backups", d.auth(d.handleRepoBackups))
-	mux.HandleFunc("/v1/repo/delete-backup", d.auth(d.handleRepoDeleteBackup))
-	mux.HandleFunc("/v1/repo/retention", d.auth(d.handleRepoRetention))
-	mux.HandleFunc("/v1/repo/gc", d.auth(d.handleRepoGC))
-	mux.HandleFunc("/v1/repo/flr-list", d.auth(d.handleRepoFLRList))
-	mux.HandleFunc("/v1/repo/flr-extract", d.auth(d.handleRepoFLRExtract))
-	mux.HandleFunc("/v1/restore", d.auth(d.handleRestoreLocal))
-	mux.HandleFunc("/v1/restore-esxi", d.auth(d.handleRestoreESXi))
-	mux.HandleFunc("/v1/backup/start", d.auth(d.handleBackupStart))
-	mux.HandleFunc("/v1/jobs/", d.auth(d.handleJobAction))
+		mux := http.NewServeMux()
+		mux.HandleFunc("/v1/health", d.auth(d.handleHealth))
+		mux.HandleFunc("/v1/inventory", d.auth(d.handleInventory))
+		mux.HandleFunc("/v1/resources", d.auth(d.handleResources))
+		mux.HandleFunc("/v1/repo/init", d.auth(d.handleRepoInit))
+		mux.HandleFunc("/v1/repo/backups", d.auth(d.handleRepoBackups))
+		mux.HandleFunc("/v1/repo/delete-backup", d.auth(d.handleRepoDeleteBackup))
+		mux.HandleFunc("/v1/repo/retention", d.auth(d.handleRepoRetention))
+		mux.HandleFunc("/v1/repo/gc", d.auth(d.handleRepoGC))
+		mux.HandleFunc("/v1/repo/flr-list", d.auth(d.handleRepoFLRList))
+		mux.HandleFunc("/v1/repo/flr-extract", d.auth(d.handleRepoFLRExtract))
+		mux.HandleFunc("/v1/restore", d.auth(d.handleRestoreLocal))
+		mux.HandleFunc("/v1/restore-esxi", d.auth(d.handleRestoreESXi))
+		mux.HandleFunc("/v1/backup/start", d.auth(d.handleBackupStart))
+		mux.HandleFunc("/v1/jobs/", d.auth(d.handleJobAction))
 
-	srv := &http.Server{
-		Addr:              *listen,
-		Handler:           mux,
-		ReadHeaderTimeout: 15 * time.Second,
-	}
+		srv := &http.Server{
+			Addr:              *listen,
+			Handler:           mux,
+			ReadHeaderTimeout: 15 * time.Second,
+		}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+		go func() {
+			<-ctx.Done()
+			shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(shutCtx)
+		}()
 
-	go func() {
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutCtx)
-	}()
+		fmt.Fprintf(os.Stderr, "dxvault-proxy daemon %s listening on %s (os=%s/%s, vddk=%v)\n",
+			version, *listen, runtime.GOOS, runtime.GOARCH, vddk.Available())
 
-	fmt.Fprintf(os.Stderr, "dxvault-proxy daemon %s listening on %s (os=%s/%s, vddk=%v)\n",
-		version, *listen, runtime.GOOS, runtime.GOARCH, vddk.Available())
-
-	if *tlsCert != "" && *tlsKey != "" {
-		if err := srv.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if *tlsCert != "" && *tlsKey != "" {
+			if err := srv.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return err
+			}
+			return nil
+		}
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
 		return nil
 	}
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+
+	if winsvc.IsWindowsService() {
+		return winsvc.RunService(*serviceName, runServer)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runServer(ctx)
+}
+
+func runInstallProxyService(args []string) error {
+	fs := flag.NewFlagSet("install-service", flag.ContinueOnError)
+	listen := fs.String("listen", ":8443", "listen address")
+	token := fs.String("token", os.Getenv("DXVAULT_PROXY_TOKEN"), "bearer token")
+	tlsCert := fs.String("tls-cert", os.Getenv("DXVAULT_TLS_CERT"), "TLS cert path")
+	tlsKey := fs.String("tls-key", os.Getenv("DXVAULT_TLS_KEY"), "TLS key path")
+	serviceName := fs.String("service-name", "DXVaultProxy", "Windows service name")
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if strings.TrimSpace(*token) == "" {
+		return errors.New("--token or DXVAULT_PROXY_TOKEN is required")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	svcArgs := winsvc.BuildServeArgs(*listen, *token, *serviceName, *tlsCert, *tlsKey)
+	if err := winsvc.InstallAndStart(*serviceName, "DXVault Backup Proxy Service", "DXVault remote data mover & backup proxy service.", exe, svcArgs...); err != nil {
+		return err
+	}
+	fmt.Printf("Windows Service '%s' installed and started (%s)\n", *serviceName, *listen)
+	return nil
+}
+
+func runUninstallProxyService(args []string) error {
+	fs := flag.NewFlagSet("uninstall-service", flag.ContinueOnError)
+	serviceName := fs.String("service-name", "DXVaultProxy", "Windows service name")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := winsvc.Uninstall(*serviceName); err != nil {
+		return err
+	}
+	fmt.Printf("Windows Service '%s' uninstalled\n", *serviceName)
 	return nil
 }
 

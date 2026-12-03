@@ -37,6 +37,7 @@ public interface IProxyRunner
     Task<ProxyBackupManifest> LockBackupAsync(string repoPath, string passphrase, string backupId, int days, CancellationToken ct);
     Task<FlrListResponseDto> InspectFlrEntriesAsync(string repoPath, string passphrase, string backupId, int diskIndex, string? prefix, int limit, CancellationToken ct);
     Task StreamFlrEntryAsync(string repoPath, string passphrase, string backupId, int diskIndex, string entryPath, Stream destination, CancellationToken ct);
+    Task<AgentDeployResultDto> DeployAgentOverSshAsync(AgentDeployRequest req, string agentBinPath, string bearerToken, CancellationToken ct);
 }
 
 public sealed class LocalCliProxyRunner : IProxyRunner
@@ -389,6 +390,36 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         var err = await errTask;
         if (proc.ExitCode != 0)
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(err) ? $"flr-extract exited with {proc.ExitCode}" : err.Trim());
+    }
+
+    public async Task<AgentDeployResultDto> DeployAgentOverSshAsync(
+        AgentDeployRequest req, string agentBinPath, string bearerToken, CancellationToken ct)
+    {
+        var sshPort = req.RemotePort > 0 ? req.RemotePort : 22;
+        var agentPort = req.AgentPort > 0 ? req.AgentPort : 8444;
+        var targetOs = req.TargetOs.Trim().ToLowerInvariant() == "windows" ? "windows" : "linux";
+        var env = new Dictionary<string, string>
+        {
+            ["DXVAULT_PASSWORD"] = req.Password ?? "",
+            ["DXVAULT_AGENT_TOKEN"] = bearerToken
+        };
+        var args = new List<string>
+        {
+            "deploy-agent",
+            "--os", targetOs,
+            "--host", req.Host.Trim(),
+            "--ssh-port", sshPort.ToString(),
+            "--user", req.Username.Trim(),
+            "--agent-bin", agentBinPath,
+            "--agent-port", agentPort.ToString(),
+            "--json"
+        };
+        if (req.UseTls && targetOs == "linux")
+            args.Add("--tls");
+
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(3), ct);
+        return JsonSerializer.Deserialize<AgentDeployResultDto>(stdout)
+            ?? throw new InvalidOperationException("Proxy deploy-agent boş JSON qaytardı.");
     }
 
     private async Task<(string Stdout, string Stderr)> RunProxyAsync(
