@@ -254,6 +254,58 @@ public sealed class VaultDatabaseAndSecurityTests : IDisposable
         Assert.Equal("Uploading...\nDone", done.LogOutput);
     }
 
+    [Fact]
+    public void VaultDatabase_CreatesAndUpdatesSchedule()
+    {
+        var db = CreateTempDb();
+        var repo = db.CreateRepository("Repo1", Path.Combine(_tempDir, "repo"), "secret");
+        var target = db.CreateTarget(new TargetCreateRequest("esxi03", "10.30.11.12", "root", "pw"));
+        db.SaveTargetSyncSuccess(target.Id, new ProxyInventoryReport(
+            "HostAgent", "7.0", "ESXi",
+            new ProxyDriverCapabilities(true, true, ["nbd"]),
+            [],
+            [new ProxyVmInfo("vm-5", "Win10", null, null, "poweredOn", true, false, null, 0, 0, 0, [])]));
+
+        var created = db.CreateSchedule(new ScheduleCreateRequest(
+            Name: "Test Backup",
+            TargetId: target.Id,
+            VmMoRef: "vm-5",
+            RepositoryId: repo.Id,
+            Mode: "cbt",
+            ScheduleType: "interval",
+            IntervalHours: 1,
+            KeepLast: 7));
+        Assert.Equal("Test Backup", created.Name);
+        Assert.Equal(1, created.IntervalHours);
+
+        var updated = db.UpdateSchedule(created.Id, new ScheduleCreateRequest(
+            Name: "Daily Nightly",
+            TargetId: target.Id,
+            VmMoRef: "vm-5",
+            RepositoryId: repo.Id,
+            Mode: "full",
+            ScheduleType: "daily",
+            IntervalHours: 24,
+            RunTimeLocal: "03:30",
+            KeepLast: 5,
+            KeepDaily: 14,
+            KeepWeekly: 4,
+            KeepMonthly: 12,
+            Enabled: false,
+            AutoCloudSync: true));
+
+        Assert.NotNull(updated);
+        Assert.Equal("Daily Nightly", updated!.Name);
+        Assert.Equal("full", updated.Mode);
+        Assert.Equal("daily", updated.ScheduleType);
+        Assert.Equal("03:30", updated.RunTimeLocal);
+        Assert.Equal(5, updated.KeepLast);
+        Assert.Equal(14, updated.KeepDaily);
+        Assert.False(updated.Enabled);
+        Assert.True(updated.AutoCloudSync);
+        Assert.Null(db.UpdateSchedule("non-existent", new ScheduleCreateRequest("x", target.Id, "vm-5", repo.Id)));
+    }
+
     private static string ComputeCurrentTotp(string base32)
     {
         const string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

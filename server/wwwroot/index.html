@@ -859,10 +859,11 @@
   <div id="scheduleModal" class="modal-backdrop hidden">
     <div class="modal">
       <div class="modal-head">
-        <h2>Yeni Backup Planı (Schedule &amp; GFS Retention)</h2>
+        <h2 id="scheduleModalTitle">Yeni Backup Planı (Schedule &amp; GFS Retention)</h2>
         <button class="icon-btn" onclick="closeModal('scheduleModal')">&times;</button>
       </div>
       <form id="scheduleForm">
+        <input type="hidden" id="sEditId" />
         <div class="grid-2">
           <label>
             <span>Plan Adı</span>

@@ -672,18 +672,44 @@ api.MapPost("/repositories/{id}/gc", async (string id, VaultDatabase db, IProxyR
 
 api.MapGet("/schedules", (VaultDatabase db) => Results.Ok(db.ListSchedules()));
 
-api.MapPost("/schedules", (ScheduleCreateRequest req, VaultDatabase db) =>
+static string? ValidateScheduleRequest(ScheduleCreateRequest req)
 {
     var isAgent = string.Equals(req.SourceKind, "agent", StringComparison.OrdinalIgnoreCase);
     if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.TargetId) ||
         string.IsNullOrWhiteSpace(req.RepositoryId) || (!isAgent && string.IsNullOrWhiteSpace(req.VmMoRef)))
     {
-        return Results.BadRequest(new { error = "Ad, Mənbə (VM/Agent) və Repository vacibdir." });
+        return "Ad, Mənbə (VM/Agent) və Repository vacibdir.";
+    }
+    return null;
+}
+
+api.MapPost("/schedules", (ScheduleCreateRequest req, VaultDatabase db) =>
+{
+    if (ValidateScheduleRequest(req) is { } valErr)
+    {
+        return Results.BadRequest(new { error = valErr });
     }
     try
     {
         var created = db.CreateSchedule(req);
         return Results.Created($"/api/schedules/{created.Id}", created);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPut("/schedules/{id}", (string id, ScheduleCreateRequest req, VaultDatabase db) =>
+{
+    if (ValidateScheduleRequest(req) is { } valErr)
+    {
+        return Results.BadRequest(new { error = valErr });
+    }
+    try
+    {
+        var updated = db.UpdateSchedule(id, req);
+        return updated is null ? Results.NotFound(new { error = "Backup planı tapılmadı." }) : Results.Ok(updated);
     }
     catch (Exception ex)
     {

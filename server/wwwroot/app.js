@@ -587,6 +587,7 @@ function renderSchedules() {
         <td>${badge}</td>
         <td class="right">
           <button class="btn btn-primary btn-sm" onclick="runScheduleNow('${s.id}')">İndi İşlət</button>
+          <button class="btn btn-secondary btn-sm" onclick="openEditSchedule('${s.id}')">Düzəlt</button>
           <button class="btn btn-secondary btn-sm" onclick="toggleSchedule('${s.id}')">${s.enabled ? "Dayandır" : "Aktiv Et"}</button>
           <button class="btn btn-danger btn-sm" onclick="deleteSchedule('${s.id}', '${esc(s.name)}')">Sil</button>
         </td>
@@ -846,14 +847,21 @@ function toggleScheduleSourceUI() {
   $("sSourcePath").required = isPath;
 }
 
-async function openScheduleModal() {
+function syncScheduleTimingUI() {
+  const isInt = $("sType").value === "interval";
+  $("sIntervalWrap").classList.toggle("hidden", !isInt);
+  $("sDailyWrap").classList.toggle("hidden", isInt);
+}
+
+async function openScheduleModal(existing = null) {
+  const isEdit = Boolean(existing && existing.id);
   if (state.repos.length === 0) {
     showToast("Əvvəlcə Repository yaradın.", "err");
     $("repoModal").classList.remove("hidden");
     return;
   }
   const allVms = await api("/api/vms");
-  if (allVms.length === 0 && state.agents.length === 0) {
+  if (!isEdit && allVms.length === 0 && state.agents.length === 0) {
     showToast("Əvvəlcə vCenter/ESXi və ya In-Guest Agent qoşun.", "err");
     return;
   }
@@ -864,13 +872,67 @@ async function openScheduleModal() {
     ? state.agents.map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.hostname || a.baseUrl)})</option>`).join("")
     : `<option value="">Agent yoxdur</option>`;
 
-  $("sSourceKind").value = (allVms.length === 0 && state.agents.length > 0) ? "agent" : "vm";
-  $("sAgentScope").value = "system";
-  $("sUseSnapshot").checked = true;
-  $("sAutoCloudSync").checked = state.cloudTargets.length > 0;
+  if (isEdit) {
+    $("sEditId").value = existing.id;
+    $("scheduleModalTitle").textContent = `Backup Planını Düzəlt: ${existing.name}`;
+    $("btnSaveSchedule").textContent = "Yadda Saxla";
+    $("sName").value = existing.name || "";
+    const isAgent = existing.sourceKind === "agent";
+    $("sSourceKind").value = isAgent ? "agent" : "vm";
+    if (isAgent) {
+      $("sAgentId").value = existing.targetId;
+      $("sAgentScope").value = existing.mode || "system";
+      $("sSourcePath").value = existing.sourcePath || "";
+      $("sUseSnapshot").checked = existing.useSnapshot !== false;
+    } else {
+      const vmVal = `${existing.targetId}|${existing.vmMoRef}`;
+      if (![...$("sVmKey").options].some((o) => o.value === vmVal)) {
+        $("sVmKey").insertAdjacentHTML("afterbegin", `<option value="${esc(vmVal)}">${esc(existing.vmName)} (${esc(existing.targetName)})</option>`);
+      }
+      $("sVmKey").value = vmVal;
+      $("sMode").value = existing.mode || "cbt";
+    }
+    $("sRepoId").value = existing.repositoryId;
+    $("sAutoCloudSync").checked = Boolean(existing.autoCloudSync);
+    $("sType").value = existing.scheduleType === "interval" ? "interval" : "daily";
+    $("sRunTime").value = existing.runTimeLocal || "02:00";
+    $("sIntervalHours").value = String(existing.intervalHours || 6);
+    $("sKeepLast").value = String(existing.keepLast ?? 3);
+    $("sKeepDaily").value = String(existing.keepDaily ?? 7);
+    $("sKeepWeekly").value = String(existing.keepWeekly ?? 4);
+    $("sKeepMonthly").value = String(existing.keepMonthly ?? 6);
+  } else {
+    $("sEditId").value = "";
+    $("scheduleModalTitle").textContent = "Yeni Backup Planı (Schedule & GFS Retention)";
+    $("btnSaveSchedule").textContent = "Planı Yarat";
+    $("sName").value = "";
+    $("sSourceKind").value = (allVms.length === 0 && state.agents.length > 0) ? "agent" : "vm";
+    $("sAgentScope").value = "system";
+    $("sSourcePath").value = "";
+    $("sUseSnapshot").checked = true;
+    $("sAutoCloudSync").checked = state.cloudTargets.length > 0;
+    $("sType").value = "daily";
+    $("sRunTime").value = "02:00";
+    $("sIntervalHours").value = "6";
+    $("sKeepLast").value = "3";
+    $("sKeepDaily").value = "7";
+    $("sKeepWeekly").value = "4";
+    $("sKeepMonthly").value = "6";
+  }
+
   toggleScheduleSourceUI();
+  syncScheduleTimingUI();
   $("scheduleModal").classList.remove("hidden");
 }
+
+window.openEditSchedule = async (id) => {
+  const sched = state.schedules.find((s) => s.id === id);
+  if (!sched) {
+    showToast("Backup planı tapılmadı.", "err");
+    return;
+  }
+  await openScheduleModal(sched);
+};
 
 window.runScheduleNow = async (id) => {
   try {
@@ -1524,21 +1586,19 @@ $("cloudPullForm").addEventListener("submit", async (e) => {
     btn.disabled = false;
   }
 });
-$("btnAddSchedule").addEventListener("click", openScheduleModal);
-$("btnAddSchedule2").addEventListener("click", openScheduleModal);
+$("btnAddSchedule").addEventListener("click", () => openScheduleModal(null));
+$("btnAddSchedule2").addEventListener("click", () => openScheduleModal(null));
 $("sSourceKind").addEventListener("change", toggleScheduleSourceUI);
 $("sAgentScope").addEventListener("change", toggleScheduleSourceUI);
-$("sType").addEventListener("change", () => {
-  const isInt = $("sType").value === "interval";
-  $("sIntervalWrap").classList.toggle("hidden", !isInt);
-  $("sDailyWrap").classList.toggle("hidden", isInt);
-});
+$("sType").addEventListener("change", syncScheduleTimingUI);
 
 $("scheduleForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("btnSaveSchedule");
   btn.disabled = true;
   try {
+    const editId = $("sEditId").value.trim();
+    const existing = editId ? state.schedules.find((s) => s.id === editId) : null;
     const sourceKind = $("sSourceKind").value;
     const isAgent = sourceKind === "agent";
     let targetId = "";
@@ -1559,6 +1619,10 @@ $("scheduleForm").addEventListener("submit", async (e) => {
       [targetId, vmMoRef] = vmVal.split("|");
     }
 
+    const intOr = (val, def) => {
+      const n = parseInt(val, 10);
+      return Number.isNaN(n) ? def : n;
+    };
     const payload = {
       name: $("sName").value.trim(),
       sourceKind,
@@ -1570,20 +1634,25 @@ $("scheduleForm").addEventListener("submit", async (e) => {
       useSnapshot,
       autoCloudSync: $("sAutoCloudSync").checked,
       scheduleType: $("sType").value,
-      intervalHours: parseInt($("sIntervalHours").value, 10) || 6,
+      intervalHours: intOr($("sIntervalHours").value, 6),
       runTimeLocal: $("sRunTime").value.trim() || "02:00",
-      keepLast: parseInt($("sKeepLast").value, 10) || 3,
-      keepDaily: parseInt($("sKeepDaily").value, 10) || 0,
-      keepWeekly: parseInt($("sKeepWeekly").value, 10) || 0,
-      keepMonthly: parseInt($("sKeepMonthly").value, 10) || 0,
-      enabled: true,
+      keepLast: intOr($("sKeepLast").value, 3),
+      keepDaily: intOr($("sKeepDaily").value, 0),
+      keepWeekly: intOr($("sKeepWeekly").value, 0),
+      keepMonthly: intOr($("sKeepMonthly").value, 0),
+      enabled: existing ? existing.enabled : true,
     };
-    await api("/api/schedules", { method: "POST", body: JSON.stringify(payload) });
+    if (editId) {
+      await api(`/api/schedules/${editId}`, { method: "PUT", body: JSON.stringify(payload) });
+    } else {
+      await api("/api/schedules", { method: "POST", body: JSON.stringify(payload) });
+    }
     closeModal("scheduleModal");
+    $("sEditId").value = "";
     $("sName").value = "";
     switchTab("schedules");
     await refreshAll();
-    showToast("Backup planı yaradıldı!", "ok");
+    showToast(editId ? "Backup planı yeniləndi!" : "Backup planı yaradıldı!", "ok");
   } catch (err) {
     showToast(err.message, "err");
   } finally {

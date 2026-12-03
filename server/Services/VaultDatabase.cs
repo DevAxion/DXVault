@@ -1237,16 +1237,20 @@ public sealed class VaultDatabase
 
     // === Schedules & GFS Retention ===
 
-    public ScheduleDto CreateSchedule(ScheduleCreateRequest req)
+    private sealed record ResolvedScheduleSource(
+        RepositorySecretRecord Repo,
+        string TargetId,
+        string TargetName,
+        string VmMoRef,
+        string VmName,
+        string Mode,
+        bool IsAgent
+    );
+
+    private ResolvedScheduleSource ResolveScheduleSource(ScheduleCreateRequest req)
     {
         var repo = GetRepositorySecret(req.RepositoryId) ?? throw new InvalidOperationException("Repository tapılmadı.");
         var isAgent = string.Equals(req.SourceKind, "agent", StringComparison.OrdinalIgnoreCase);
-
-        string targetId;
-        string targetName;
-        string vmMoRef;
-        string vmName;
-        string mode;
 
         if (isAgent)
         {
@@ -1267,23 +1271,44 @@ public sealed class VaultDatabase
                 "system-raw" => "Tam Sistem (Raw)",
                 _ => req.SourcePath!.Trim()
             };
-            targetId = agent.Id;
-            targetName = $"Agent: {agent.Name}";
-            vmMoRef = $"agent-{hostKey}";
-            vmName = $"{agent.Name} ({scopeLabel})";
-            mode = scope;
-        }
-        else
-        {
-            var target = GetTargetById(req.TargetId) ?? throw new InvalidOperationException("Target tapılmadı.");
-            var vm = GetVmByTargetAndMoRef(req.TargetId, req.VmMoRef ?? "") ?? throw new InvalidOperationException("VM tapılmadı.");
-            targetId = target.Id;
-            targetName = target.Name;
-            vmMoRef = vm.MoRef;
-            vmName = vm.Name;
-            mode = string.IsNullOrWhiteSpace(req.Mode) ? "cbt" : req.Mode.ToLowerInvariant();
+            return new ResolvedScheduleSource(repo, agent.Id, $"Agent: {agent.Name}", $"agent-{hostKey}", $"{agent.Name} ({scopeLabel})", scope, true);
         }
 
+        var target = GetTargetById(req.TargetId) ?? throw new InvalidOperationException("Target tapılmadı.");
+        var vm = GetVmByTargetAndMoRef(req.TargetId, req.VmMoRef ?? "") ?? throw new InvalidOperationException("VM tapılmadı.");
+        var mode = string.IsNullOrWhiteSpace(req.Mode) ? "cbt" : req.Mode.ToLowerInvariant();
+        return new ResolvedScheduleSource(repo, target.Id, target.Name, vm.MoRef, vm.Name, mode, false);
+    }
+
+    private static void BindScheduleMutationParams(SqliteCommand cmd, ScheduleCreateRequest req, ResolvedScheduleSource src, DateTime nextRun)
+    {
+        cmd.Parameters.AddWithValue("$name", req.Name.Trim());
+        cmd.Parameters.AddWithValue("$tid", src.TargetId);
+        cmd.Parameters.AddWithValue("$tname", src.TargetName);
+        cmd.Parameters.AddWithValue("$vref", src.VmMoRef);
+        cmd.Parameters.AddWithValue("$vname", src.VmName);
+        cmd.Parameters.AddWithValue("$rid", src.Repo.Id);
+        cmd.Parameters.AddWithValue("$rname", src.Repo.Name);
+        cmd.Parameters.AddWithValue("$mode", src.Mode);
+        cmd.Parameters.AddWithValue("$q", req.Quiesce ? 1 : 0);
+        cmd.Parameters.AddWithValue("$stype", req.ScheduleType == "interval" ? "interval" : "daily");
+        cmd.Parameters.AddWithValue("$ihours", Math.Max(1, req.IntervalHours));
+        cmd.Parameters.AddWithValue("$rtime", string.IsNullOrWhiteSpace(req.RunTimeLocal) ? "02:00" : req.RunTimeLocal.Trim());
+        cmd.Parameters.AddWithValue("$kl", Math.Max(1, req.KeepLast));
+        cmd.Parameters.AddWithValue("$kd", Math.Max(0, req.KeepDaily));
+        cmd.Parameters.AddWithValue("$kw", Math.Max(0, req.KeepWeekly));
+        cmd.Parameters.AddWithValue("$km", Math.Max(0, req.KeepMonthly));
+        cmd.Parameters.AddWithValue("$en", req.Enabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("$next", nextRun.ToString("O"));
+        cmd.Parameters.AddWithValue("$skind", src.IsAgent ? "agent" : "vm");
+        cmd.Parameters.AddWithValue("$spath", string.IsNullOrWhiteSpace(req.SourcePath) ? DBNull.Value : req.SourcePath.Trim());
+        cmd.Parameters.AddWithValue("$usnap", req.UseSnapshot ? 1 : 0);
+        cmd.Parameters.AddWithValue("$acs", req.AutoCloudSync ? 1 : 0);
+    }
+
+    public ScheduleDto CreateSchedule(ScheduleCreateRequest req)
+    {
+        var src = ResolveScheduleSource(req);
         var id = Guid.NewGuid().ToString("N");
         var now = DateTime.UtcNow;
         var nextRun = ComputeNextRunUtc(req.ScheduleType, req.IntervalHours, req.RunTimeLocal, now);
@@ -1304,32 +1329,53 @@ public sealed class VaultDatabase
             );
             """;
         cmd.Parameters.AddWithValue("$id", id);
-        cmd.Parameters.AddWithValue("$name", req.Name.Trim());
-        cmd.Parameters.AddWithValue("$tid", targetId);
-        cmd.Parameters.AddWithValue("$tname", targetName);
-        cmd.Parameters.AddWithValue("$vref", vmMoRef);
-        cmd.Parameters.AddWithValue("$vname", vmName);
-        cmd.Parameters.AddWithValue("$rid", repo.Id);
-        cmd.Parameters.AddWithValue("$rname", repo.Name);
-        cmd.Parameters.AddWithValue("$mode", mode);
-        cmd.Parameters.AddWithValue("$q", req.Quiesce ? 1 : 0);
-        cmd.Parameters.AddWithValue("$stype", req.ScheduleType == "interval" ? "interval" : "daily");
-        cmd.Parameters.AddWithValue("$ihours", Math.Max(1, req.IntervalHours));
-        cmd.Parameters.AddWithValue("$rtime", string.IsNullOrWhiteSpace(req.RunTimeLocal) ? "02:00" : req.RunTimeLocal.Trim());
-        cmd.Parameters.AddWithValue("$kl", Math.Max(1, req.KeepLast));
-        cmd.Parameters.AddWithValue("$kd", Math.Max(0, req.KeepDaily));
-        cmd.Parameters.AddWithValue("$kw", Math.Max(0, req.KeepWeekly));
-        cmd.Parameters.AddWithValue("$km", Math.Max(0, req.KeepMonthly));
-        cmd.Parameters.AddWithValue("$en", req.Enabled ? 1 : 0);
-        cmd.Parameters.AddWithValue("$next", nextRun.ToString("O"));
         cmd.Parameters.AddWithValue("$created", now.ToString("O"));
-        cmd.Parameters.AddWithValue("$skind", isAgent ? "agent" : "vm");
-        cmd.Parameters.AddWithValue("$spath", string.IsNullOrWhiteSpace(req.SourcePath) ? DBNull.Value : req.SourcePath.Trim());
-        cmd.Parameters.AddWithValue("$usnap", req.UseSnapshot ? 1 : 0);
-        cmd.Parameters.AddWithValue("$acs", req.AutoCloudSync ? 1 : 0);
+        BindScheduleMutationParams(cmd, req, src, nextRun);
         cmd.ExecuteNonQuery();
 
         return GetScheduleById(id)!;
+    }
+
+    public ScheduleDto? UpdateSchedule(string id, ScheduleCreateRequest req)
+    {
+        if (GetScheduleById(id) is null) return null;
+
+        var src = ResolveScheduleSource(req);
+        var nextRun = ComputeNextRunUtc(req.ScheduleType, req.IntervalHours, req.RunTimeLocal, DateTime.UtcNow);
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE backup_schedules
+            SET name = $name,
+                target_id = $tid,
+                target_name = $tname,
+                vm_moref = $vref,
+                vm_name = $vname,
+                repository_id = $rid,
+                repository_name = $rname,
+                mode = $mode,
+                quiesce = $q,
+                schedule_type = $stype,
+                interval_hours = $ihours,
+                run_time_local = $rtime,
+                keep_last = $kl,
+                keep_daily = $kd,
+                keep_weekly = $kw,
+                keep_monthly = $km,
+                enabled = $en,
+                next_run_utc = $next,
+                source_kind = $skind,
+                source_path = $spath,
+                use_snapshot = $usnap,
+                auto_cloud_sync = $acs
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        BindScheduleMutationParams(cmd, req, src, nextRun);
+        cmd.ExecuteNonQuery();
+
+        return GetScheduleById(id);
     }
 
     public List<ScheduleDto> ListSchedules()
