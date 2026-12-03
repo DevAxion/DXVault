@@ -262,8 +262,10 @@ public sealed class RoutingProxyRunner(
         string outDir,
         CancellationToken ct,
         Action<ProxyProgressUpdate>? onProgress = null,
-        Action<string>? onLog = null) =>
-        local.RestoreToAgentAsync(agent, repoPath, repoPassphrase, backupId, outDir, ct, onProgress, onLog);
+        Action<string>? onLog = null,
+        int? diskIndex = null,
+        IReadOnlyList<string>? selectedPaths = null) =>
+        local.RestoreToAgentAsync(agent, repoPath, repoPassphrase, backupId, outDir, ct, onProgress, onLog, diskIndex, selectedPaths);
 
     public Task<DirectRestoreResult> RestoreToEsxiAsync(
         TargetSecretRecord target,

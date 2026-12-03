@@ -46,7 +46,9 @@ public interface IProxyRunner
         string outDir,
         CancellationToken ct,
         Action<ProxyProgressUpdate>? onProgress = null,
-        Action<string>? onLog = null);
+        Action<string>? onLog = null,
+        int? diskIndex = null,
+        IReadOnlyList<string>? selectedPaths = null);
     Task DeleteBackupAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct);
     Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct);
     Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct);
@@ -240,7 +242,9 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         string outDir,
         CancellationToken ct,
         Action<ProxyProgressUpdate>? onProgress = null,
-        Action<string>? onLog = null)
+        Action<string>? onLog = null,
+        int? diskIndex = null,
+        IReadOnlyList<string>? selectedPaths = null)
     {
         if (!File.Exists(_proxyBinaryPath))
             throw new InvalidOperationException($"Go proxy binary not found at '{_proxyBinaryPath}'.");
@@ -265,12 +269,19 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         {
             psi.ArgumentList.Add(a);
         }
+        if (diskIndex.HasValue && diskIndex.Value >= 0)
+        {
+            psi.ArgumentList.Add("--disk-index");
+            psi.ArgumentList.Add(diskIndex.Value.ToString());
+        }
         if (agent.InsecureTls)
             psi.ArgumentList.Add("--insecure");
         psi.ArgumentList.Add("--json");
 
         psi.Environment["DXVAULT_AGENT_TOKEN"] = agent.PlainToken;
         psi.Environment["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase;
+        if (selectedPaths is { Count: > 0 })
+            psi.Environment["DXVAULT_RESTORE_PATHS_JSON"] = JsonSerializer.Serialize(selectedPaths);
 
         using var proc = new Process { StartInfo = psi };
         if (!proc.Start())

@@ -170,10 +170,11 @@ public sealed class GuestAgentService
         var repo = _db.GetRepositorySecret(req.RepositoryId)
             ?? throw new InvalidOperationException("Repository tapılmadı.");
 
+        var selLabel = req.Paths is { Count: > 0 } ? $" ({req.Paths.Count} fayl/qovluq)" : "";
         var job = _db.CreateRestoreJob(
             targetId: $"agent:{agent.Id}",
             targetName: $"Agent: {agent.Name}",
-            vmName: $"{agent.Name} → {req.OutDir}",
+            vmName: $"{agent.Name}{selLabel} → {req.OutDir}",
             repoId: repo.Id,
             repoName: repo.Name,
             backupId: req.BackupId);
@@ -201,7 +202,9 @@ public sealed class GuestAgentService
                         _db.UpdateBackupJobProgress(
                             job.Id, prog.BytesProcessed, prog.TotalBytes, prog.Percent, prog.SpeedMbS);
                     },
-                    line => logs.AppendLine(line));
+                    line => logs.AppendLine(line),
+                    req.DiskIndex,
+                    req.Paths);
 
                 logs.AppendLine($"Restored -> {agent.Name} ({restoredOutDir})");
                 _db.CompleteRestoreJobSuccess(
@@ -246,7 +249,8 @@ public sealed class GuestAgentService
             ?? throw new InvalidOperationException("Repository tapılmadı.");
 
         return await _proxy.RestoreToAgentAsync(
-            agent, repo.Path, repo.PlainPassphrase, req.BackupId, req.OutDir, ct);
+            agent, repo.Path, repo.PlainPassphrase, req.BackupId, req.OutDir, ct,
+            diskIndex: req.DiskIndex, selectedPaths: req.Paths);
     }
 
     public async Task<string> ArchiveDbLogsAsync(string agentId, AgentPitrArchiveRequest req, CancellationToken ct)

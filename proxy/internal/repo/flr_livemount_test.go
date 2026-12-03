@@ -178,3 +178,71 @@ func TestFLRTarInspectExtractAndLiveMountHTTPAndNBD(t *testing.T) {
 	_ = binary.Write(conn, binary.BigEndian, uint64(0))
 	_ = binary.Write(conn, binary.BigEndian, uint32(0))
 }
+
+func TestFLRExtractSelectedToTar(t *testing.T) {
+	rp, err := Init(t.TempDir(), "flr-sel-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rp.Close()
+
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	files := map[string]string{
+		"Finance/2026/budget.csv": "a,b,c\n1,2,3\n",
+		"Finance/2026/notes.txt":  "notes-ok",
+		"HR/salary.txt":           "should-not-match",
+	}
+	for name, body := range files {
+		_ = tw.WriteHeader(&tar.Header{
+			Name:    name,
+			Size:    int64(len(body)),
+			Mode:    0o644,
+			ModTime: time.Unix(1700000000, 0).UTC(),
+		})
+		_, _ = tw.Write([]byte(body))
+	}
+	_ = tw.Close()
+
+	sess, err := rp.BeginBackup("fs-01", "agent-fs-01", "agent://fs-01", "vss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.SetChainMetadata("full", "", "agent-tar")
+	if _, err := sess.WriteDisk(0, "D:\\Shares", "D:\\Shares", int64(tarBuf.Len()), &tarBuf); err != nil {
+		t.Fatal(err)
+	}
+	man, _, err := sess.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var outTar bytes.Buffer
+	written, count, err := rp.ExtractSelectedToTar(man.BackupID, 0, []string{"Finance/2026"}, &outTar)
+	if err != nil {
+		t.Fatalf("ExtractSelectedToTar: %v", err)
+	}
+	if count != 2 || written == 0 {
+		t.Fatalf("expected 2 matched entries, got count=%d written=%d", count, written)
+	}
+
+	got := map[string]string{}
+	tr := tar.NewReader(&outTar)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(tr)
+		got[hdr.Name] = string(b)
+	}
+	if got["Finance/2026/budget.csv"] != files["Finance/2026/budget.csv"] || got["Finance/2026/notes.txt"] != files["Finance/2026/notes.txt"] {
+		t.Fatalf("unexpected extracted files: %+v", got)
+	}
+	if _, exists := got["HR/salary.txt"]; exists {
+		t.Fatalf("unselected file HR/salary.txt should not be present")
+	}
+}

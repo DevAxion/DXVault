@@ -452,7 +452,9 @@ public sealed record AgentBackupStartRequest(
 public sealed record AgentRestoreRequest(
     string RepositoryId,
     string BackupId,
-    string OutDir
+    string OutDir,
+    int? DiskIndex = null,
+    List<string>? Paths = null
 );
 
 // === Working Disks & Cloud Offload ===

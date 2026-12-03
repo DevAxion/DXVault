@@ -691,6 +691,12 @@ window.openAgentRestoreModal = (backupId, vmName, preselectAgentId = null) => {
 
   populateRestorePointSelect($("arBackupSelect"), backupId, vmName, applySelection);
   applySelection($("arBackupSelect").value || backupId);
+  $("btnArBrowseFiles").onclick = () => {
+    const selBackup = $("arBackupSelect").value || $("arBackupId").value;
+    const selAgentId = $("arAgentId").value;
+    closeModal("agentRestoreModal");
+    openFlrModal(selBackup, vmName, selAgentId);
+  };
   $("agentRestoreModal").classList.remove("hidden");
 };
 
@@ -2366,40 +2372,152 @@ function renderLiveMounts() {
   `).join("");
 }
 
-async function loadFlrEntries() {
-  const body = $("flrEntriesBody");
-  body.innerHTML = `<tr><td colspan="4" class="muted">Yüklənir...</td></tr>`;
-  try {
-    const prefix = $("flrPrefix").value.trim();
-    const q = new URLSearchParams({ diskIndex: "0", limit: "300" });
-    if (prefix) q.set("prefix", prefix);
-    const res = await api(`/api/repositories/${flrContext.repoId}/backups/${flrContext.backupId}/flr?${q}`);
-    const list = res.entries || [];
-    $("flrInfo").textContent = `Backup: ${flrContext.backupId} | Format: ${res.source_kind} | Tapılan elementlər: ${list.length}`;
-    if (list.length === 0) {
-      body.innerHTML = `<tr><td colspan="4" class="muted">Fayl və ya bölmə tapılmadı.</td></tr>`;
-      return;
-    }
-    body.innerHTML = list.map((e) => {
-      const dlUrl = `/api/repositories/${encodeURIComponent(flrContext.repoId)}/backups/${encodeURIComponent(flrContext.backupId)}/flr/download?diskIndex=0&path=${encodeURIComponent(e.path)}`;
-      const btn = e.is_dir
-        ? `<span class="muted">Qovluq</span>`
-        : `<a class="btn btn-primary btn-sm" href="${dlUrl}" download>Yüklə</a>`;
-      return `<tr><td><span class="badge badge-muted">${esc(e.kind)}</span></td><td><code>${esc(e.path)}</code></td><td>${formatBytes(e.size)}</td><td class="right">${btn}</td></tr>`;
-    }).join("");
-  } catch (err) {
-    body.innerHTML = `<tr><td colspan="4" style="color:var(--err-text);">${esc(err.message)}</td></tr>`;
+let flrSelectedPaths = new Set();
+
+function updateFlrSelectionUi() {
+  const count = flrSelectedPaths.size;
+  if ($("flrSelCount")) $("flrSelCount").textContent = String(count);
+  if ($("btnFlrRestoreAgent")) {
+    $("btnFlrRestoreAgent").disabled = count === 0 || state.agents.length === 0;
   }
 }
 
-window.openFlrModal = async (backupId, vmName) => {
-  flrContext = { repoId: $("restoreRepoSelect").value, backupId };
+async function loadFlrEntries() {
+  const body = $("flrEntriesBody");
+  body.innerHTML = `<tr><td colspan="5" class="muted">Yüklənir...</td></tr>`;
+  if ($("flrSelectAll")) $("flrSelectAll").checked = false;
+  try {
+    const diskIndex = $("flrDiskSelect")?.value || "0";
+    const prefix = $("flrPrefix").value.trim();
+    const q = new URLSearchParams({ diskIndex, limit: "300" });
+    if (prefix) q.set("prefix", prefix);
+    const res = await api(`/api/repositories/${flrContext.repoId}/backups/${flrContext.backupId}/flr?${q}`);
+    const list = res.entries || [];
+    $("flrInfo").textContent = `Backup: ${flrContext.backupId} | Disk #${diskIndex} | Format: ${res.source_kind} | Elementlər: ${list.length}`;
+    if (list.length === 0) {
+      body.innerHTML = `<tr><td colspan="5" class="muted">Fayl və ya bölmə tapılmadı.</td></tr>`;
+      return;
+    }
+    body.innerHTML = list.map((e) => {
+      const dlUrl = `/api/repositories/${encodeURIComponent(flrContext.repoId)}/backups/${encodeURIComponent(flrContext.backupId)}/flr/download?diskIndex=${encodeURIComponent(diskIndex)}&path=${encodeURIComponent(e.path)}`;
+      const btn = e.is_dir
+        ? `<span class="muted">Qovluq (tam seçilə bilər)</span>`
+        : `<a class="btn btn-primary btn-sm" href="${dlUrl}" download>Yüklə</a>`;
+      const isPart = e.kind === "partition";
+      const checked = flrSelectedPaths.has(e.path) ? "checked" : "";
+      const chk = isPart
+        ? `<input type="checkbox" disabled title="Bölmə daxilindəki fayl/qovluqları seçin" />`
+        : `<input type="checkbox" class="flr-chk" data-path="${esc(e.path)}" ${checked} />`;
+      return `<tr><td>${chk}</td><td><span class="badge badge-muted">${esc(e.kind)}</span></td><td><code>${esc(e.path)}</code></td><td>${formatBytes(e.size)}</td><td class="right">${btn}</td></tr>`;
+    }).join("");
+    body.querySelectorAll(".flr-chk").forEach((el) => {
+      el.addEventListener("change", () => {
+        const p = el.dataset.path;
+        if (!p) return;
+        if (el.checked) flrSelectedPaths.add(p);
+        else flrSelectedPaths.delete(p);
+        updateFlrSelectionUi();
+      });
+    });
+    updateFlrSelectionUi();
+  } catch (err) {
+    body.innerHTML = `<tr><td colspan="5" style="color:var(--err-text);">${esc(err.message)}</td></tr>`;
+  }
+}
+
+window.openFlrModal = async (backupId, vmName, preselectAgentId = null) => {
+  const repoId = $("restoreRepoSelect").value || (state.repos[0]?.id || "");
+  flrContext = { repoId, backupId, vmName };
+  flrSelectedPaths = new Set();
   $("flrPrefix").value = "";
   $("flrInfo").textContent = `VM: ${vmName} | Backup: ${backupId}`;
+
+  const manifest = state.repoBackups.find((b) => b.backup_id === backupId);
+  const disks = manifest?.disks || [];
+  $("flrDiskSelect").innerHTML = disks.length > 0
+    ? disks.map((d, idx) => `<option value="${idx}">Disk #${idx}: ${esc(d.label || d.file_name || `Volume ${idx}`)}</option>`).join("")
+    : `<option value="0">Disk #0</option>`;
+  $("flrDiskSelect").onchange = () => {
+    flrSelectedPaths = new Set();
+    updateFlrSelectionUi();
+    loadFlrEntries();
+  };
+
+  const agentSel = $("flrAgentId");
+  const outInput = $("flrOutDir");
+  const agentBox = $("flrAgentRestoreBox");
+  if (state.agents.length > 0) {
+    agentBox.classList.remove("hidden");
+    agentSel.innerHTML = state.agents
+      .map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.baseUrl)})</option>`)
+      .join("");
+    const preferred = (preselectAgentId && state.agents.find((a) => a.id === preselectAgentId))
+      || state.agents.find((a) => a.name === vmName || a.hostname === vmName)
+      || state.agents[0];
+    if (preferred) agentSel.value = preferred.id;
+    const syncOutDir = () => {
+      const a = state.agents.find((x) => x.id === agentSel.value) || preferred;
+      outInput.value = defaultAgentRestorePath(a, backupId);
+    };
+    agentSel.onchange = syncOutDir;
+    syncOutDir();
+  } else {
+    agentBox.classList.add("hidden");
+  }
+
+  updateFlrSelectionUi();
   $("flrModal").classList.remove("hidden");
   await loadFlrEntries();
 };
 $("btnFlrSearch").addEventListener("click", loadFlrEntries);
+$("flrSelectAll")?.addEventListener("change", (e) => {
+  const on = Boolean(e.target.checked);
+  $("flrEntriesBody").querySelectorAll(".flr-chk").forEach((el) => {
+    el.checked = on;
+    const p = el.dataset.path;
+    if (!p) return;
+    if (on) flrSelectedPaths.add(p);
+    else flrSelectedPaths.delete(p);
+  });
+  updateFlrSelectionUi();
+});
+$("btnFlrRestoreAgent")?.addEventListener("click", async () => {
+  const paths = [...flrSelectedPaths];
+  if (paths.length === 0) {
+    showToast("Ən azı bir fayl və ya qovluq seçin.", "err");
+    return;
+  }
+  const agentId = $("flrAgentId").value;
+  const outDir = $("flrOutDir").value.trim();
+  if (!agentId || !outDir) {
+    showToast("Hədəf Agent və qovluq yolu vacibdir.", "err");
+    return;
+  }
+  const diskIndex = Number($("flrDiskSelect")?.value || "0");
+  const btn = $("btnFlrRestoreAgent");
+  btn.disabled = true;
+  try {
+    await api(`/api/agents/${agentId}/restore/start`, {
+      method: "POST",
+      body: JSON.stringify({
+        repositoryId: flrContext.repoId,
+        backupId: flrContext.backupId,
+        outDir,
+        diskIndex,
+        paths,
+      }),
+    });
+    closeModal("flrModal");
+    switchTab("jobs");
+    await refreshAll();
+    scheduleJobPollIfRunning();
+    showToast(`${paths.length} seçilmiş element Agent-ə restore edilir!`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    updateFlrSelectionUi();
+  }
+});
 
 window.startLiveMount = async (backupId) => {
   const repositoryId = $("restoreRepoSelect").value;

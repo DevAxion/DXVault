@@ -1247,9 +1247,12 @@
           <span>Çıxarılacaq Qovluq (Agent maşınında)</span>
           <input type="text" id="arOutDir" required placeholder="C:\DXVaultRestore" />
         </label>
-        <div class="modal-actions">
-          <button type="button" class="btn btn-secondary" onclick="closeModal('agentRestoreModal')">Ləğv et</button>
-          <button type="submit" class="btn btn-primary" id="btnRunAgentRestore">Agent-ə Restore Et</button>
+        <div class="modal-actions" style="justify-content: space-between;">
+          <button type="button" class="btn btn-secondary" id="btnArBrowseFiles">Fayl / Qovluq Seç (FLR)</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('agentRestoreModal')">Ləğv et</button>
+            <button type="submit" class="btn btn-primary" id="btnRunAgentRestore">Tam Restore Et</button>
+          </div>
         </div>
       </form>
     </div>
@@ -1263,14 +1266,16 @@
         <button class="icon-btn" onclick="closeModal('flrModal')">&times;</button>
       </div>
       <div class="muted" id="flrInfo" style="margin-bottom: 10px;"></div>
-      <div class="toolbar" style="margin-bottom: 10px;">
-        <input type="text" id="flrPrefix" placeholder="Yol filtri (məs. etc/nginx)..." style="flex:1;" />
+      <div class="toolbar" style="margin-bottom: 10px; gap: 8px;">
+        <select id="flrDiskSelect" style="max-width: 240px;"></select>
+        <input type="text" id="flrPrefix" placeholder="Yol filtri (məs. Finance/2026 və ya part1/Users)..." style="flex:1;" />
         <button type="button" class="btn btn-primary btn-sm" id="btnFlrSearch">Axtar</button>
       </div>
-      <div class="table-wrap" style="max-height: 360px; overflow: auto;">
+      <div class="table-wrap" style="max-height: 320px; overflow: auto;">
         <table>
           <thead>
             <tr>
+              <th style="width: 32px;"><input type="checkbox" id="flrSelectAll" title="Hamısını seç" /></th>
               <th>Növ</th>
               <th>Yol / Fayl</th>
               <th>Ölçü</th>
@@ -1279,6 +1284,17 @@
           </thead>
           <tbody id="flrEntriesBody"></tbody>
         </table>
+      </div>
+      <div id="flrAgentRestoreBox" style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px; align-items: end;">
+        <label style="flex: 1; min-width: 180px; margin: 0;">
+          <span>Hədəf Agent</span>
+          <select id="flrAgentId"></select>
+        </label>
+        <label style="flex: 1; min-width: 200px; margin: 0;">
+          <span>Agentdə Çıxarılacaq Qovluq</span>
+          <input type="text" id="flrOutDir" placeholder="C:\DXVaultRestore" />
+        </label>
+        <button type="button" class="btn btn-primary" id="btnFlrRestoreAgent" disabled>Seçilənləri Agent-ə Restore Et (<span id="flrSelCount">0</span>)</button>
       </div>
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal('flrModal')">Bağla</button>

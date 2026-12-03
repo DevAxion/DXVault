@@ -242,6 +242,16 @@ func streamBackupFromAgent(
 	return manifest, stats, nil
 }
 
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(val string) error {
+	if strings.TrimSpace(val) != "" {
+		*s = append(*s, strings.TrimSpace(val))
+	}
+	return nil
+}
+
 func runAgentRestore(args []string) error {
 	fs := flag.NewFlagSet("agent-restore", flag.ContinueOnError)
 	agentURL := fs.String("agent-url", os.Getenv("DXVAULT_AGENT_URL"), "In-Guest agent base URL")
@@ -251,12 +261,27 @@ func runAgentRestore(args []string) error {
 	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
 	backupID := fs.String("backup-id", "", "backup ID to restore")
 	outDir := fs.String("out", "", "destination directory on guest agent")
+	diskIdx := fs.Int("disk-index", -1, "specific disk index (-1 for all disks, or 0+ for FLR selective restore)")
+	var selectedPaths stringSliceFlag
+	fs.Var(&selectedPaths, "path", "repeatable relative path or folder inside backup to restore selectively")
 	timeout := fs.Duration("timeout", 180*time.Minute, "restore timeout")
 	asJSON := fs.Bool("json", false, "output JSON")
 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if rawJSON := strings.TrimSpace(os.Getenv("DXVAULT_RESTORE_PATHS_JSON")); rawJSON != "" {
+		var envPaths []string
+		if err := json.Unmarshal([]byte(rawJSON), &envPaths); err != nil {
+			return fmt.Errorf("invalid DXVAULT_RESTORE_PATHS_JSON: %w", err)
+		}
+		for _, p := range envPaths {
+			if strings.TrimSpace(p) != "" {
+				selectedPaths = append(selectedPaths, strings.TrimSpace(p))
+			}
+		}
+	}
+
 	baseURL := strings.TrimRight(strings.TrimSpace(*agentURL), "/")
 	token := strings.TrimSpace(*agentToken)
 	if baseURL == "" || token == "" || strings.TrimSpace(*repoPath) == "" || strings.TrimSpace(*passphrase) == "" || strings.TrimSpace(*backupID) == "" || strings.TrimSpace(*outDir) == "" {
@@ -276,16 +301,18 @@ func runAgentRestore(args []string) error {
 	defer r.Close()
 
 	client := newAgentHTTPClient(*insecure)
-	totalBytes, lastOutDir, err := streamRestoreToAgent(ctrl.ctx, client, ctrl, r, baseURL, token, *backupID, strings.TrimSpace(*outDir))
+	totalBytes, lastOutDir, err := streamRestoreToAgent(
+		ctrl.ctx, client, ctrl, r, baseURL, token, *backupID, strings.TrimSpace(*outDir), *diskIdx, selectedPaths)
 	if err != nil {
 		return err
 	}
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"status":       "ok",
-			"backup_id":    *backupID,
-			"out_dir":      lastOutDir,
-			"stream_bytes": totalBytes,
+			"status":         "ok",
+			"backup_id":      *backupID,
+			"out_dir":        lastOutDir,
+			"stream_bytes":   totalBytes,
+			"selected_count": len(selectedPaths),
 		})
 	}
 	fmt.Printf("Restored backup %s -> agent %s (%s, %s verified)\n",
@@ -302,6 +329,8 @@ func streamRestoreToAgent(
 	token string,
 	backupID string,
 	outDir string,
+	diskIndex int,
+	selectedPaths []string,
 ) (int64, string, error) {
 	m, err := r.FindBackup(backupID)
 	if err != nil {
@@ -311,68 +340,133 @@ func streamRestoreToAgent(
 		return 0, "", errors.New("backup contains no disk/archive stream")
 	}
 
+	if len(selectedPaths) > 0 {
+		targetDisk := diskIndex
+		if targetDisk < 0 {
+			targetDisk = 0
+		}
+		if targetDisk >= len(m.Disks) {
+			return 0, "", fmt.Errorf("disk index %d out of range (0..%d)", targetDisk, len(m.Disks)-1)
+		}
+		d := m.Disks[targetDisk]
+		var totalWritten int64
+		lastOutDir, err := postRestoreStreamChunk(
+			ctx, client, ctrl, baseURL, token, outDir,
+			"agent-tar", targetDisk, d.FileName, d.Label, 0, max(d.StreamBytes, 1),
+			func(pw io.Writer) error {
+				n, _, exErr := r.ExtractSelectedToTar(backupID, targetDisk, selectedPaths, pw)
+				totalWritten = n
+				return exErr
+			},
+		)
+		return totalWritten, lastOutDir, err
+	}
+
+	var diskIndices []int
 	var grandTotal int64
-	for _, d := range m.Disks {
-		grandTotal += d.StreamBytes
+	if diskIndex >= 0 {
+		if diskIndex >= len(m.Disks) {
+			return 0, "", fmt.Errorf("disk index %d out of range (0..%d)", diskIndex, len(m.Disks)-1)
+		}
+		diskIndices = []int{diskIndex}
+		grandTotal = m.Disks[diskIndex].StreamBytes
+	} else {
+		for idx, d := range m.Disks {
+			diskIndices = append(diskIndices, idx)
+			grandTotal += d.StreamBytes
+		}
 	}
 
 	var baseOffset int64
 	lastOutDir := outDir
-	for idx, d := range m.Disks {
-		pr, pw := io.Pipe()
-		restoreErrCh := make(chan error, 1)
-		go func(diskIdx int) {
-			_, rErr := r.RestoreDisk(backupID, diskIdx, pw)
-			_ = pw.CloseWithError(rErr)
-			restoreErrCh <- rErr
-		}(idx)
-
-		wrapped := newControlledProgressReader(pr, ctrl, idx, d.Label, baseOffset, max(grandTotal, 1))
-		q := url.Values{}
-		q.Set("out_dir", outDir)
-		q.Set("disk_format", m.DiskFormat)
-		q.Set("disk_index", strconv.Itoa(idx))
-		q.Set("file_name", d.FileName)
-
-		targetURL := fmt.Sprintf("%s/v1/restore/stream?%s", baseURL, q.Encode())
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, wrapped)
-		if err != nil {
-			_ = pr.Close()
-			<-restoreErrCh
-			return 0, "", err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/octet-stream")
-
-		resp, err := client.Do(req)
-		_ = pr.Close()
-		rErr := <-restoreErrCh
+	for _, idx := range diskIndices {
+		d := m.Disks[idx]
+		out, err := postRestoreStreamChunk(
+			ctx, client, ctrl, baseURL, token, outDir,
+			m.DiskFormat, idx, d.FileName, d.Label, baseOffset, max(grandTotal, 1),
+			func(pw io.Writer) error {
+				_, rErr := r.RestoreDisk(backupID, idx, pw)
+				return rErr
+			},
+		)
 		if err != nil {
 			return 0, "", err
 		}
-		if resp.StatusCode >= 400 {
-			errMsg := readHTTPError(resp)
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusNotFound {
-				return 0, "", errors.New("agentdə '/v1/restore/stream' endpoint-i tapılmadı (köhnə agent versiyası). Zəhmət olmasa 'In-Guest Agentlər -> + Uzaqdan Push-Deploy' ilə agenti yeniləyin")
-			}
-			return 0, "", fmt.Errorf("agent /v1/restore/stream: %s", errMsg)
-		}
-		var resBody struct {
-			OutDir string `json:"out_dir"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&resBody)
-		_ = resp.Body.Close()
-		if resBody.OutDir != "" {
-			lastOutDir = resBody.OutDir
-		}
-		if rErr != nil {
-			return 0, "", rErr
+		if out != "" {
+			lastOutDir = out
 		}
 		baseOffset += d.StreamBytes
 	}
 
 	return baseOffset, lastOutDir, nil
+}
+
+func postRestoreStreamChunk(
+	ctx context.Context,
+	client *http.Client,
+	ctrl *jobController,
+	baseURL string,
+	token string,
+	outDir string,
+	diskFormat string,
+	diskIdx int,
+	fileName string,
+	diskLabel string,
+	baseOffset int64,
+	totalForBar int64,
+	produce func(pw io.Writer) error,
+) (string, error) {
+	pr, pw := io.Pipe()
+	restoreErrCh := make(chan error, 1)
+	go func() {
+		rErr := produce(pw)
+		_ = pw.CloseWithError(rErr)
+		restoreErrCh <- rErr
+	}()
+
+	wrapped := newControlledProgressReader(pr, ctrl, diskIdx, diskLabel, baseOffset, max(totalForBar, 1))
+	q := url.Values{}
+	q.Set("out_dir", outDir)
+	q.Set("disk_format", diskFormat)
+	q.Set("disk_index", strconv.Itoa(diskIdx))
+	q.Set("file_name", fileName)
+
+	targetURL := fmt.Sprintf("%s/v1/restore/stream?%s", baseURL, q.Encode())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, wrapped)
+	if err != nil {
+		_ = pr.Close()
+		<-restoreErrCh
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/octet-stream")
+
+	resp, err := client.Do(req)
+	_ = pr.Close()
+	rErr := <-restoreErrCh
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode >= 400 {
+		errMsg := readHTTPError(resp)
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return "", errors.New("agentdə '/v1/restore/stream' endpoint-i tapılmadı (köhnə agent versiyası). Zəhmət olmasa 'In-Guest Agentlər -> + Uzaqdan Push-Deploy' ilə agenti yeniləyin")
+		}
+		return "", fmt.Errorf("agent /v1/restore/stream: %s", errMsg)
+	}
+	var resBody struct {
+		OutDir string `json:"out_dir"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&resBody)
+	_ = resp.Body.Close()
+	if rErr != nil {
+		return "", rErr
+	}
+	if resBody.OutDir != "" {
+		return resBody.OutDir, nil
+	}
+	return outDir, nil
 }
 
 func fetchAgentHealth(ctx context.Context, client *http.Client, baseURL, token string) (agentHealthInfo, error) {

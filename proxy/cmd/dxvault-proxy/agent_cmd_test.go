@@ -23,8 +23,14 @@ func TestAgentStreamBackupAndRestoreRoundTrip(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(srcDir, "nested"), 0o750); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(srcDir, "ignored"), 0o750); err != nil {
+		t.Fatal(err)
+	}
 	wantPayload := []byte("dxvault in-guest streamed backup payload 1234567890")
 	if err := os.WriteFile(filepath.Join(srcDir, "nested", "hello.txt"), wantPayload, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "ignored", "skip.txt"), []byte("do not restore"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 
@@ -105,7 +111,7 @@ func TestAgentStreamBackupAndRestoreRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected manifest/stats: %+v %+v", manifest, stats)
 	}
 
-	if _, _, err := streamRestoreToAgent(context.Background(), srv.Client(), ctrl, rp, srv.URL, token, manifest.BackupID, restoreDir); err != nil {
+	if _, _, err := streamRestoreToAgent(context.Background(), srv.Client(), ctrl, rp, srv.URL, token, manifest.BackupID, restoreDir, -1, nil); err != nil {
 		t.Fatalf("streamRestoreToAgent: %v", err)
 	}
 
@@ -115,5 +121,16 @@ func TestAgentStreamBackupAndRestoreRoundTrip(t *testing.T) {
 	}
 	if string(got) != string(wantPayload) {
 		t.Fatalf("restored payload mismatch: got %q, want %q", got, wantPayload)
+	}
+
+	selectiveDir := t.TempDir()
+	if _, _, err := streamRestoreToAgent(context.Background(), srv.Client(), ctrl, rp, srv.URL, token, manifest.BackupID, selectiveDir, 0, []string{"nested"}); err != nil {
+		t.Fatalf("selective streamRestoreToAgent: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(selectiveDir, "nested", "hello.txt")); err != nil {
+		t.Fatalf("expected selected nested/hello.txt: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(selectiveDir, "ignored", "skip.txt")); !os.IsNotExist(err) {
+		t.Fatalf("did not expect ignored/skip.txt to be restored, err=%v", err)
 	}
 }

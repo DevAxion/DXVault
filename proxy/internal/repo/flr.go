@@ -3,8 +3,10 @@ package repo
 import (
 	"archive/tar"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -130,6 +132,180 @@ func (r *Repo) ExtractBackupEntry(backupID string, diskIdx int, entryPath string
 		return n, err
 	}
 	return 0, fmt.Errorf("entry %q not found inside backup %s", entryPath, backupID)
+}
+
+// ExtractSelectedToTar streams only the requested file/folder paths (and their descendants)
+// from backupID[diskIdx] into a tar archive written to dst.
+// Supports both tar-based backups (agent-tar/agent-system) and partition-FS disk images (ext4/FAT32/NTFS).
+func (r *Repo) ExtractSelectedToTar(backupID string, diskIdx int, selectedPaths []string, dst io.Writer) (int64, int, error) {
+	var wants []string
+	for _, raw := range selectedPaths {
+		if norm := strings.ToLower(normalizeEntryPath(raw)); norm != "" {
+			wants = append(wants, norm)
+		}
+	}
+	if len(wants) == 0 {
+		return 0, 0, errors.New("ən azı bir fayl və ya qovluq seçilməlidir")
+	}
+
+	vd, err := r.OpenVirtualDisk(backupID, diskIdx)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer vd.Close()
+
+	if looksLikeTar(vd) {
+		return extractSelectedTarEntries(vd, backupID, wants, dst)
+	}
+	return extractSelectedFSEntries(vd, backupID, wants, dst)
+}
+
+func matchesSelectedPath(candidateNorm string, wants []string) bool {
+	if candidateNorm == "" || candidateNorm == "." {
+		return false
+	}
+	for _, w := range wants {
+		if candidateNorm == w || strings.HasPrefix(candidateNorm, w+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func extractSelectedTarEntries(vd *VirtualDisk, backupID string, wants []string, dst io.Writer) (int64, int, error) {
+	tr := tar.NewReader(vd.NewStreamReader())
+	tw := tar.NewWriter(dst)
+	var totalBytes int64
+	var count int
+	buf := make([]byte, 256*1024)
+
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return totalBytes, count, err
+		}
+		cand := strings.ToLower(normalizeEntryPath(hdr.Name))
+		if !matchesSelectedPath(cand, wants) {
+			continue
+		}
+		h := *hdr
+		h.Name = normalizeEntryPath(hdr.Name)
+		if err := tw.WriteHeader(&h); err != nil {
+			return totalBytes, count, err
+		}
+		if hdr.Typeflag == tar.TypeReg && hdr.Size > 0 {
+			n, cErr := io.CopyBuffer(tw, tr, buf)
+			if cErr != nil {
+				return totalBytes, count, cErr
+			}
+			totalBytes += n
+		}
+		count++
+	}
+	if count == 0 {
+		return 0, 0, fmt.Errorf("seçilən fayl/qovluq backup (%s) içində tapılmadı", backupID)
+	}
+	if err := tw.Close(); err != nil {
+		return totalBytes, count, err
+	}
+	return totalBytes, count, nil
+}
+
+func extractSelectedFSEntries(vd *VirtualDisk, backupID string, wants []string, dst io.Writer) (int64, int, error) {
+	var allItems []fsEntryInternal
+	parts := inspectPartitionTable(vd)
+	if len(parts) > 0 {
+		for idx, p := range parts {
+			sr := io.NewSectionReader(vd, p.Mode, p.Size)
+			mountName := fmt.Sprintf("part%d", idx+1)
+			items, _, _ := enumerateFS(sr, p.Size, mountName, 20000)
+			allItems = append(allItems, items...)
+		}
+	} else {
+		items, _, _ := enumerateFS(vd, vd.Size(), "", 20000)
+		allItems = items
+	}
+
+	tw := tar.NewWriter(dst)
+	var totalBytes int64
+	var count int
+	for _, it := range allItems {
+		rel := normalizeEntryPath(it.entry.Path)
+		if !matchesSelectedPath(strings.ToLower(rel), wants) {
+			continue
+		}
+		if it.entry.IsDir {
+			mode := it.entry.Mode
+			if mode == 0 {
+				mode = 0o755
+			}
+			if err := tw.WriteHeader(&tar.Header{
+				Name:     rel,
+				Typeflag: tar.TypeDir,
+				Mode:     mode,
+				ModTime:  it.entry.ModTimeUTC,
+			}); err != nil {
+				return totalBytes, count, err
+			}
+			count++
+			continue
+		}
+		if it.extract == nil {
+			continue
+		}
+		n, err := writeFSItemToTar(tw, rel, it)
+		if err != nil {
+			return totalBytes, count, err
+		}
+		totalBytes += n
+		count++
+	}
+	if count == 0 {
+		return 0, 0, fmt.Errorf("seçilən fayl/qovluq VM diskində (%s) tapılmadı", backupID)
+	}
+	if err := tw.Close(); err != nil {
+		return totalBytes, count, err
+	}
+	return totalBytes, count, nil
+}
+
+func writeFSItemToTar(tw *tar.Writer, relPath string, it fsEntryInternal) (int64, error) {
+	tmp, err := os.CreateTemp("", "dxv-flr-*")
+	if err != nil {
+		return 0, err
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	written, err := it.extract(tmp)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	mode := it.entry.Mode
+	if mode == 0 {
+		mode = 0o644
+	}
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     relPath,
+		Typeflag: tar.TypeReg,
+		Size:     written,
+		Mode:     mode,
+		ModTime:  it.entry.ModTimeUTC,
+	}); err != nil {
+		return 0, err
+	}
+	buf := make([]byte, 256*1024)
+	n, err := io.CopyBuffer(tw, tmp, buf)
+	return n, err
 }
 
 func looksLikeTar(vd *VirtualDisk) bool {
