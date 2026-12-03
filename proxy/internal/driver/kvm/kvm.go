@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/sshhostkey"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
 	"github.com/devaxion/dxvault/proxy/internal/repo"
 	"golang.org/x/crypto/ssh"
@@ -478,7 +479,7 @@ func dialSSH(host string, port int, user, pass string) (*ssh.Client, error) {
 	cfg := &ssh.ClientConfig{
 		User:            user,
 		Auth:            []ssh.AuthMethod{ssh.Password(pass)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: sshhostkey.Callback(""),
 		Timeout:         20 * time.Second,
 	}
 	return ssh.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(port)), cfg)

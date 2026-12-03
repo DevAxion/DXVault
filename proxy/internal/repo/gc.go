@@ -38,6 +38,12 @@ type GCStats struct {
 
 // DeleteBackup removes a backup manifest if no other backup depends on it via ParentBackupID.
 func (r *Repo) DeleteBackup(backupID string) error {
+	unlockFile, err := r.acquireFileLock()
+	if err != nil {
+		return err
+	}
+	defer unlockFile()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -75,6 +81,12 @@ func (r *Repo) ApplyRetention(policy RetentionPolicy, vmMoRef string, runGC bool
 	if policy.KeepLast <= 0 && policy.KeepDaily <= 0 && policy.KeepWeekly <= 0 && policy.KeepMonthly <= 0 {
 		policy.KeepLast = 1
 	}
+
+	unlockFile, err := r.acquireFileLock()
+	if err != nil {
+		return RetentionResult{}, err
+	}
+	defer unlockFile()
 
 	r.mu.Lock()
 	all, err := r.ListBackups()
@@ -143,7 +155,7 @@ func (r *Repo) ApplyRetention(policy RetentionPolicy, vmMoRef string, runGC bool
 	r.mu.Unlock()
 
 	if runGC {
-		gcStats, err := r.GC()
+		gcStats, err := r.gcLocked()
 		if err != nil {
 			return res, err
 		}
@@ -154,8 +166,19 @@ func (r *Repo) ApplyRetention(policy RetentionPolicy, vmMoRef string, runGC bool
 
 // GC removes unreferenced chunks, compacts partially-used pack files, and rewrites chunks.idx atomically.
 func (r *Repo) GC() (GCStats, error) {
+	unlockFile, err := r.acquireFileLock()
+	if err != nil {
+		return GCStats{}, err
+	}
+	defer unlockFile()
+	return r.gcLocked()
+}
+
+func (r *Repo) gcLocked() (GCStats, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	_ = r.loadIndex()
 
 	var stats GCStats
 	manifests, err := r.ListBackups()

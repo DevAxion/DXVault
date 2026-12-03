@@ -471,8 +471,15 @@ func (s *BackupSession) Commit() (BackupManifest, BackupStats, error) {
 		return BackupManifest{}, BackupStats{}, err
 	}
 
+	unlockFile, err := s.repo.acquireFileLock()
+	if err != nil {
+		return BackupManifest{}, BackupStats{}, err
+	}
+	defer unlockFile()
+
 	if len(s.pendingIdx) > 0 {
 		s.repo.mu.Lock()
+		_ = s.repo.loadIndex()
 		idxPath := filepath.Join(s.repo.root, "index", "chunks.idx")
 		f, err := os.OpenFile(idxPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
 		if err != nil {

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devaxion/dxvault/proxy/internal/driver/sshhostkey"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -57,7 +58,7 @@ func (d *Driver) Connect(ctx context.Context, endpoint string, port int, user, p
 				return answers, nil
 			}),
 		},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // lab/self-signed ESXi hosts; pin host key in production
+		HostKeyCallback: sshhostkey.Callback(""),
 		Timeout:         20 * time.Second,
 	}
 

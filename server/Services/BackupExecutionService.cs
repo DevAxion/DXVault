@@ -16,14 +16,21 @@ public sealed class BackupExecutionService
     private readonly VaultDatabase _db;
     private readonly IProxyRunner _proxy;
     private readonly EmailAlertService _alerts;
+    private readonly RepositoryLockService _repoLocks;
     private readonly ILogger<BackupExecutionService> _logger;
     private readonly ConcurrentDictionary<string, ActiveJobState> _active = new();
 
-    public BackupExecutionService(VaultDatabase db, IProxyRunner proxy, EmailAlertService alerts, ILogger<BackupExecutionService> logger)
+    public BackupExecutionService(
+        VaultDatabase db,
+        IProxyRunner proxy,
+        EmailAlertService alerts,
+        RepositoryLockService repoLocks,
+        ILogger<BackupExecutionService> logger)
     {
         _db = db;
         _proxy = proxy;
         _alerts = alerts;
+        _repoLocks = repoLocks;
         _logger = logger;
     }
 
@@ -59,6 +66,7 @@ public sealed class BackupExecutionService
                 _logger.LogInformation("Starting backup job {JobId} for VM {VmName} -> {RepoName}",
                     job.Id, vm.Name, repo.Name);
 
+                await using var repoLock = await _repoLocks.AcquireAsync(repo.Path, CancellationToken.None);
                 var result = await _proxy.RunBackupControlledAsync(
                     target,
                     vm.MoRef,

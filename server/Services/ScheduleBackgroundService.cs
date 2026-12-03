@@ -8,6 +8,7 @@ public sealed class ScheduleBackgroundService : BackgroundService
     private readonly BackupExecutionService _backups;
     private readonly GuestAgentService _agents;
     private readonly IProxyRunner _proxy;
+    private readonly RepositoryLockService _repoLocks;
     private readonly ILogger<ScheduleBackgroundService> _logger;
 
     public ScheduleBackgroundService(
@@ -15,12 +16,14 @@ public sealed class ScheduleBackgroundService : BackgroundService
         BackupExecutionService backups,
         GuestAgentService agents,
         IProxyRunner proxy,
+        RepositoryLockService repoLocks,
         ILogger<ScheduleBackgroundService> logger)
     {
         _db = db;
         _backups = backups;
         _agents = agents;
         _proxy = proxy;
+        _repoLocks = repoLocks;
         _logger = logger;
     }
 
@@ -101,6 +104,7 @@ public sealed class ScheduleBackgroundService : BackgroundService
         var repo = _db.GetRepositorySecret(sched.RepositoryId);
         if (repo is null) return null;
 
+        await using var repoLock = await _repoLocks.AcquireAsync(repo.Path, ct);
         var res = await _proxy.ApplyRetentionAndGCAsync(
             repo.Path,
             repo.PlainPassphrase,

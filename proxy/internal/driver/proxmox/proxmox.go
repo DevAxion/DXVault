@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
+	"github.com/devaxion/dxvault/proxy/internal/driver/sshhostkey"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
 	"github.com/devaxion/dxvault/proxy/internal/repo"
 	"golang.org/x/crypto/ssh"
@@ -713,7 +714,7 @@ func (d *Driver) dialSSH(ctx context.Context, port int) (*ssh.Client, error) {
 				return ans, nil
 			}),
 		},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec
+		HostKeyCallback: sshhostkey.Callback(""),
 		Timeout:         20 * time.Second,
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))

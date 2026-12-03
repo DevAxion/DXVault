@@ -48,6 +48,8 @@ builder.Services.AddDataProtection()
 
 builder.Services.AddSingleton<VaultDatabase>();
 builder.Services.AddSingleton<EmailAlertService>();
+builder.Services.AddSingleton<RepositoryLockService>();
+builder.Services.AddSingleton<LoginRateLimiter>();
 builder.Services.AddSingleton<LocalCliProxyRunner>();
 builder.Services.AddSingleton<RemoteProxyClient>();
 builder.Services.AddSingleton<IProxyRunner, RoutingProxyRunner>();
@@ -180,7 +182,7 @@ api.MapGet("/auth/status", (HttpContext ctx, VaultDatabase db) =>
         return Results.Ok(new AuthStatusDto(false, true, null, false, false, "Admin"));
     var user = TryGetSessionUser(ctx, db, sessionProtector);
     if (user is null)
-        return Results.Ok(new AuthStatusDto(true, false, admin.Username, admin.TotpEnabled, admin.DestructiveLockEnabled, admin.Role));
+        return Results.Ok(new AuthStatusDto(true, false, null, admin.TotpEnabled, admin.DestructiveLockEnabled, "Guest"));
     return Results.Ok(new AuthStatusDto(true, true, user.Username, user.TotpEnabled, user.DestructiveLockEnabled, user.Role));
 });
 
@@ -239,21 +241,39 @@ api.MapPut("/auth/credentials", (AuthUpdateRequest req, HttpContext ctx, VaultDa
     });
 });
 
-api.MapPost("/auth/login", (AuthLoginRequest req, HttpContext ctx, VaultDatabase db) =>
+api.MapPost("/auth/login", (AuthLoginRequest req, HttpContext ctx, VaultDatabase db, LoginRateLimiter limiter) =>
 {
+    var clientIp = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    var userKey = $"{clientIp}|{(req.Username ?? "").Trim().ToLowerInvariant()}";
+    if (!limiter.CheckAllowed(userKey, out var retryAfter) || !limiter.CheckAllowed($"ip:{clientIp}", out retryAfter))
+    {
+        var mins = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalMinutes));
+        return Results.Json(new { error = $"Çox sayda uğursuz giriş cəhdi. {mins} dəqiqə sonra yenidən yoxlayın." }, statusCode: 429);
+    }
+
     var admin = db.GetAdminUserByUsername(req.Username ?? "");
     if (admin is null || !SecurityCrypto.VerifyPassword(req.Password ?? "", admin.PasswordHash))
     {
-        db.RecordSecurityEvent("WARN", "LOGIN_FAILED", $"Uğursuz giriş cəhdi: istifadəçi '{req.Username}'");
+        var lockedUser = limiter.RecordFailure(userKey);
+        var lockedIp = limiter.RecordFailure($"ip:{clientIp}");
+        if (lockedUser || lockedIp)
+            db.RecordSecurityEvent("CRITICAL", "SECURITY_LOCKOUT", $"Brute-force qorunması aktivləşdi (IP={clientIp}, istifadəçi='{req.Username}').");
+        else
+            db.RecordSecurityEvent("WARN", "LOGIN_FAILED", $"Uğursuz giriş cəhdi: istifadəçi '{req.Username}' (IP={clientIp})");
         return Results.Json(new { error = "İstifadəçi adı və ya şifrə yanlışdır." }, statusCode: 401);
     }
     if (admin.TotpEnabled && !string.IsNullOrWhiteSpace(admin.TotpSecret) &&
         !SecurityCrypto.VerifyTotp(admin.TotpSecret, req.TotpCode))
     {
-        db.RecordSecurityEvent("WARN", "TOTP_FAILED", $"Yanlış 2FA (TOTP) kodu: istifadəçi '{admin.Username}'");
+        if (limiter.RecordFailure(userKey))
+            db.RecordSecurityEvent("CRITICAL", "SECURITY_LOCKOUT", $"Ardıcıl yanlış 2FA cəhdi bloklandı (IP={clientIp}, istifadəçi='{admin.Username}').");
+        else
+            db.RecordSecurityEvent("WARN", "TOTP_FAILED", $"Yanlış 2FA (TOTP) kodu: istifadəçi '{admin.Username}' (IP={clientIp})");
         return Results.Json(new { error = "2FA (TOTP) kodu yanlışdır." }, statusCode: 401);
     }
 
+    limiter.RecordSuccess(userKey);
+    limiter.RecordSuccess($"ip:{clientIp}");
     SetSessionCookie(ctx, admin.Username, sessionProtector);
     db.RecordSecurityEvent("INFO", "LOGIN_OK", $"İstifadəçi '{admin.Username}' ({admin.Role}) uğurla daxil oldu.");
     return Results.Ok(new AuthStatusDto(true, true, admin.Username, admin.TotpEnabled, admin.DestructiveLockEnabled, admin.Role));
@@ -572,7 +592,7 @@ api.MapDelete("/jobs/{id}", (string id, VaultDatabase db) =>
 api.MapDelete("/jobs", (VaultDatabase db) =>
     Results.Ok(new { deleted = db.ClearFinishedBackupJobs() }));
 
-api.MapDelete("/repositories/{id}/backups/{backupId}", async (string id, string backupId, HttpContext ctx, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+api.MapDelete("/repositories/{id}/backups/{backupId}", async (string id, string backupId, HttpContext ctx, VaultDatabase db, IProxyRunner proxy, RepositoryLockService repoLocks, CancellationToken ct) =>
 {
     if (!IsDestructiveConfirmed(ctx, db, sessionProtector))
     {
@@ -583,6 +603,7 @@ api.MapDelete("/repositories/{id}/backups/{backupId}", async (string id, string 
     if (secret is null) return Results.NotFound(new { error = "Repository tapılmadı." });
     try
     {
+        await using var repoLock = await repoLocks.AcquireAsync(secret.Path, ct);
         await proxy.DeleteBackupAsync(secret.Path, secret.PlainPassphrase, backupId, ct);
         return Results.NoContent();
     }
@@ -594,13 +615,14 @@ api.MapDelete("/repositories/{id}/backups/{backupId}", async (string id, string 
     }
 });
 
-api.MapPost("/repositories/{id}/backups/{backupId}/lock", async (string id, string backupId, LockBackupRequest? req, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+api.MapPost("/repositories/{id}/backups/{backupId}/lock", async (string id, string backupId, LockBackupRequest? req, VaultDatabase db, IProxyRunner proxy, RepositoryLockService repoLocks, CancellationToken ct) =>
 {
     var secret = db.GetRepositorySecret(id);
     if (secret is null) return Results.NotFound(new { error = "Repository tapılmadı." });
     var days = req is not null && req.Days > 0 ? Math.Min(req.Days, 3650) : 14;
     try
     {
+        await using var repoLock = await repoLocks.AcquireAsync(secret.Path, ct);
         var manifest = await proxy.LockBackupAsync(secret.Path, secret.PlainPassphrase, backupId, days, ct);
         db.RecordSecurityEvent("INFO", "IMMUTABLE_LOCK", $"Backup {backupId} ({manifest.VmName}) {days} gün müddətinə Immutable kilidləndi.", manifest.VmName, backupId);
         return Results.Ok(manifest);
@@ -611,12 +633,13 @@ api.MapPost("/repositories/{id}/backups/{backupId}/lock", async (string id, stri
     }
 });
 
-api.MapPost("/repositories/{id}/gc", async (string id, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
+api.MapPost("/repositories/{id}/gc", async (string id, VaultDatabase db, IProxyRunner proxy, RepositoryLockService repoLocks, CancellationToken ct) =>
 {
     var secret = db.GetRepositorySecret(id);
     if (secret is null) return Results.NotFound(new { error = "Repository tapılmadı." });
     try
     {
+        await using var repoLock = await repoLocks.AcquireAsync(secret.Path, ct);
         var stats = await proxy.RunGCAsync(secret.Path, secret.PlainPassphrase, ct);
         return Results.Ok(stats);
     }

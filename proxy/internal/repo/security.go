@@ -55,6 +55,12 @@ func evaluateRansomwareRisk(rawUniqueBytes, storedBytes int64, uniqueChunks int,
 
 // LockBackup sets an immutable retention lock on a backup manifest and marks its file & referenced packs read-only.
 func (r *Repo) LockBackup(backupID string, lockUntilUTC time.Time) (BackupManifest, error) {
+	unlockFile, err := r.acquireFileLock()
+	if err != nil {
+		return BackupManifest{}, err
+	}
+	defer unlockFile()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

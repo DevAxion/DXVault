@@ -175,6 +175,53 @@ public sealed class VaultDatabaseAndSecurityTests : IDisposable
         Assert.Equal("/mnt/backups/dxvault-repo", PlatformHelper.SuggestRepoPath("/mnt/backups", forceWindows: false));
     }
 
+    [Fact]
+    public void LoginRateLimiter_BlocksAfterMaxFailuresAndResetsAfterWindowOrSuccess()
+    {
+        var now = new DateTimeOffset(2026, 12, 3, 10, 0, 0, TimeSpan.Zero);
+        var limiter = new LoginRateLimiter(
+            maxFailures: 3,
+            window: TimeSpan.FromMinutes(5),
+            lockoutDuration: TimeSpan.FromMinutes(5),
+            utcNow: () => now);
+
+        Assert.True(limiter.CheckAllowed("10.0.0.1|admin", out _));
+        Assert.False(limiter.RecordFailure("10.0.0.1|admin"));
+        Assert.False(limiter.RecordFailure("10.0.0.1|admin"));
+        // 3rd failure triggers lockout
+        Assert.True(limiter.RecordFailure("10.0.0.1|admin"));
+        Assert.False(limiter.CheckAllowed("10.0.0.1|admin", out var retry));
+        Assert.True(retry > TimeSpan.FromMinutes(4));
+
+        // After lockout window expires, access is restored
+        now = now.AddMinutes(6);
+        Assert.True(limiter.CheckAllowed("10.0.0.1|admin", out _));
+
+        // RecordSuccess clears accumulated failures
+        Assert.False(limiter.RecordFailure("10.0.0.2|admin"));
+        limiter.RecordSuccess("10.0.0.2|admin");
+        Assert.False(limiter.RecordFailure("10.0.0.2|admin"));
+    }
+
+    [Fact]
+    public async Task RepositoryLockService_SerializesConcurrentWritersOnSamePath()
+    {
+        var svc = new RepositoryLockService();
+        int active = 0, maxObserved = 0;
+
+        var tasks = Enumerable.Range(0, 6).Select(async _ =>
+        {
+            await using var _lock = await svc.AcquireAsync(Path.Combine(_tempDir, "repo-1"));
+            var cur = Interlocked.Increment(ref active);
+            if (cur > maxObserved) maxObserved = cur;
+            await Task.Delay(25);
+            Interlocked.Decrement(ref active);
+        });
+
+        await Task.WhenAll(tasks);
+        Assert.Equal(1, maxObserved);
+    }
+
     private static string ComputeCurrentTotp(string base32)
     {
         const string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
