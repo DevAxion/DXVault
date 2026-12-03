@@ -412,6 +412,37 @@ public sealed class VaultDatabaseAndSecurityTests : IDisposable
         Assert.Equal("san", loaded.Transport);
     }
 
+    [Fact]
+    public void NasMountService_FormatsSourcesSafelyAndPersistsInDatabase()
+    {
+        Assert.Equal("//10.30.1.50/Backups/SQL", NasMountService.FormatSmbLinuxSource("10.30.1.50", @"\Backups\SQL\"));
+        Assert.Equal("10.30.1.50:/volume1/dxvault", NasMountService.FormatNfsSource("10.30.1.50", "volume1/dxvault"));
+        Assert.Equal(@"\\10.30.1.50\Backups\SQL", NasMountService.FormatWindowsUncSource("10.30.1.50", "Backups/SQL"));
+
+        Assert.Throws<InvalidOperationException>(() => NasMountService.ValidateSafeInput("Host", "10.0.0.1;rm -rf /", true));
+        Assert.Throws<InvalidOperationException>(() => NasMountService.ValidateSafeInput("Share", "bad\nline", true));
+
+        var mp = VaultDatabase.BuildNasMountPath("Synology NAS!", "abcdef123456", forceWindows: false);
+        Assert.Equal("/mnt/dxvault-nas/synology-nas-abcdef", mp);
+
+        var db = CreateTempDb();
+        var created = db.CreateNasMount(
+            new NasMountCreateRequest("Synology", "smb", "10.30.1.50", "Backups", "svc_backup", "Secret!1", "WORKGROUP"),
+            "/mnt/dxvault-nas/synology-123456",
+            "id-nas-1");
+        db.SaveNasMountStatus(created.Id, "Mounted", 4_000_000_000_000, 2_500_000_000_000, null);
+
+        var listed = db.ListNasMounts();
+        Assert.Single(listed);
+        Assert.Equal("Mounted", listed[0].Status);
+        Assert.Equal(2_500_000_000_000, listed[0].FreeBytes);
+
+        var secret = db.GetNasMountSecret(created.Id)!;
+        Assert.Equal("Secret!1", secret.PlainPassword);
+        Assert.True(db.DeleteNasMount(created.Id));
+        Assert.Empty(db.ListNasMounts());
+    }
+
     private static string ComputeCurrentTotp(string base32)
     {
         const string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

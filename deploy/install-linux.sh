@@ -139,6 +139,14 @@ EOF
 }
 
 if [[ "$ROLE" == "server" || "$ROLE" == "all" ]]; then
+  if command -v apt-get >/dev/null 2>&1; then
+    if ! command -v mount.cifs >/dev/null 2>&1 || ! command -v mount.nfs >/dev/null 2>&1; then
+      echo "NAS (SMB/NFS) paketləri yoxlanılır (cifs-utils, nfs-common)..."
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cifs-utils nfs-common || true
+    fi
+  fi
+
   PROXY_SRC="$REPO_ROOT/proxy/bin/dxvault-proxy-linux"
   PROXY_DST="$INSTALL_DIR/bin/dxvault-proxy"
   ensure_go_binary "$PROXY_SRC" "./cmd/dxvault-proxy" "linux"

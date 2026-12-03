@@ -703,6 +703,37 @@ public sealed record AgentDeployResultDto(
     [property: JsonPropertyName("log")] string? Log = null
 );
 
+// === Managed NAS Mounts (SMB / NFS) ===
+
+public sealed record NasMountCreateRequest(
+    string Name,
+    string Protocol, // "smb" | "nfs"
+    string Host,
+    string SharePath,
+    string? Username = null,
+    string? Password = null,
+    string? Domain = null,
+    string? MountOptions = null
+);
+
+public sealed record NasMountDto(
+    string Id,
+    string Name,
+    string Protocol,
+    string Host,
+    string SharePath,
+    string MountPath,
+    string SuggestedRepoPath,
+    string? Username,
+    string? Domain,
+    string Status,
+    long TotalBytes,
+    long FreeBytes,
+    string? LastError,
+    string? LastCheckedUtc,
+    string CreatedUtc
+);
+
 
 
 

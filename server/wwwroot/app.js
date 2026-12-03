@@ -10,6 +10,7 @@ const state = {
   agents: [],
   cloudTargets: [],
   liveMounts: [],
+  nasMounts: [],
   serverPlatform: "windows",
   security: null,
   mailSettings: null,
@@ -116,7 +117,7 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings, users, liveMounts] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings, users, liveMounts, nasMounts] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
@@ -130,6 +131,7 @@ async function refreshAll() {
     api("/api/alerts/mail"),
     api("/api/users").catch(() => []),
     api("/api/live-mounts").catch(() => []),
+    api("/api/nas-mounts").catch(() => []),
   ]);
   state.targets = targets;
   state.hosts = hosts;
@@ -143,11 +145,13 @@ async function refreshAll() {
   state.mailSettings = mailSettings;
   state.users = users || [];
   state.liveMounts = liveMounts || [];
+  state.nasMounts = nasMounts || [];
 
   renderSummary(summary);
   renderTargets();
   renderHosts();
   renderRepos();
+  renderNasMounts();
   renderJobs();
   renderSchedules();
   renderProxies();
@@ -436,15 +440,77 @@ function renderRepos() {
     <tr>
       <td><strong>${esc(r.name)}</strong></td>
       <td><code>${esc(r.path)}</code></td>
-      <td>${formatTime(r.createdUtc)}</td>
-      <td class="right">
+      <td><span class="nowrap" title="${esc(formatTimeFull(r.createdUtc))}">${formatTime(r.createdUtc)}</span></td>
+      <td class="right"><div class="action-row">
         <button class="btn btn-secondary btn-sm" onclick="viewRepoBackups('${r.id}')">Backuplara Bax</button>
         <button class="btn btn-secondary btn-sm" onclick="runRepoGC('${r.id}', '${esc(r.name)}')">GC / Təmizlə</button>
         <button class="btn btn-danger btn-sm" onclick="deleteRepo('${r.id}', '${esc(r.name)}')">Siyahıdan Sil</button>
-      </td>
+      </div></td>
     </tr>
   `).join("");
 }
+
+function renderNasMounts() {
+  const body = $("nasMountsBody");
+  if (!body) return;
+  $("nasMountsEmpty").classList.toggle("hidden", state.nasMounts.length > 0);
+  body.innerHTML = state.nasMounts.map((n) => {
+    const st = n.status === "Mounted"
+      ? `<span class="badge badge-ok">Mounted</span>`
+      : n.status === "Error"
+      ? `<span class="badge badge-err" title="${esc(n.lastError)}">Error</span>`
+      : `<span class="badge badge-muted">${esc(n.status)}</span>`;
+    const space = n.totalBytes > 0
+      ? `<span class="nowrap">${formatBytes(n.freeBytes)} boş / ${formatBytes(n.totalBytes)}</span>`
+      : `<span class="muted">-</span>`;
+    const shareDesc = n.protocol === "nfs"
+      ? `${n.host}:${n.sharePath.startsWith("/") ? n.sharePath : "/" + n.sharePath}`
+      : `//${n.host}/${n.sharePath.replace(/^[\\/]+/, "")}`;
+    return `
+      <tr>
+        <td><strong>${esc(n.name)}</strong>${n.lastError ? `<div class="cell-sub" style="color:var(--err-text);" title="${esc(n.lastError)}">${esc(n.lastError)}</div>` : ""}</td>
+        <td><span class="badge badge-muted">${esc(n.protocol.toUpperCase())}</span> <code class="code-wrap">${esc(shareDesc)}</code></td>
+        <td><code>${esc(n.mountPath)}</code></td>
+        <td>${space}</td>
+        <td>${st}</td>
+        <td class="right"><div class="action-row">
+          <button class="btn btn-primary btn-sm" onclick="createRepoOnNas('${esc(n.name)}', '${esc(n.suggestedRepoPath)}')">Repo Yarat</button>
+          <button class="btn btn-secondary btn-sm" onclick="remountNas('${n.id}')">Yenidən Qoş</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteNasMount('${n.id}', '${esc(n.name)}')">Sil</button>
+        </div></td>
+      </tr>
+    `;
+  }).join("");
+}
+
+window.createRepoOnNas = (nasName, suggestedPath) => {
+  $("rName").value = `Repo-${nasName}`;
+  $("rPath").value = suggestedPath;
+  openRepoModalWithDisks();
+};
+
+window.remountNas = async (id) => {
+  try {
+    showToast("NAS yenidən qoşulur...");
+    const updated = await api(`/api/nas-mounts/${id}/remount`, { method: "POST" });
+    await refreshAll();
+    showToast(`${updated.name}: ${updated.status}`, updated.status === "Mounted" ? "ok" : "err");
+  } catch (err) {
+    await refreshAll();
+    showToast(err.message, "err");
+  }
+};
+
+window.deleteNasMount = async (id, name) => {
+  if (!confirm(`NAS paylaşımı "${name}" ayırılsın və siyahıdan silinsin?`)) return;
+  try {
+    await api(`/api/nas-mounts/${id}`, { method: "DELETE" });
+    await refreshAll();
+    showToast(`NAS "${name}" silindi.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
 
 function populateProxySelector() {
   $("fProxyId").innerHTML = `<option value="">Lokal Proxy (Bu server)</option>` +
@@ -580,11 +646,20 @@ async function openRepoModalWithDisks() {
   chips.innerHTML = `<span class="muted">Disklər oxunur...</span>`;
   try {
     const disks = await api("/api/storage/disks");
-    chips.innerHTML = disks.map((d) => `
+    const nasItems = (state.nasMounts || []).filter((n) => n.status === "Mounted");
+    const diskBtns = disks.map((d) => `
       <button type="button" class="disk-chip" onclick="selectWorkingDisk('${esc(d.name)}', '${esc(d.suggestedRepoPath)}')">
         <strong>${esc(d.name)}</strong> (${esc(d.label)}) • ${formatBytes(d.freeBytes)} boş
       </button>
-    `).join("") || `<span class="muted">Disk tapılmadı</span>`;
+    `);
+    const nasBtns = nasItems
+      .filter((n) => !disks.some((d) => d.name.replace(/\/+$/, "") === n.mountPath.replace(/\/+$/, "")))
+      .map((n) => `
+        <button type="button" class="disk-chip" onclick="selectWorkingDisk('NAS-${esc(n.name)}', '${esc(n.suggestedRepoPath)}')">
+          <strong>NAS: ${esc(n.name)}</strong> (${esc(n.protocol.toUpperCase())}) • ${formatBytes(n.freeBytes)} boş
+        </button>
+      `);
+    chips.innerHTML = [...diskBtns, ...nasBtns].join("") || `<span class="muted">Disk tapılmadı</span>`;
   } catch {
     chips.innerHTML = "";
   }
@@ -1776,12 +1851,100 @@ $("restoreEsxiForm").addEventListener("submit", async (e) => {
   }
 });
 $("btnAddRepo").addEventListener("click", openRepoModalWithDisks);
+$("btnAddRepoTab")?.addEventListener("click", openRepoModalWithDisks);
+let _nasReturnContext = null;
+window.openNasModal = (returnContext = null) => {
+  _nasReturnContext = returnContext;
+  $("nasStatus").classList.add("hidden");
+  $("nasStatus").textContent = "";
+  syncNasProtocolFields();
+  $("nasModal").classList.remove("hidden");
+};
+function syncNasProtocolFields() {
+  const isNfs = $("nasProtocol").value === "nfs";
+  $("nasSmbCreds").classList.toggle("hidden", isNfs);
+  $("nasShareLabel").textContent = isNfs ? "NFS Export Yolu (məs. /volume1/backups)" : "Paylaşım Adı (Share, məs. Backups)";
+  $("nasSharePath").placeholder = isNfs ? "/volume1/backups" : "Backups";
+}
+$("nasProtocol")?.addEventListener("change", syncNasProtocolFields);
+$("btnAddNasRepo")?.addEventListener("click", () => openNasModal(null));
+$("btnAddNasList")?.addEventListener("click", () => openNasModal(null));
+$("btnAddNasCloud")?.addEventListener("click", () => openNasModal(null));
+$("btnNasInsideRepo")?.addEventListener("click", () => openNasModal("repo"));
+$("btnNasInsideCloud")?.addEventListener("click", () => openNasModal("cloud"));
+$("nasForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnSaveNas");
+  const stEl = $("nasStatus");
+  btn.disabled = true;
+  stEl.classList.add("hidden");
+  try {
+    const payload = {
+      name: $("nasName").value.trim(),
+      protocol: $("nasProtocol").value,
+      host: $("nasHost").value.trim(),
+      sharePath: $("nasSharePath").value.trim(),
+      username: $("nasUser").value.trim() || null,
+      password: $("nasPass").value || null,
+      domain: $("nasDomain").value.trim() || null,
+    };
+    const created = await api("/api/nas-mounts", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("nasModal");
+    $("nasPass").value = "";
+    await refreshAll();
+    if (_nasReturnContext === "repo") {
+      if (!$("rName").value.trim()) $("rName").value = `Repo-${created.name}`;
+      $("rPath").value = created.suggestedRepoPath;
+      await openRepoModalWithDisks();
+    } else if (_nasReturnContext === "cloud") {
+      if (!$("cName").value.trim()) $("cName").value = `Copy-${created.name}`;
+      $("cProvider").value = "local-copy";
+      $("cDestPath").value = `${created.mountPath.replace(/[\\/]+$/, "")}/dxvault-copy`;
+      populateCloudNasChips();
+      updateCloudProviderFields();
+    }
+    showToast(`NAS "${created.name}" qoşuldu (${created.mountPath})!`, "ok");
+  } catch (err) {
+    stEl.textContent = err.message;
+    stEl.classList.remove("hidden");
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function populateCloudNasChips() {
+  const wrap = $("cloudNasChips");
+  if (!wrap) return;
+  const nasItems = (state.nasMounts || []).filter((n) => n.status === "Mounted");
+  let disks = [];
+  try { disks = await api("/api/storage/disks"); } catch {}
+  const chips = [
+    ...nasItems.map((n) => {
+      const copyPath = `${n.mountPath.replace(/[\\/]+$/, "")}/dxvault-copy`;
+      return `<button type="button" class="disk-chip" onclick="selectCloudCopyDest('Copy-${esc(n.name)}', '${esc(copyPath)}')"><strong>NAS: ${esc(n.name)}</strong> • ${formatBytes(n.freeBytes)} boş</button>`;
+    }),
+    ...disks
+      .filter((d) => !nasItems.some((n) => n.mountPath.replace(/\/+$/, "") === d.name.replace(/\/+$/, "")))
+      .map((d) => {
+        const copyPath = d.suggestedRepoPath.replace(/dxvault-repo$/i, "dxvault-copy").replace(/DXVaultRepo$/, "DXVaultCopy");
+        return `<button type="button" class="disk-chip" onclick="selectCloudCopyDest('Copy-${esc(d.name.replace(/[^A-Za-z0-9]/g, "") || "Disk")}', '${esc(copyPath)}')"><strong>${esc(d.name)}</strong> (${esc(d.label)}) • ${formatBytes(d.freeBytes)} boş</button>`;
+      }),
+  ];
+  wrap.innerHTML = chips.join("") || `<span class="muted">Qoşulmuş NAS yoxdur — aşağıdan qoşun</span>`;
+}
+window.selectCloudCopyDest = (suggestedName, destPath) => {
+  if (!$("cName").value.trim()) $("cName").value = suggestedName;
+  $("cDestPath").value = destPath;
+};
+
 $("btnAddCloud").addEventListener("click", () => {
   if (state.repos.length === 0) {
     showToast("Əvvəlcə Repository yaradın.", "err");
     openRepoModalWithDisks();
     return;
   }
+  populateCloudNasChips();
   updateCloudProviderFields();
   $("cloudModal").classList.remove("hidden");
 });

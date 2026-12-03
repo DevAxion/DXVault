@@ -215,6 +215,11 @@
 
       <!-- TAB: REPOSITORIES -->
       <section id="tab-repos" class="tab-panel">
+        <div class="toolbar" style="align-items: center;">
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">Şifrəli Backup Repository-ləri</h3>
+          <button class="btn btn-secondary btn-sm" id="btnAddNasRepo">+ NAS (SMB / NFS) Qoş</button>
+          <button class="btn btn-primary btn-sm" id="btnAddRepoTab">+ Yeni Repository</button>
+        </div>
         <div class="card">
           <div class="table-wrap">
             <table>
@@ -231,6 +236,31 @@
           </div>
           <div id="reposEmpty" class="empty hidden">
             Hələ repository yaradılmayıb. <strong>+ Repository</strong> düyməsi ilə (məs. <code>D:\DXVaultRepo</code>) yaradın.
+          </div>
+        </div>
+
+        <div class="toolbar" style="align-items: center; margin-top: 22px;">
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">Qoşulmuş NAS Paylaşımları (SMB / NFS)</h3>
+          <button class="btn btn-secondary btn-sm" id="btnAddNasList">+ NAS Əlavə Et</button>
+        </div>
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ad</th>
+                  <th>Protokol / Paylaşım</th>
+                  <th>Mount Yolu</th>
+                  <th>Boş Yer / Həcm</th>
+                  <th>Status</th>
+                  <th class="right">Əməliyyat</th>
+                </tr>
+              </thead>
+              <tbody id="nasMountsBody"></tbody>
+            </table>
+          </div>
+          <div id="nasMountsEmpty" class="empty hidden">
+            Hələ NAS paylaşımı qoşulmayıb. <strong>+ NAS (SMB / NFS) Qoş</strong> düyməsi ilə Synology, QNAP, TrueNAS və ya Windows Share qoşun.
           </div>
         </div>
       </section>
@@ -396,6 +426,7 @@
       <section id="tab-cloud" class="tab-panel">
         <div class="toolbar" style="align-items: center;">
           <h3 class="section-title" style="margin: 0; margin-right: auto;">Bulud &amp; 2-ci İşçi Disk Kopyalama (Google Drive / OneDrive / S3 / NAS)</h3>
+          <button class="btn btn-secondary btn-sm" id="btnAddNasCloud">+ NAS (SMB / NFS) Qoş</button>
           <button class="btn btn-primary btn-sm" id="btnAddCloud">+ Bulud / Copy Hədəfi</button>
         </div>
         <div class="card">
@@ -737,8 +768,11 @@
       </div>
       <form id="repoForm">
         <div>
-          <span class="muted" style="font-size:12px;">Mövcud İşçi Disklər (kliklə seç):</span>
+          <span class="muted" style="font-size:12px;">Mövcud İşçi Disklər &amp; NAS (kliklə seç):</span>
           <div id="repoDiskChips" class="disk-chips"></div>
+          <div style="margin-top:6px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="btnNasInsideRepo">+ Yeni NAS (SMB / NFS) Qoş</button>
+          </div>
         </div>
         <label>
           <span>Ad</span>
@@ -1418,8 +1452,15 @@
         </div>
 
         <div id="cFieldsLocal">
+          <div style="margin-bottom:8px;">
+            <span class="muted" style="font-size:12px;">Qoşulmuş NAS / İşçi Disklər (kliklə seç):</span>
+            <div id="cloudNasChips" class="disk-chips"></div>
+            <div style="margin-top:6px;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnNasInsideCloud">+ Yeni NAS (SMB / NFS) Qoş</button>
+            </div>
+          </div>
           <label>
-            <span>Hədəf Qovluq / Disk (məs. E:\DXVaultCopy və ya \\NAS\Vault)</span>
+            <span>Hədəf Qovluq / Disk (məs. /mnt/dxvault-nas/... və ya E:\DXVaultCopy)</span>
             <input type="text" id="cDestPath" placeholder="E:\DXVaultCopy" />
           </label>
         </div>
@@ -1508,6 +1549,65 @@
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" onclick="closeModal('cloudModal')">Ləğv et</button>
           <button type="submit" class="btn btn-primary" id="btnSaveCloud">Yadda saxla</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: MOUNT NAS (SMB / NFS) -->
+  <div id="nasModal" class="modal-backdrop hidden" style="z-index: 60;">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>NAS Paylaşımı Qoş (SMB / CIFS &amp; NFS)</h2>
+        <button class="icon-btn" onclick="closeModal('nasModal')">&times;</button>
+      </div>
+      <form id="nasForm">
+        <p class="muted" style="margin:0;font-size:12.5px;">
+          Synology, QNAP, TrueNAS və ya Windows Share paylaşımını daxil edin — server avtomatik mount edib yenidən başlayanda da aktiv saxlayacaq.
+        </p>
+        <div class="grid-2">
+          <label>
+            <span>Ad (məs. Synology-Backup)</span>
+            <input type="text" id="nasName" required placeholder="Synology-NAS" />
+          </label>
+          <label>
+            <span>Protokol</span>
+            <select id="nasProtocol">
+              <option value="smb">SMB / CIFS (Windows / Synology / TrueNAS)</option>
+              <option value="nfs">NFS (Linux / Unix / Storage)</option>
+            </select>
+          </label>
+        </div>
+        <div class="grid-2">
+          <label>
+            <span>NAS IP / Hostname</span>
+            <input type="text" id="nasHost" required placeholder="10.30.1.50" />
+          </label>
+          <label>
+            <span id="nasShareLabel">Paylaşım Adı (Share)</span>
+            <input type="text" id="nasSharePath" required placeholder="Backups" />
+          </label>
+        </div>
+        <div id="nasSmbCreds">
+          <div class="grid-2">
+            <label>
+              <span>İstifadəçi (SMB Username)</span>
+              <input type="text" id="nasUser" placeholder="backup_user" />
+            </label>
+            <label>
+              <span>Şifrə</span>
+              <input type="password" id="nasPass" placeholder="••••••••" />
+            </label>
+          </div>
+          <label style="margin-top:8px;">
+            <span>Domain / Workgroup (opsional)</span>
+            <input type="text" id="nasDomain" placeholder="WORKGROUP və ya CORP" />
+          </label>
+        </div>
+        <div id="nasStatus" class="hidden" style="font-size:12.5px; color:var(--err-text);"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('nasModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveNas">Qoş və Yoxla</button>
         </div>
       </form>
     </div>

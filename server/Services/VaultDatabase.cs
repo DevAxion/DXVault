@@ -32,6 +32,19 @@ public sealed record GuestAgentSecretRecord(
     bool InsecureTls
 );
 
+public sealed record NasMountSecretRecord(
+    string Id,
+    string Name,
+    string Protocol,
+    string Host,
+    string SharePath,
+    string MountPath,
+    string? Username,
+    string? Domain,
+    string PlainPassword,
+    string? MountOptions
+);
+
 public sealed record CloudTargetSecretRecord(
     string Id,
     string Name,
@@ -301,6 +314,25 @@ public sealed class VaultDatabase
                 last_sent_utc TEXT,
                 last_error TEXT,
                 updated_utc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS nas_mounts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                protocol TEXT NOT NULL,
+                host TEXT NOT NULL,
+                share_path TEXT NOT NULL,
+                mount_path TEXT NOT NULL,
+                username TEXT,
+                domain TEXT,
+                protected_password TEXT NOT NULL DEFAULT '',
+                mount_options TEXT,
+                status TEXT NOT NULL DEFAULT 'Pending',
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                free_bytes INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                last_checked_utc TEXT,
+                created_utc TEXT NOT NULL
             );
             """;
         cmd.ExecuteNonQuery();
@@ -2262,5 +2294,167 @@ public sealed class VaultDatabase
             cmd.Parameters.AddWithValue("$err", error ?? "SMTP xətası");
         }
         cmd.ExecuteNonQuery();
+    }
+
+    // === Managed NAS Mounts (SMB / NFS) ===
+
+    public static string BuildNasMountPath(string name, string id, bool? forceWindows = null)
+    {
+        var isWin = forceWindows ?? OperatingSystem.IsWindows();
+        if (isWin)
+            return ""; // Windows connects directly via UNC path \\host\share
+
+        var slug = new string((name ?? "nas")
+            .Trim()
+            .ToLowerInvariant()
+            .Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '-')
+            .ToArray())
+            .Trim('-');
+        if (string.IsNullOrWhiteSpace(slug)) slug = "nas";
+        var suffix = id.Length >= 6 ? id[..6] : id;
+        return $"/mnt/dxvault-nas/{slug}-{suffix}";
+    }
+
+    public NasMountDto CreateNasMount(NasMountCreateRequest req, string mountPath, string id)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        var protPwd = string.IsNullOrEmpty(req.Password) ? "" : _protector.Protect(req.Password);
+        var proto = string.Equals(req.Protocol?.Trim(), "nfs", StringComparison.OrdinalIgnoreCase) ? "nfs" : "smb";
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO nas_mounts (
+                id, name, protocol, host, share_path, mount_path, username, domain,
+                protected_password, mount_options, status, created_utc
+            ) VALUES (
+                $id, $name, $proto, $host, $share, $mpath, $user, $dom,
+                $pwd, $opts, 'Pending', $created
+            );
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$name", req.Name.Trim());
+        cmd.Parameters.AddWithValue("$proto", proto);
+        cmd.Parameters.AddWithValue("$host", req.Host.Trim());
+        cmd.Parameters.AddWithValue("$share", req.SharePath.Trim());
+        cmd.Parameters.AddWithValue("$mpath", mountPath);
+        cmd.Parameters.AddWithValue("$user", string.IsNullOrWhiteSpace(req.Username) ? DBNull.Value : req.Username.Trim());
+        cmd.Parameters.AddWithValue("$dom", string.IsNullOrWhiteSpace(req.Domain) ? DBNull.Value : req.Domain.Trim());
+        cmd.Parameters.AddWithValue("$pwd", protPwd);
+        cmd.Parameters.AddWithValue("$opts", string.IsNullOrWhiteSpace(req.MountOptions) ? DBNull.Value : req.MountOptions.Trim());
+        cmd.Parameters.AddWithValue("$created", now);
+        cmd.ExecuteNonQuery();
+
+        return GetNasMountById(id)!;
+    }
+
+    public List<NasMountDto> ListNasMounts()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, protocol, host, share_path, mount_path, username, domain,
+                   status, total_bytes, free_bytes, last_error, last_checked_utc, created_utc
+            FROM nas_mounts
+            ORDER BY LOWER(name);
+            """;
+        using var r = cmd.ExecuteReader();
+        var list = new List<NasMountDto>();
+        while (r.Read()) list.Add(ReadNasMountDto(r));
+        return list;
+    }
+
+    public NasMountDto? GetNasMountById(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, protocol, host, share_path, mount_path, username, domain,
+                   status, total_bytes, free_bytes, last_error, last_checked_utc, created_utc
+            FROM nas_mounts WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? ReadNasMountDto(r) : null;
+    }
+
+    public NasMountSecretRecord? GetNasMountSecret(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, protocol, host, share_path, mount_path, username, domain, protected_password, mount_options
+            FROM nas_mounts WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        var encPwd = r.GetString(8);
+        return new NasMountSecretRecord(
+            Id: r.GetString(0),
+            Name: r.GetString(1),
+            Protocol: r.GetString(2),
+            Host: r.GetString(3),
+            SharePath: r.GetString(4),
+            MountPath: r.GetString(5),
+            Username: r.IsDBNull(6) ? null : r.GetString(6),
+            Domain: r.IsDBNull(7) ? null : r.GetString(7),
+            PlainPassword: string.IsNullOrEmpty(encPwd) ? "" : _protector.Unprotect(encPwd),
+            MountOptions: r.IsDBNull(9) ? null : r.GetString(9)
+        );
+    }
+
+    public void SaveNasMountStatus(string id, string status, long totalBytes, long freeBytes, string? error)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE nas_mounts
+            SET status = $st,
+                total_bytes = $tot,
+                free_bytes = $free,
+                last_error = $err,
+                last_checked_utc = $chk
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$st", status);
+        cmd.Parameters.AddWithValue("$tot", totalBytes);
+        cmd.Parameters.AddWithValue("$free", freeBytes);
+        cmd.Parameters.AddWithValue("$err", (object?)error ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$chk", now);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool DeleteNasMount(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM nas_mounts WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    private static NasMountDto ReadNasMountDto(SqliteDataReader r)
+    {
+        var mountPath = r.GetString(5);
+        return new NasMountDto(
+            Id: r.GetString(0),
+            Name: r.GetString(1),
+            Protocol: r.GetString(2),
+            Host: r.GetString(3),
+            SharePath: r.GetString(4),
+            MountPath: mountPath,
+            SuggestedRepoPath: PlatformHelper.SuggestRepoPath(mountPath),
+            Username: r.IsDBNull(6) ? null : r.GetString(6),
+            Domain: r.IsDBNull(7) ? null : r.GetString(7),
+            Status: r.GetString(8),
+            TotalBytes: r.GetInt64(9),
+            FreeBytes: r.GetInt64(10),
+            LastError: r.IsDBNull(11) ? null : r.GetString(11),
+            LastCheckedUtc: r.IsDBNull(12) ? null : r.GetString(12),
+            CreatedUtc: r.GetString(13)
+        );
     }
 }

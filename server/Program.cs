@@ -57,6 +57,8 @@ builder.Services.AddSingleton<InventorySyncService>();
 builder.Services.AddSingleton<BackupExecutionService>();
 builder.Services.AddSingleton<GuestAgentService>();
 builder.Services.AddSingleton<LiveMountManager>();
+builder.Services.AddSingleton<NasMountService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<NasMountService>());
 builder.Services.AddSingleton<ScheduleBackgroundService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleBackgroundService>());
 
@@ -151,7 +153,8 @@ app.Use(async (ctx, next) =>
                     || (HttpMethods.IsDelete(method) && (
                         p.StartsWith("/api/repositories", StringComparison.OrdinalIgnoreCase) ||
                         p.StartsWith("/api/targets", StringComparison.OrdinalIgnoreCase) ||
-                        p.StartsWith("/api/schedules", StringComparison.OrdinalIgnoreCase)));
+                        p.StartsWith("/api/schedules", StringComparison.OrdinalIgnoreCase) ||
+                        p.StartsWith("/api/nas-mounts", StringComparison.OrdinalIgnoreCase)));
                 if (adminOnly)
                 {
                     ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -961,6 +964,52 @@ api.MapGet("/storage/disks", () =>
         catch { /* skip inaccessible drive */ }
     }
     return Results.Ok(list);
+});
+
+// === Managed NAS Mounts (SMB / NFS) ===
+
+api.MapGet("/nas-mounts", (NasMountService nas) => Results.Ok(nas.ListWithLiveStats()));
+
+api.MapPost("/nas-mounts", async (NasMountCreateRequest req, NasMountService nas, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.Host) || string.IsNullOrWhiteSpace(req.SharePath))
+        return Results.BadRequest(new { error = "NAS Adı, IP/Host və Paylaşım yolu (Share) vacibdir." });
+    try
+    {
+        var created = await nas.MountAndSaveAsync(req, ct);
+        return Results.Created($"/api/nas-mounts/{created.Id}", created);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPost("/nas-mounts/{id}/remount", async (string id, NasMountService nas, CancellationToken ct) =>
+{
+    try
+    {
+        var updated = await nas.RemountAsync(id, ct);
+        return Results.Ok(updated);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapDelete("/nas-mounts/{id}", async (string id, HttpContext ctx, VaultDatabase db, NasMountService nas, CancellationToken ct) =>
+{
+    var existing = db.GetNasMountById(id);
+    if (existing is null) return Results.NotFound();
+    if (!IsDestructiveConfirmed(ctx, db, sessionProtector))
+    {
+        db.RecordSecurityEvent("WARN", "DESTRUCTIVE_BLOCKED", $"NAS paylaşımı '{existing.Name}' silinməsi bloklandı (təsdiq kodu yoxdur)");
+        return Results.Json(new { error = "Destruktiv əməliyyat kilidi aktivdir. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
+    }
+
+    await nas.UnmountAndDeleteAsync(id, ct);
+    return Results.NoContent();
 });
 
 api.MapGet("/cloud-targets", (VaultDatabase db) => Results.Ok(db.ListCloudTargets()));
