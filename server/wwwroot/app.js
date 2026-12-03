@@ -11,6 +11,7 @@ const state = {
   cloudTargets: [],
   liveMounts: [],
   nasMounts: [],
+  sanOverview: { hbas: [], luns: [], mounts: [] },
   serverPlatform: "windows",
   security: null,
   mailSettings: null,
@@ -117,7 +118,7 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings, users, liveMounts, nasMounts] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings, users, liveMounts, nasMounts, sanOverview] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
@@ -132,6 +133,7 @@ async function refreshAll() {
     api("/api/users").catch(() => []),
     api("/api/live-mounts").catch(() => []),
     api("/api/nas-mounts").catch(() => []),
+    api("/api/san/overview").catch(() => ({ hbas: [], luns: [], mounts: [] })),
   ]);
   state.targets = targets;
   state.hosts = hosts;
@@ -146,12 +148,14 @@ async function refreshAll() {
   state.users = users || [];
   state.liveMounts = liveMounts || [];
   state.nasMounts = nasMounts || [];
+  state.sanOverview = sanOverview || { hbas: [], luns: [], mounts: [] };
 
   renderSummary(summary);
   renderTargets();
   renderHosts();
   renderRepos();
   renderNasMounts();
+  renderSanStorage();
   renderJobs();
   renderSchedules();
   renderProxies();
@@ -507,6 +511,91 @@ window.deleteNasMount = async (id, name) => {
     await api(`/api/nas-mounts/${id}`, { method: "DELETE" });
     await refreshAll();
     showToast(`NAS "${name}" silindi.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+function renderSanStorage() {
+  const hbaEl = $("sanHbaStrip");
+  const body = $("sanLunsBody");
+  const emptyEl = $("sanLunsEmpty");
+  if (!hbaEl || !body) return;
+
+  const ov = state.sanOverview || { hbas: [], luns: [], mounts: [] };
+  const hbas = ov.hbas || [];
+  const luns = ov.luns || [];
+  const mounts = ov.mounts || [];
+
+  if (hbas.length > 0) {
+    const hbaPills = hbas.map((h) => {
+      const ok = (h.portState || "").toLowerCase() === "online";
+      const cls = ok ? "badge-ok" : "badge-warn";
+      return `<span class="badge ${cls}" title="WWNN: ${esc(h.nodeNameWwnn || "-")}">${esc(h.hostName)}: <code>${esc(h.portNameWwpn || "-")}</code> • ${esc(h.portState || "?")} (${esc(h.speed || "-")})</span>`;
+    }).join(" ");
+    hbaEl.innerHTML = `<div class="inv-stat-pills"><span class="muted">FC HBA WWPN:</span> ${hbaPills}</div>`;
+  } else {
+    hbaEl.innerHTML = `<div class="muted">FC HBA (/sys/class/fc_host) aşkarlanmadı — iSCSI / multipath / lokal blok cihazlar aşağıda göstərilir.</div>`;
+  }
+
+  emptyEl.classList.toggle("hidden", luns.length > 0);
+  body.innerHTML = luns.map((l) => {
+    const managed = mounts.find((m) => m.devicePath === l.devicePath || (l.wwn && m.wwn === l.wwn));
+    const stBadge = l.isOsDisk
+      ? `<span class="badge badge-muted">Sistem Diski</span>`
+      : l.isVmfs
+      ? `<span class="badge badge-warn" title="ESXi VMFS Datastore — Direct SAN backup üçün toxunulmur">VMFS (ESXi SAN)</span>`
+      : l.isMounted
+      ? `<span class="badge badge-ok">Mounted</span>`
+      : `<span class="badge badge-muted">Hazır (Mount edilməyib)</span>`;
+
+    const transBadge = `<span class="badge badge-muted">${esc((l.transport || "scsi").toUpperCase())}${l.isMultipath ? " MPATH" : ""}</span>`;
+    let actionHtml = "";
+    if (l.isVmfs) {
+      actionHtml = `<span class="muted" style="font-size:12px;">Direct SAN (Read-Only)</span>`;
+    } else if (l.isOsDisk) {
+      actionHtml = `<span class="muted" style="font-size:12px;">Qorunur</span>`;
+    } else if (l.isMounted && l.mountPoint) {
+      const suggested = managed?.suggestedRepoPath || `${l.mountPoint.replace(/\/+$/, "")}/dxvault-repo`;
+      const unmountBtn = managed
+        ? `<button class="btn btn-danger btn-sm" onclick="deleteSanMount('${managed.id}', '${esc(managed.name)}')">Ayır</button>`
+        : "";
+      actionHtml = `<button class="btn btn-primary btn-sm" onclick="createRepoOnNas('${esc(managed?.name || l.name)}', '${esc(suggested)}')">Repo Yarat</button> ${unmountBtn}`;
+    } else if (l.canMountOrFormat) {
+      const label = l.fsType ? "Mount Et" : "Format &amp; Mount";
+      actionHtml = `<button class="btn btn-primary btn-sm" onclick="openSanMountModal('${esc(l.devicePath)}', '${esc(l.name)}', '${esc(l.fsType || "")}', ${l.sizeBytes})">${label}</button>`;
+    }
+
+    return `
+      <tr>
+        <td><strong>${esc(l.name)}</strong><div class="cell-sub"><code>${esc(l.devicePath)}</code></div></td>
+        <td><div class="cell-sub" title="${esc(l.wwn || "-")}">${esc(l.wwn || "-")}</div><div class="muted" style="font-size:11.5px;">${esc(l.model || "-")}</div></td>
+        <td>${transBadge}</td>
+        <td><span class="nowrap">${formatBytes(l.sizeBytes)}</span></td>
+        <td><span class="nowrap">${esc(l.fsType || "Boş (Raw)")}</span></td>
+        <td><div class="status-stack">${stBadge}${l.mountPoint ? `<code>${esc(l.mountPoint)}</code>` : ""}</div></td>
+        <td class="right"><div class="action-row">${actionHtml}</div></td>
+      </tr>
+    `;
+  }).join("");
+}
+
+window.openSanMountModal = (devicePath, name, fsType, sizeBytes) => {
+  $("sanDevPath").value = devicePath;
+  $("sanName").value = `SAN-${name.replace(/[^A-Za-z0-9_-]/g, "")}`;
+  $("sanMountDevInfo").textContent = `Cihaz: ${devicePath} (${formatBytes(sizeBytes)})${fsType ? " • Mövcud FS: " + fsType : " • Boş LUN"}`;
+  $("sanFormatWrap").classList.toggle("hidden", Boolean(fsType));
+  $("sanFormatChk").checked = !fsType;
+  $("sanMountStatus").classList.add("hidden");
+  $("sanMountModal").classList.remove("hidden");
+};
+
+window.deleteSanMount = async (id, name) => {
+  if (!confirm(`SAN mount "${name}" ayırılsın? (Diskdəki məlumatlar silinmir)`)) return;
+  try {
+    await api(`/api/san/mounts/${id}`, { method: "DELETE" });
+    await refreshAll();
+    showToast(`SAN "${name}" ayrıldı.`, "ok");
   } catch (err) {
     showToast(err.message, "err");
   }
@@ -1851,6 +1940,45 @@ $("restoreEsxiForm").addEventListener("submit", async (e) => {
   }
 });
 $("btnAddRepo").addEventListener("click", openRepoModalWithDisks);
+$("btnRescanSan")?.addEventListener("click", async () => {
+  const btn = $("btnRescanSan");
+  btn.disabled = true;
+  try {
+    showToast("FC HBA / SCSI / Multipath skan edilir...");
+    state.sanOverview = await api("/api/san/rescan", { method: "POST" });
+    renderSanStorage();
+    showToast(`Rescan tamamlandı: ${(state.sanOverview.luns || []).length} LUN tapıldı.`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("sanMountForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnSaveSanMount");
+  const stEl = $("sanMountStatus");
+  btn.disabled = true;
+  stEl.classList.add("hidden");
+  try {
+    const payload = {
+      name: $("sanName").value.trim(),
+      devicePath: $("sanDevPath").value,
+      fsType: $("sanFsType").value,
+      formatIfNeeded: $("sanFormatChk").checked,
+    };
+    const res = await api("/api/san/mount", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("sanMountModal");
+    await refreshAll();
+    showToast(`SAN "${res.name}" mount edildi (${res.mountPath})!`, "ok");
+  } catch (err) {
+    stEl.textContent = err.message;
+    stEl.classList.remove("hidden");
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
 $("btnAddRepoTab")?.addEventListener("click", openRepoModalWithDisks);
 let _nasReturnContext = null;
 window.openNasModal = (returnContext = null) => {

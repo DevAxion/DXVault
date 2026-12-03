@@ -59,6 +59,8 @@ builder.Services.AddSingleton<GuestAgentService>();
 builder.Services.AddSingleton<LiveMountManager>();
 builder.Services.AddSingleton<NasMountService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<NasMountService>());
+builder.Services.AddSingleton<SanStorageService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SanStorageService>());
 builder.Services.AddSingleton<ScheduleBackgroundService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleBackgroundService>());
 
@@ -154,7 +156,8 @@ app.Use(async (ctx, next) =>
                         p.StartsWith("/api/repositories", StringComparison.OrdinalIgnoreCase) ||
                         p.StartsWith("/api/targets", StringComparison.OrdinalIgnoreCase) ||
                         p.StartsWith("/api/schedules", StringComparison.OrdinalIgnoreCase) ||
-                        p.StartsWith("/api/nas-mounts", StringComparison.OrdinalIgnoreCase)));
+                        p.StartsWith("/api/nas-mounts", StringComparison.OrdinalIgnoreCase) ||
+                        p.StartsWith("/api/san", StringComparison.OrdinalIgnoreCase)));
                 if (adminOnly)
                 {
                     ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -1009,6 +1012,44 @@ api.MapDelete("/nas-mounts/{id}", async (string id, HttpContext ctx, VaultDataba
     }
 
     await nas.UnmountAndDeleteAsync(id, ct);
+    return Results.NoContent();
+});
+
+// === FC / SAN Storage (HBA WWPN + LUN Discovery & Safe Mount) ===
+
+api.MapGet("/san/overview", async (SanStorageService san, CancellationToken ct) =>
+    Results.Ok(await san.GetOverviewAsync(ct)));
+
+api.MapPost("/san/rescan", async (SanStorageService san, CancellationToken ct) =>
+    Results.Ok(await san.RescanFcAndScsiAsync(ct)));
+
+api.MapPost("/san/mount", async (SanMountRequest req, HttpContext ctx, VaultDatabase db, SanStorageService san, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.DevicePath))
+        return Results.BadRequest(new { error = "SAN Adı və Cihaz Yolu vacibdir." });
+    if (req.FormatIfNeeded && !IsDestructiveConfirmed(ctx, db, sessionProtector))
+    {
+        db.RecordSecurityEvent("WARN", "DESTRUCTIVE_BLOCKED", $"SAN LUN format/mount bloklandı: {req.DevicePath}");
+        return Results.Json(new { error = "Format/Mount təsdiqi üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
+    }
+    try
+    {
+        var mounted = await san.MountOrFormatLunAsync(req, ct);
+        return Results.Created($"/api/san/mounts/{mounted.Id}", mounted);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapDelete("/san/mounts/{id}", async (string id, HttpContext ctx, VaultDatabase db, SanStorageService san, CancellationToken ct) =>
+{
+    var existing = db.GetSanMountById(id);
+    if (existing is null) return Results.NotFound();
+    if (!IsDestructiveConfirmed(ctx, db, sessionProtector))
+        return Results.Json(new { error = "SAN ayırma təsdiqi üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
+    await san.UnmountAndDeleteAsync(id, ct);
     return Results.NoContent();
 });
 

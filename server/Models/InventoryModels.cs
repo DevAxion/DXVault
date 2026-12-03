@@ -734,6 +734,60 @@ public sealed record NasMountDto(
     string CreatedUtc
 );
 
+// === FC / SAN Block Storage (HBA + LUN Discovery & Mount) ===
+
+public sealed record FcHbaInfoDto(
+    string HostName,
+    string PortNameWwpn,
+    string NodeNameWwnn,
+    string PortState,
+    string Speed
+);
+
+public sealed record SanLunDto(
+    string DevicePath,
+    string Name,
+    string? Wwn,
+    string? Model,
+    string Transport,
+    long SizeBytes,
+    string? FsType,
+    string? MountPoint,
+    bool IsMultipath,
+    bool IsMounted,
+    bool IsOsDisk,
+    bool IsVmfs,
+    bool CanMountOrFormat
+);
+
+public sealed record SanMountDto(
+    string Id,
+    string Name,
+    string DevicePath,
+    string? Wwn,
+    string FsType,
+    string MountPath,
+    string SuggestedRepoPath,
+    string Status,
+    long TotalBytes,
+    long FreeBytes,
+    string? LastError,
+    string CreatedUtc
+);
+
+public sealed record SanInventoryDto(
+    List<FcHbaInfoDto> Hbas,
+    List<SanLunDto> Luns,
+    List<SanMountDto> Mounts
+);
+
+public sealed record SanMountRequest(
+    string Name,
+    string DevicePath,
+    string FsType = "xfs",
+    bool FormatIfNeeded = true
+);
+
 
 
 

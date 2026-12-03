@@ -263,6 +263,33 @@
             Hələ NAS paylaşımı qoşulmayıb. <strong>+ NAS (SMB / NFS) Qoş</strong> düyməsi ilə Synology, QNAP, TrueNAS və ya Windows Share qoşun.
           </div>
         </div>
+
+        <div class="toolbar" style="align-items: center; margin-top: 22px;">
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">FC / SAN Storage (Fibre Channel HBA &amp; Multipath LUN-lar)</h3>
+          <button class="btn btn-secondary btn-sm" id="btnRescanSan">FC / SCSI Rescan</button>
+        </div>
+        <div id="sanHbaStrip" class="inv-stats" style="margin-bottom: 10px;"></div>
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Cihaz / LUN</th>
+                  <th>WWN / Model</th>
+                  <th>Transport</th>
+                  <th>Ölçü</th>
+                  <th>Fayl Sistemi</th>
+                  <th>Status / Mount</th>
+                  <th class="right">Əməliyyat</th>
+                </tr>
+              </thead>
+              <tbody id="sanLunsBody"></tbody>
+            </table>
+          </div>
+          <div id="sanLunsEmpty" class="empty hidden">
+            Əlavə FC / SAN / Multipath LUN aşkarlanmadı. SAN Switch-dən LUN verdikdən sonra <strong>FC / SCSI Rescan</strong> sıxın.
+          </div>
+        </div>
       </section>
 
       <!-- TAB: BACKUP JOBS & RESTORE -->
@@ -1634,6 +1661,40 @@
     </div>
   </div>
 
+  <!-- MODAL: FORMAT & MOUNT FC/SAN LUN -->
+  <div id="sanMountModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>FC / SAN LUN Format və Mount Et</h2>
+        <button class="icon-btn" onclick="closeModal('sanMountModal')">&times;</button>
+      </div>
+      <form id="sanMountForm">
+        <div class="muted" id="sanMountDevInfo" style="font-size:12.5px;"></div>
+        <input type="hidden" id="sanDevPath" />
+        <label>
+          <span>Ad (məs. FC-SAN-LUN1)</span>
+          <input type="text" id="sanName" required placeholder="FC-SAN-LUN1" />
+        </label>
+        <label>
+          <span>Fayl Sistemi (boş LUN-lar üçün)</span>
+          <select id="sanFsType">
+            <option value="xfs">XFS (Tövsiyə olunur — sürətli &amp; böyük repo üçün)</option>
+            <option value="ext4">ext4</option>
+          </select>
+        </label>
+        <label class="checkbox" id="sanFormatWrap">
+          <input type="checkbox" id="sanFormatChk" checked />
+          <span>Boş / fayl sistemi olmayan LUN-u formatla (mövcud ext4/xfs məlumatı qorunur; VMFS LUN-lar bloklanır)</span>
+        </label>
+        <div id="sanMountStatus" class="hidden" style="font-size:12.5px; color:var(--err-text);"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('sanMountModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveSanMount">Mount Et</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- MODAL: DESTRUCTIVE ACTION CONFIRM -->
   <div id="confirmModal" class="modal-backdrop hidden">
     <div class="modal">
@@ -1682,6 +1743,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=7"></script>
+  <script src="/app.js?v=8"></script>
 </body>
 </html>

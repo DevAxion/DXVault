@@ -334,6 +334,20 @@ public sealed class VaultDatabase
                 last_checked_utc TEXT,
                 created_utc TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS san_mounts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                device_path TEXT NOT NULL,
+                wwn TEXT,
+                fs_type TEXT NOT NULL DEFAULT 'xfs',
+                mount_path TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'Mounted',
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                free_bytes INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                created_utc TEXT NOT NULL
+            );
             """;
         cmd.ExecuteNonQuery();
 
@@ -2456,5 +2470,95 @@ public sealed class VaultDatabase
             LastCheckedUtc: r.IsDBNull(12) ? null : r.GetString(12),
             CreatedUtc: r.GetString(13)
         );
+    }
+
+    // === Managed FC / SAN Block Storage Mounts ===
+
+    public static string BuildSanMountPath(string name, string id)
+    {
+        var slug = new string((name ?? "san")
+            .Trim()
+            .ToLowerInvariant()
+            .Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '-')
+            .ToArray())
+            .Trim('-');
+        if (string.IsNullOrWhiteSpace(slug)) slug = "san";
+        var suffix = id.Length >= 6 ? id[..6] : id;
+        return $"/mnt/dxvault-san/{slug}-{suffix}";
+    }
+
+    public SanMountDto UpsertSanMount(string id, string name, string devicePath, string? wwn, string fsType, string mountPath, string status, long totalBytes, long freeBytes, string? lastError)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO san_mounts (id, name, device_path, wwn, fs_type, mount_path, status, total_bytes, free_bytes, last_error, created_utc)
+            VALUES ($id, $name, $dev, $wwn, $fs, $mp, $st, $tot, $free, $err, $created)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                device_path = excluded.device_path,
+                wwn = excluded.wwn,
+                fs_type = excluded.fs_type,
+                mount_path = excluded.mount_path,
+                status = excluded.status,
+                total_bytes = excluded.total_bytes,
+                free_bytes = excluded.free_bytes,
+                last_error = excluded.last_error;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$name", name.Trim());
+        cmd.Parameters.AddWithValue("$dev", devicePath.Trim());
+        cmd.Parameters.AddWithValue("$wwn", string.IsNullOrWhiteSpace(wwn) ? DBNull.Value : wwn.Trim());
+        cmd.Parameters.AddWithValue("$fs", fsType.Trim().ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$mp", mountPath);
+        cmd.Parameters.AddWithValue("$st", status);
+        cmd.Parameters.AddWithValue("$tot", totalBytes);
+        cmd.Parameters.AddWithValue("$free", freeBytes);
+        cmd.Parameters.AddWithValue("$err", (object?)lastError ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$created", now);
+        cmd.ExecuteNonQuery();
+        return ListSanMounts().First(m => m.Id == id);
+    }
+
+    public List<SanMountDto> ListSanMounts()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, device_path, wwn, fs_type, mount_path, status, total_bytes, free_bytes, last_error, created_utc
+            FROM san_mounts ORDER BY LOWER(name);
+            """;
+        using var r = cmd.ExecuteReader();
+        var list = new List<SanMountDto>();
+        while (r.Read())
+        {
+            var mp = r.GetString(5);
+            list.Add(new SanMountDto(
+                Id: r.GetString(0),
+                Name: r.GetString(1),
+                DevicePath: r.GetString(2),
+                Wwn: r.IsDBNull(3) ? null : r.GetString(3),
+                FsType: r.GetString(4),
+                MountPath: mp,
+                SuggestedRepoPath: PlatformHelper.SuggestRepoPath(mp),
+                Status: r.GetString(6),
+                TotalBytes: r.GetInt64(7),
+                FreeBytes: r.GetInt64(8),
+                LastError: r.IsDBNull(9) ? null : r.GetString(9),
+                CreatedUtc: r.GetString(10)));
+        }
+        return list;
+    }
+
+    public SanMountDto? GetSanMountById(string id) => ListSanMounts().FirstOrDefault(m => m.Id == id);
+
+    public bool DeleteSanMount(string id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM san_mounts WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteNonQuery() > 0;
     }
 }

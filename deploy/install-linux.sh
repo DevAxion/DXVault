@@ -140,10 +140,10 @@ EOF
 
 if [[ "$ROLE" == "server" || "$ROLE" == "all" ]]; then
   if command -v apt-get >/dev/null 2>&1; then
-    if ! command -v mount.cifs >/dev/null 2>&1 || ! command -v mount.nfs >/dev/null 2>&1; then
-      echo "NAS (SMB/NFS) paketləri yoxlanılır (cifs-utils, nfs-common)..."
+    if ! command -v mount.cifs >/dev/null 2>&1 || ! command -v mount.nfs >/dev/null 2>&1 || ! command -v mkfs.xfs >/dev/null 2>&1; then
+      echo "NAS/SAN (SMB/NFS/XFS) paketləri yoxlanılır (cifs-utils, nfs-common, xfsprogs)..."
       DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cifs-utils nfs-common || true
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cifs-utils nfs-common xfsprogs || true
     fi
   fi
 

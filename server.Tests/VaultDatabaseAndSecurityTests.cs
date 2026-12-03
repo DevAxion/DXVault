@@ -443,6 +443,59 @@ public sealed class VaultDatabaseAndSecurityTests : IDisposable
         Assert.Empty(db.ListNasMounts());
     }
 
+    [Fact]
+    public void SanStorageService_ParseLsblkJson_ProtectsVmfsAndOsDisks()
+    {
+        const string sampleLsblk = """
+        {
+          "blockdevices": [
+            {
+              "name": "sda", "kname": "sda", "path": "/dev/sda", "size": 107374182400,
+              "fstype": null, "mountpoint": null, "model": "VMware Virtual disk", "wwn": null, "tran": "scsi", "type": "disk",
+              "children": [
+                { "name": "sda1", "path": "/dev/sda1", "fstype": "ext4", "mountpoint": "/", "type": "part" }
+              ]
+            },
+            {
+              "name": "sdd", "kname": "sdd", "path": "/dev/sdd", "size": 107374182400,
+              "fstype": null, "mountpoint": null, "model": "SAN Boot", "wwn": "0x6000000000000099", "tran": "fc", "type": "disk",
+              "children": [
+                { "name": "sdd1", "path": "/dev/sdd1", "fstype": "ext4", "mountpoint": "/", "type": "part" }
+              ]
+            },
+            {
+              "name": "sdb", "kname": "sdb", "path": "/dev/sdb", "size": 2199023255552,
+              "fstype": "VMFS_volume_member", "mountpoint": null, "model": "3PAR VV", "wwn": "0x60002ac00000000000000012", "tran": "fc", "type": "disk"
+            },
+            {
+              "name": "mpatha", "kname": "dm-0", "path": "/dev/mapper/mpatha", "size": 4398046511104,
+              "fstype": null, "mountpoint": null, "model": "Pure FlashArray", "wwn": "0x624a9370a1b2c3d4", "tran": "fc", "type": "mpath"
+            }
+          ]
+        }
+        """;
+
+        var luns = SanStorageService.ParseLsblkJson(sampleLsblk);
+        Assert.Equal(3, luns.Count);
+
+        var osDisk = luns.Single(l => l.Name == "sdd");
+        Assert.True(osDisk.IsOsDisk);
+        Assert.False(osDisk.CanMountOrFormat);
+
+        var vmfsLun = luns.Single(l => l.Name == "sdb");
+        Assert.True(vmfsLun.IsVmfs);
+        Assert.False(vmfsLun.CanMountOrFormat);
+
+        var rawFc = luns.Single(l => l.Name == "mpatha");
+        Assert.True(rawFc.IsMultipath);
+        Assert.False(rawFc.IsVmfs);
+        Assert.False(rawFc.IsOsDisk);
+        Assert.True(rawFc.CanMountOrFormat);
+
+        Assert.True(SanStorageService.IsAllowedDevicePath("/dev/mapper/mpatha"));
+        Assert.False(SanStorageService.IsAllowedDevicePath("/dev/sda;rm -rf /"));
+    }
+
     private static string ComputeCurrentTotp(string base32)
     {
         const string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
