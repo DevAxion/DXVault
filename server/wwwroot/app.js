@@ -31,6 +31,14 @@ function formatBytes(bytes) {
 function formatTime(iso) {
   if (!iso) return "-";
   const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatTimeFull(iso) {
+  if (!iso) return "-";
+  const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
@@ -247,14 +255,14 @@ function renderTargets() {
         <td><code>${esc(t.endpoint)}</code><div class="muted" style="font-size:12px;">${esc(t.username)} • Proxy: ${esc(t.proxyName || "Lokal")}</div></td>
         <td><strong>${kind}</strong> ${esc(t.apiVersion)}<div class="muted" style="font-size:12px;">${esc(t.productName)}</div></td>
         <td>${apiBadge}</td>
-        <td>${t.hostCount} host / ${t.vmCount} VM</td>
+        <td><span class="nowrap">${t.hostCount} host / ${t.vmCount} VM</span></td>
         <td>${statusBadge}</td>
-        <td>${formatTime(t.lastSyncedUtc)}</td>
-        <td class="right">
+        <td><span class="nowrap" title="${esc(formatTimeFull(t.lastSyncedUtc))}">${formatTime(t.lastSyncedUtc)}</span></td>
+        <td class="right"><div class="action-row">
           <button class="btn btn-secondary btn-sm" onclick="syncTarget('${t.id}')">Sync</button>
           <button class="btn btn-secondary btn-sm" onclick="openEditTarget('${t.id}')">Düzəliş</button>
           <button class="btn btn-danger btn-sm" onclick="deleteTarget('${t.id}', '${esc(t.name)}')">Sil</button>
-        </td>
+        </div></td>
       </tr>
     `;
   }).join("");
@@ -327,10 +335,10 @@ function renderVmRow(vm, idx, hostMap) {
         </div>
         <div class="vm-sub">${formatOsTag(vm.guestOs)} <span>${esc(vm.guestOs || "Guest OS məlum deyil")}</span></div>
       </td>
-      <td>${pwrLabel} ${cbtBadge}${snapBadge}</td>
+      <td><div class="status-stack">${pwrLabel}${cbtBadge}${snapBadge}</div></td>
       <td>
-        <div><strong>${esc(vm.targetName)}</strong></div>
-        <div class="muted" style="font-size:11px;">${esc(hostName || "-")}</div>
+        <div class="cell-title">${esc(vm.targetName)}</div>
+        <div class="cell-sub" title="${esc(hostName || "-")}">${esc(hostName || "-")}</div>
       </td>
       <td>
         <div class="mini-bar-wrap">
@@ -341,10 +349,10 @@ function renderVmRow(vm, idx, hostMap) {
           <div class="mini-bar"><div class="mini-bar-fill" style="width:${ratio}%"></div></div>
         </div>
       </td>
-      <td class="right">
+      <td class="right"><div class="action-row">
         <button class="btn btn-secondary btn-sm" onclick="openVmDetails(${idx})">Disklər</button>
         <button class="btn btn-primary btn-sm" onclick="openBackupModal(${idx})">Backup Al</button>
-      </td>
+      </div></td>
     </tr>
   `;
 }
@@ -521,16 +529,16 @@ function renderCloudTargets() {
     return `
       <tr>
         <td><strong>${esc(c.name)}</strong></td>
-        <td>${esc(c.repositoryName)}</td>
-        <td><span class="badge badge-muted">${esc(c.provider)}</span> <code>${esc(c.summary)}</code></td>
+        <td><span class="nowrap">${esc(c.repositoryName)}</span></td>
+        <td><span class="badge badge-muted">${esc(c.provider)}</span> <code class="code-wrap">${esc(c.summary)}</code></td>
         <td style="font-size:12px;">${statsTxt}</td>
         <td>${st}</td>
-        <td>${formatTime(c.lastSyncUtc)}</td>
-        <td class="right">
+        <td><span class="nowrap" title="${esc(formatTimeFull(c.lastSyncUtc))}">${formatTime(c.lastSyncUtc)}</span></td>
+        <td class="right"><div class="action-row">
           <button class="btn btn-primary btn-sm" onclick="syncCloudTarget('${c.id}')">İndi Kopyala</button>
           <button class="btn btn-secondary btn-sm" onclick="openCloudPull('${c.id}')">Pull Et</button>
           <button class="btn btn-danger btn-sm" onclick="deleteCloudTarget('${c.id}', '${esc(c.name)}')">Sil</button>
-        </td>
+        </div></td>
       </tr>
     `;
   }).join("");
@@ -600,18 +608,18 @@ function renderAgents() {
     const vols = (a.volumes || []).map((v) => `${v.path} (${formatBytes(v.free_bytes)} boş)`).join(", ");
     return `
       <tr>
-        <td><strong>${esc(a.name)}</strong><div class="muted" style="font-size:12px;">${esc(a.hostname || "-")}</div></td>
-        <td><code>${esc(a.baseUrl)}</code>${a.lastError ? `<div class="muted" style="color:var(--err-text);font-size:12px;">${esc(a.lastError)}</div>` : ""}</td>
-        <td>${esc(a.osArch || "-")} <span class="badge badge-muted">${esc(a.snapshotTech || "Direct")}</span></td>
-        <td style="font-size:12px;">${esc(vols || "-")}</td>
+        <td><strong>${esc(a.name)}</strong><div class="cell-sub" title="${esc(a.hostname || "-")}">${esc(a.hostname || "-")}</div></td>
+        <td><code>${esc(a.baseUrl)}</code>${a.lastError ? `<div class="cell-sub" style="color:var(--err-text);" title="${esc(a.lastError)}">${esc(a.lastError)}</div>` : ""}</td>
+        <td><div class="status-stack"><span class="nowrap">${esc(a.osArch || "-")}</span> <span class="badge badge-muted">${esc(a.snapshotTech || "Direct")}</span></div></td>
+        <td style="font-size:12px;"><div class="cell-sub" title="${esc(vols || "-")}">${esc(vols || "-")}</div></td>
         <td>${st}</td>
-        <td class="right">
+        <td class="right"><div class="action-row">
           <button class="btn btn-primary btn-sm" onclick="openAgentBackupModal(${idx})">Backup Al</button>
           <button class="btn btn-secondary btn-sm" onclick="openRestoreForAgent(${idx})">Restore</button>
           <button class="btn btn-secondary btn-sm" onclick="openPitrModal(${idx})">DB PITR</button>
           <button class="btn btn-secondary btn-sm" onclick="testAgent('${a.id}')">Test</button>
           <button class="btn btn-danger btn-sm" onclick="deleteAgent('${a.id}', '${esc(a.name)}')">Sil</button>
-        </td>
+        </div></td>
       </tr>
     `;
   }).join("");
@@ -737,19 +745,19 @@ function renderSchedules() {
     const syncBadge = s.autoCloudSync ? `<span class="badge badge-ok" title="Backup sonrası Bulud/Disk Sync">Auto-Sync</span>` : "";
     return `
       <tr>
-        <td><strong>${esc(s.name)}</strong> ${kindBadge}</td>
-        <td>${esc(s.vmName)} <div class="muted" style="font-size:11px;">${esc(s.targetName)}</div></td>
-        <td>${esc(s.repositoryName)} <span class="badge badge-muted">${esc(s.mode)}</span> ${syncBadge}</td>
-        <td>${schedDesc}</td>
+        <td><div class="status-stack"><strong>${esc(s.name)}</strong> ${kindBadge}</div></td>
+        <td><div class="cell-title">${esc(s.vmName)}</div><div class="cell-sub" title="${esc(s.targetName)}">${esc(s.targetName)}</div></td>
+        <td><div class="status-stack"><span class="nowrap">${esc(s.repositoryName)}</span> <span class="badge badge-muted">${esc(s.mode)}</span> ${syncBadge}</div></td>
+        <td><span class="nowrap">${schedDesc}</span></td>
         <td><code>L:${s.keepLast} D:${s.keepDaily} W:${s.keepWeekly} M:${s.keepMonthly}</code></td>
-        <td>${formatTime(s.nextRunUtc)}</td>
+        <td><span class="nowrap" title="${esc(formatTimeFull(s.nextRunUtc))}">${formatTime(s.nextRunUtc)}</span></td>
         <td>${badge}</td>
-        <td class="right">
+        <td class="right"><div class="action-row">
           <button class="btn btn-primary btn-sm" onclick="runScheduleNow('${s.id}')">İndi İşlət</button>
           <button class="btn btn-secondary btn-sm" onclick="openEditSchedule('${s.id}')">Düzəlt</button>
           <button class="btn btn-secondary btn-sm" onclick="toggleSchedule('${s.id}')">${s.enabled ? "Dayandır" : "Aktiv Et"}</button>
           <button class="btn btn-danger btn-sm" onclick="deleteSchedule('${s.id}', '${esc(s.name)}')">Sil</button>
-        </td>
+        </div></td>
       </tr>
     `;
   }).join("");
@@ -781,10 +789,10 @@ function renderJobs() {
       `;
     } else if (j.status === "Succeeded") {
       middleHtml = isRestore
-        ? `<strong>${j.rawBytes > 0 ? formatBytes(j.rawBytes) : "Tamamlandı"}</strong> bərpa olundu <div class="muted" style="font-size:11px;">${j.storedBytes || 1} disk • MoRef: ${esc(j.vmMoRef || "-")}</div>`
+        ? `<div class="nowrap"><strong>${j.rawBytes > 0 ? formatBytes(j.rawBytes) : "Tamamlandı"}</strong> bərpa</div><div class="cell-sub" title="${esc(j.vmMoRef || "-")}">${j.storedBytes || 1} disk • ${esc(j.vmMoRef || "-")}</div>`
         : isDeploy
-        ? `<strong>Agent quraşdırıldı</strong> <div class="muted" style="font-size:11px;">${j.rawBytes > 0 ? formatBytes(j.rawBytes) + " • " : ""}Servis: ${esc(j.backupId || "DXVaultAgent")}</div>`
-        : `${formatBytes(j.rawBytes)} &rarr; <strong>${formatBytes(j.storedBytes)}</strong> <div class="muted" style="font-size:11px;">${j.uniqueChunks} unique / ${j.dedupedChunks} dedup</div>`;
+        ? `<div class="nowrap"><strong>Agent quraşdırıldı</strong></div><div class="cell-sub">${j.rawBytes > 0 ? formatBytes(j.rawBytes) + " • " : ""}${esc(j.backupId || "DXVaultAgent")}</div>`
+        : `<div class="nowrap">${formatBytes(j.rawBytes)} &rarr; <strong>${formatBytes(j.storedBytes)}</strong></div><div class="cell-sub">${j.uniqueChunks} unique / ${j.dedupedChunks} dedup</div>`;
     } else {
       middleHtml = j.errorMessage ? `<span style="color:var(--err-text);font-size:12px;">${esc(j.errorMessage)}</span>` : "-";
     }
@@ -818,21 +826,30 @@ function renderJobs() {
       : j.backupType === "full"
       ? `<span class="badge badge-muted" style="margin-left:4px;">Full</span>`
       : "";
-    const flowText = isRestore
-      ? `${esc(j.repositoryName)} &rarr; ${esc(j.targetName)}`
+    const flowHtml = isRestore
+      ? `<div class="nowrap">${esc(j.repositoryName)}</div><div class="cell-sub" title="${esc(j.targetName)}">&rarr; ${esc(j.targetName)}</div>`
       : isDeploy
-      ? `${esc(j.targetName)} (${esc(j.repositoryName)})`
-      : `${esc(j.targetName)} &rarr; ${esc(j.repositoryName)}`;
+      ? `<div class="nowrap">${esc(j.targetName)}</div><div class="cell-sub" title="${esc(j.repositoryName)}">${esc(j.repositoryName)}</div>`
+      : `<div class="nowrap">${esc(j.targetName)}</div><div class="cell-sub" title="${esc(j.repositoryName)}">&rarr; ${esc(j.repositoryName)}</div>`;
+
+    const isAgentJob = (j.targetId || "").startsWith("agent:");
+    let vmTitle = j.vmName || "";
+    let vmDetail = j.vmMoRef ? `(${j.vmMoRef})` : "";
+    if (isAgentJob && vmTitle.includes(" (")) {
+      const cut = vmTitle.indexOf(" (");
+      vmDetail = vmTitle.slice(cut + 2, vmTitle.endsWith(")") ? -1 : undefined);
+      vmTitle = vmTitle.slice(0, cut);
+    }
 
     return `
       <tr>
-        <td><strong>${esc(j.vmName)}</strong> <span class="muted">(${esc(j.vmMoRef)})</span></td>
-        <td>${flowText}</td>
-        <td>${st}${typeBadge}</td>
+        <td><div class="cell-title">${esc(vmTitle)}</div>${vmDetail ? `<div class="cell-sub" title="${esc(vmDetail)}">${esc(vmDetail)}</div>` : ""}</td>
+        <td>${flowHtml}</td>
+        <td><div class="status-stack">${st}${typeBadge}</div></td>
         <td>${middleHtml}</td>
         <td><code>${esc(j.backupId || "-")}</code></td>
-        <td>${formatTime(j.startedUtc)}</td>
-        <td class="right">${actionsHtml}</td>
+        <td><span class="nowrap" title="${esc(formatTimeFull(j.startedUtc))}">${formatTime(j.startedUtc)}</span></td>
+        <td class="right"><div class="action-row">${actionsHtml}</div></td>
       </tr>
     `;
   }).join("");
@@ -963,12 +980,18 @@ function renderRepoBackups() {
 
     let rowsHtml = `
       <tr>
-        <td><code>${esc(b.backup_id)}</code> ${badges}</td>
-        <td><strong>${esc(b.vm_name)}</strong> <span class="muted">(${esc(b.vm_moref)})</span>${pointBtn}</td>
-        <td>${formatTime(b.created_utc)}</td>
-        <td>${disks.length}</td>
-        <td>${formatBytes(total)}</td>
-        <td class="right">${actions}</td>
+        <td><div class="status-stack"><code>${esc(b.backup_id)}</code>${badges}</div></td>
+        <td>
+          <div class="cell-title">${esc(b.vm_name)}</div>
+          <div class="status-stack" style="margin-top:4px;">
+            <span class="muted" style="font-size:11.5px;">${esc(b.vm_moref)}</span>
+            ${pointBtn}
+          </div>
+        </td>
+        <td><span class="nowrap" title="${esc(formatTimeFull(b.created_utc))}">${formatTime(b.created_utc)}</span></td>
+        <td><span class="nowrap">${disks.length}</span></td>
+        <td><span class="nowrap">${formatBytes(total)}</span></td>
+        <td class="right"><div class="action-row">${actions}</div></td>
       </tr>
     `;
 
@@ -977,12 +1000,12 @@ function renderRepoBackups() {
         const info = buildBackupBadgesAndActions(pt);
         return `
           <tr style="background: rgba(148, 163, 184, 0.06);">
-            <td style="padding-left: 24px;"><span class="muted">#${idx + 1}</span> <code>${esc(pt.backup_id)}</code> ${info.badges}</td>
+            <td style="padding-left: 20px;"><div class="status-stack"><span class="muted">#${idx + 1}</span><code>${esc(pt.backup_id)}</code>${info.badges}</div></td>
             <td class="muted">${idx === 0 ? "Ən son nöqtə" : "Əvvəlki nöqtə"}</td>
-            <td>${formatTime(pt.created_utc)}</td>
-            <td>${info.disks.length}</td>
-            <td>${formatBytes(info.total)}</td>
-            <td class="right">${info.actions}</td>
+            <td><span class="nowrap" title="${esc(formatTimeFull(pt.created_utc))}">${formatTime(pt.created_utc)}</span></td>
+            <td><span class="nowrap">${info.disks.length}</span></td>
+            <td><span class="nowrap">${formatBytes(info.total)}</span></td>
+            <td class="right"><div class="action-row">${info.actions}</div></td>
           </tr>
         `;
       }).join("");
