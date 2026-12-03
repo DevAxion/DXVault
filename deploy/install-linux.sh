@@ -85,14 +85,12 @@ ensure_go_binary() {
   local bin_path="$1"
   local pkg="$2"
   local target_os="${3:-linux}"
-  if [[ ! -f "$bin_path" ]]; then
-    if command -v go >/dev/null 2>&1; then
-      echo "Go binary yığılır ($target_os -> $bin_path)..."
-      (cd "$REPO_ROOT/proxy" && CGO_ENABLED=0 GOOS="$target_os" GOARCH=amd64 go build -o "$bin_path" "$pkg")
-    else
-      echo "XƏTA: $bin_path tapılmadı və Go compiler quraşdırılmayıb."
-      exit 1
-    fi
+  if command -v go >/dev/null 2>&1; then
+    echo "Go binary yığılır ($target_os -> $bin_path)..."
+    (cd "$REPO_ROOT/proxy" && CGO_ENABLED=0 GOOS="$target_os" GOARCH=amd64 go build -o "$bin_path" "$pkg")
+  elif [[ ! -f "$bin_path" ]]; then
+    echo "XƏTA: $bin_path tapılmadı və Go compiler quraşdırılmayıb."
+    exit 1
   fi
 }
 

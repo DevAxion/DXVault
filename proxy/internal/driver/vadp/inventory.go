@@ -2,16 +2,20 @@ package vadp
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"sort"
 	"strings"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
 	"github.com/vmware/govmomi"
+	"github.com/vmware/govmomi/session"
 	"github.com/vmware/govmomi/view"
+	"github.com/vmware/govmomi/vim25"
 	"github.com/vmware/govmomi/vim25/mo"
 	"github.com/vmware/govmomi/vim25/soap"
 	"github.com/vmware/govmomi/vim25/types"
@@ -53,10 +57,54 @@ func (d *Driver) Connect(ctx context.Context, cfg driver.ConnectionConfig) error
 
 	c, err := govmomi.NewClient(ctx, u, cfg.Insecure)
 	if err != nil {
+		if cCompat, cErr := connectLegacyTLSClient(ctx, u, cfg.Insecure); cErr == nil {
+			d.client = cCompat
+			return nil
+		}
 		return fmt.Errorf("connect vSphere API: %w", err)
 	}
 	d.client = c
 	return nil
+}
+
+// connectLegacyTLSClient retries connecting with TLS <=1.2, non-PQ curves, RSA+ECDHE ciphers,
+// and HTTP/1.1 DisableKeepAlives for older ESXi (6.0/6.5/6.7) rhttpproxy compatibility.
+func connectLegacyTLSClient(ctx context.Context, u *url.URL, insecure bool) (*govmomi.Client, error) {
+	soapClient := soap.NewClient(u, insecure)
+	if tr, ok := soapClient.Client.Transport.(*http.Transport); ok && tr != nil {
+		tr.ForceAttemptHTTP2 = false
+		tr.DisableKeepAlives = true
+		var ciphers []uint16
+		for _, cs := range tls.CipherSuites() {
+			ciphers = append(ciphers, cs.ID)
+		}
+		for _, cs := range tls.InsecureCipherSuites() {
+			ciphers = append(ciphers, cs.ID)
+		}
+		tr.TLSClientConfig = &tls.Config{
+			InsecureSkipVerify: insecure, //nolint:gosec
+			MinVersion:         tls.VersionTLS10,
+			MaxVersion:         tls.VersionTLS12,
+			CurvePreferences:   []tls.CurveID{tls.CurveP256, tls.CurveP384, tls.X25519},
+			CipherSuites:       ciphers,
+			NextProtos:         []string{"http/1.1"},
+		}
+	}
+
+	vimClient, err := vim25.NewClient(ctx, soapClient)
+	if err != nil {
+		return nil, err
+	}
+	c := &govmomi.Client{
+		Client:         vimClient,
+		SessionManager: session.NewManager(vimClient),
+	}
+	if u.User != nil {
+		if err := c.Login(ctx, u.User); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
 }
 
 // Close logs out of the active vSphere session.

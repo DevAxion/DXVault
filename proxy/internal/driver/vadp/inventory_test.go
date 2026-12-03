@@ -2,7 +2,12 @@ package vadp
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
@@ -163,4 +168,58 @@ func TestBuildVMConfigSpec(t *testing.T) {
 	if len(cfg.DeviceChange) != 2 || len(items) != 1 || items[0].DeviceId != "2000" {
 		t.Fatalf("unexpected devices/items: devs=%d items=%+v", len(cfg.DeviceChange), items)
 	}
+}
+
+func TestConnectFallsBackToLegacyESXiTLSAndCiphers(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+		if strings.Contains(body, "RetrieveServiceContent") {
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:vim25="urn:vim25">
+  <soapenv:Body>
+    <RetrieveServiceContentResponse>
+      <returnval>
+        <rootFolder type="Folder">group-d1</rootFolder>
+        <propertyCollector type="PropertyCollector">propertyCollector</propertyCollector>
+        <about><name>VMware ESXi</name><version>6.5.0</version><apiType>HostAgent</apiType><apiVersion>6.5</apiVersion></about>
+        <sessionManager type="SessionManager">SessionManager</sessionManager>
+      </returnval>
+    </RetrieveServiceContentResponse>
+  </soapenv:Body>
+</soapenv:Envelope>`)
+			return
+		}
+		if strings.Contains(body, "Login") {
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">
+  <soapenv:Body>
+    <LoginResponse><returnval><key>sess-1</key><userName>root</userName></returnval></LoginResponse>
+  </soapenv:Body>
+</soapenv:Envelope>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body><LogoutResponse/></soapenv:Body></soapenv:Envelope>`)
+	}))
+	// Force legacy RSA cipher suite rejected by modern Go defaults unless fallback kicks in.
+	srv.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		MaxVersion:   tls.VersionTLS12,
+		CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_256_GCM_SHA384},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	drv := New()
+	err := drv.Connect(context.Background(), driver.ConnectionConfig{
+		Endpoint: srv.URL + "/sdk",
+		Username: "root",
+		Password: "pw",
+		Insecure: true,
+	})
+	if err != nil {
+		t.Fatalf("expected Connect legacy TLS fallback to succeed, got: %v", err)
+	}
+	_ = drv.Close(context.Background())
 }
