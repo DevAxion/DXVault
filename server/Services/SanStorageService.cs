@@ -37,6 +37,11 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
     public static bool IsAllowedDevicePath(string? path) =>
         !string.IsNullOrWhiteSpace(path) && SafeBlockDeviceRegex().IsMatch(path.Trim());
 
+    /// <summary>Formatting wipes the LUN, so the caller must retype the exact device path.</summary>
+    public static bool IsFormatConfirmed(string devicePath, string? typedConfirmation) =>
+        !string.IsNullOrWhiteSpace(typedConfirmation) &&
+        string.Equals(devicePath.Trim(), typedConfirmation.Trim(), StringComparison.Ordinal);
+
     public async Task<SanInventoryDto> GetOverviewAsync(CancellationToken ct)
     {
         var hbas = DiscoverFcHbas();
@@ -115,6 +120,8 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
         {
             if (!req.FormatIfNeeded)
                 throw new InvalidOperationException("LUN-da fayl sistemi yoxdur; Format seçimini aktiv edin.");
+            if (!IsFormatConfirmed(devPath, req.ConfirmDevicePath))
+                throw new InvalidOperationException($"Format təsdiqlənmədi: davam etmək üçün cihaz yolunu ({devPath}) olduğu kimi yazın.");
 
             if (fsType == "xfs")
             {

@@ -47,6 +47,7 @@ builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(keysDir));
 
 builder.Services.AddSingleton<VaultDatabase>();
+builder.Services.AddSingleton<SetupGate>();
 builder.Services.AddSingleton<EmailAlertService>();
 builder.Services.AddSingleton<RepositoryLockService>();
 builder.Services.AddSingleton<LoginRateLimiter>();
@@ -68,6 +69,9 @@ var app = builder.Build();
 
 app.Services.GetRequiredService<VaultDatabase>().OnSecurityEvent +=
     app.Services.GetRequiredService<EmailAlertService>().HandleSecurityEvent;
+
+if (!app.Services.GetRequiredService<VaultDatabase>().HasAdminUser())
+    app.Services.GetRequiredService<SetupGate>().EnsureCode();
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -148,16 +152,7 @@ app.Use(async (ctx, next) =>
             }
             if (user.Role != "Admin")
             {
-                var p = ctx.Request.Path.Value ?? "";
-                bool adminOnly = p.StartsWith("/api/users", StringComparison.OrdinalIgnoreCase)
-                    || (p.StartsWith("/api/alerts/mail", StringComparison.OrdinalIgnoreCase) && !HttpMethods.IsGet(method))
-                    || (p.StartsWith("/api/security/events", StringComparison.OrdinalIgnoreCase) && HttpMethods.IsDelete(method))
-                    || (HttpMethods.IsDelete(method) && (
-                        p.StartsWith("/api/repositories", StringComparison.OrdinalIgnoreCase) ||
-                        p.StartsWith("/api/targets", StringComparison.OrdinalIgnoreCase) ||
-                        p.StartsWith("/api/schedules", StringComparison.OrdinalIgnoreCase) ||
-                        p.StartsWith("/api/nas-mounts", StringComparison.OrdinalIgnoreCase) ||
-                        p.StartsWith("/api/san", StringComparison.OrdinalIgnoreCase)));
+                bool adminOnly = AccessPolicy.RequiresAdmin(ctx.Request.Path.Value ?? "", method);
                 if (adminOnly)
                 {
                     ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -165,6 +160,13 @@ app.Use(async (ctx, next) =>
                     return;
                 }
             }
+        }
+        else
+        {
+            // First run: nothing but /api/auth and /api/health is reachable until an admin exists.
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await ctx.Response.WriteAsJsonAsync(new { error = "İlk quraşdırma tələb olunur: əvvəlcə admin hesabı yaradın.", setupRequired = true });
+            return;
         }
     }
     await next();
@@ -185,21 +187,28 @@ api.MapGet("/auth/status", (HttpContext ctx, VaultDatabase db) =>
 {
     var admin = db.GetPrimaryAdmin();
     if (admin is null)
-        return Results.Ok(new AuthStatusDto(false, true, null, false, false, "Admin"));
+        return Results.Ok(new AuthStatusDto(false, false, null, false, false, "Guest",
+            SetupCodeRequired: !SetupGate.IsLoopback(ctx.Connection.RemoteIpAddress)));
     var user = TryGetSessionUser(ctx, db, sessionProtector);
     if (user is null)
         return Results.Ok(new AuthStatusDto(true, false, null, admin.TotpEnabled, admin.DestructiveLockEnabled, "Guest"));
     return Results.Ok(new AuthStatusDto(true, true, user.Username, user.TotpEnabled, user.DestructiveLockEnabled, user.Role));
 });
 
-api.MapPost("/auth/setup", (AuthSetupRequest req, HttpContext ctx, VaultDatabase db) =>
+api.MapPost("/auth/setup", (AuthSetupRequest req, HttpContext ctx, VaultDatabase db, SetupGate gate) =>
 {
     if (db.HasAdminUser())
         return Results.Conflict(new { error = "Admin hesabı artıq konfiqurasiya edilib." });
-    if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password) || req.Password.Length < 6)
-        return Results.BadRequest(new { error = "İstifadəçi adı və minimum 6 simvollu şifrə vacibdir." });
+    if (!gate.IsSetupAllowed(ctx.Connection.RemoteIpAddress, req.SetupCode))
+    {
+        db.RecordSecurityEvent("WARN", "AUTH_SETUP_DENIED", $"Quraşdırma kodu yanlışdır: {ctx.Connection.RemoteIpAddress}");
+        return Results.Json(new { error = "Quraşdırma kodu yanlışdır. Kodu serverin logunda və ya data/setup-code.txt faylında tapın." }, statusCode: 403);
+    }
+    if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password) || req.Password.Length < 8)
+        return Results.BadRequest(new { error = "İstifadəçi adı və minimum 8 simvollu şifrə vacibdir." });
 
     var user = db.CreateAdminUser(req.Username, req.Password, req.EnableTotp, req.DestructiveLock, out var totpSecret);
+    gate.Consume();
     SetSessionCookie(ctx, user.Username, sessionProtector);
     db.RecordSecurityEvent("INFO", "AUTH_SETUP", $"Admin hesabı ({user.Username}) aktiv edildi. 2FA={user.TotpEnabled}, DestructiveLock={user.DestructiveLockEnabled}");
     var otpUri = totpSecret is null ? null : SecurityCrypto.BuildOtpAuthUri("DXVault", user.Username, totpSecret);
@@ -225,8 +234,8 @@ api.MapPut("/auth/credentials", (AuthUpdateRequest req, HttpContext ctx, VaultDa
     {
         return Results.Json(new { error = "Cari 2FA (TOTP) kodu yanlışdır." }, statusCode: 403);
     }
-    if (!string.IsNullOrWhiteSpace(req.NewPassword) && req.NewPassword.Length < 6)
-        return Results.BadRequest(new { error = "Yeni şifrə minimum 6 simvol olmalıdır." });
+    if (!string.IsNullOrWhiteSpace(req.NewPassword) && req.NewPassword.Length < 8)
+        return Results.BadRequest(new { error = "Yeni şifrə minimum 8 simvol olmalıdır." });
 
     var updated = db.UpdatePrimaryAdminCredentials(
         admin.Id,
@@ -374,8 +383,8 @@ api.MapGet("/users", (VaultDatabase db) => Results.Ok(db.ListAppUsers()));
 
 api.MapPost("/users", (AppUserCreateRequest req, VaultDatabase db) =>
 {
-    if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password) || req.Password.Length < 6)
-        return Results.BadRequest(new { error = "İstifadəçi adı və minimum 6 simvollu şifrə vacibdir." });
+    if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password) || req.Password.Length < 8)
+        return Results.BadRequest(new { error = "İstifadəçi adı və minimum 8 simvollu şifrə vacibdir." });
     try
     {
         var created = db.CreateAppUser(req, out var secret);

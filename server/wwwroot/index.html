@@ -526,8 +526,8 @@
                   <input type="text" id="secUser" value="admin" required />
                 </label>
                 <label>
-                  <span>Güclü Şifrə (min 6 simvol)</span>
-                  <input type="password" id="secPass" minlength="6" required placeholder="••••••••" />
+                  <span>Güclü Şifrə (min 8 simvol)</span>
+                  <input type="password" id="secPass" minlength="8" required placeholder="••••••••" />
                 </label>
               </div>
               <label class="checkbox">
@@ -559,8 +559,8 @@
                 </label>
               </div>
               <label>
-                <span>Yeni Şifrə (dəyişməmək üçün boş buraxın, min 6 simvol)</span>
-                <input type="password" id="suNewPass" minlength="6" placeholder="••••••••" />
+                <span>Yeni Şifrə (dəyişməmək üçün boş buraxın, min 8 simvol)</span>
+                <input type="password" id="suNewPass" minlength="8" placeholder="••••••••" />
               </label>
               <div class="grid-2">
                 <label class="checkbox">
@@ -666,8 +666,8 @@
                 <input type="text" id="uName" required placeholder="operator1" />
               </label>
               <label>
-                <span>Şifrə (min 6 simvol)</span>
-                <input type="password" id="uPass" minlength="6" required placeholder="••••••••" />
+                <span>Şifrə (min 8 simvol)</span>
+                <input type="password" id="uPass" minlength="8" required placeholder="••••••••" />
               </label>
             </div>
             <div class="grid-2" style="align-items:end;">
@@ -1743,6 +1743,51 @@
     </div>
   </div>
 
-  <script src="/app.js?v=8"></script>
+  <!-- OVERLAY: FIRST-RUN SETUP -->
+  <div id="setupOverlay" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>DXVault — İlk quraşdırma</h2>
+      </div>
+      <form id="setupForm">
+        <p class="muted" style="font-size:13px;">Konsoldan istifadə etmək üçün əvvəlcə admin hesabı yaradın. Admin yaradılana qədər API bağlıdır.</p>
+        <label>
+          <span>İstifadəçi adı</span>
+          <input type="text" id="setupUserIn" required autocomplete="username" value="admin" />
+        </label>
+        <div class="grid-2">
+          <label>
+            <span>Şifrə (min. 8 simvol)</span>
+            <input type="password" id="setupPassIn" required minlength="8" autocomplete="new-password" />
+          </label>
+          <label>
+            <span>Şifrə təkrarı</span>
+            <input type="password" id="setupPass2In" required minlength="8" autocomplete="new-password" />
+          </label>
+        </div>
+        <label id="setupCodeWrapIn" class="hidden">
+          <span>Quraşdırma kodu</span>
+          <input type="text" id="setupCodeIn" autocomplete="off" placeholder="XXXX-XXXX-XXXX" />
+          <span class="cell-sub" style="max-width:none;white-space:normal">Uzaq kompüterdən qoşulursunuz. Kodu serverin logunda və ya <code>data/setup-code.txt</code> faylında tapın.</span>
+        </label>
+        <label class="checkbox"><input type="checkbox" id="setupTotpChk" checked /> 2FA (Authenticator) aktiv et</label>
+        <label class="checkbox"><input type="checkbox" id="setupLockIn" checked /> Silmə / format əməliyyatlarında şifrə təsdiqi istə</label>
+        <div id="setupError" class="hidden" style="color:var(--err-text); font-size:13px;"></div>
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary" id="btnSetupSubmit">Admin yarat</button>
+        </div>
+      </form>
+      <div id="setupTotp" class="hidden">
+        <p style="margin:0 0 10px;">2FA aktivdir. Bu QR kodu Authenticator tətbiqi ilə skan edin. Kod yenidən göstərilməyəcək.</p>
+        <div id="setupTotpQr" style="margin-bottom:8px;background:#fff;display:inline-block;padding:8px;border-radius:8px;"></div>
+        <div class="cell-sub" style="max-width:none">Gizli açar: <code id="setupTotpSecret"></code></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-primary" id="btnSetupDone">Skan etdim, davam et</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=10"></script>
 </body>
 </html>

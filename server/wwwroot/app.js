@@ -99,6 +99,10 @@ async function api(url, options = {}) {
   });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
+  if (res.status === 403 && data?.setupRequired) {
+    showSetupGate();
+    throw new Error(data.error);
+  }
   if (res.status === 401 && !url.startsWith("/api/auth/")) {
     showLoginGate();
     throw new Error(data?.error || "Giriş tələb olunur.");
@@ -1967,6 +1971,18 @@ $("sanMountForm")?.addEventListener("submit", async (e) => {
       fsType: $("sanFsType").value,
       formatIfNeeded: $("sanFormatChk").checked,
     };
+    const lun = (state.sanOverview.luns || []).find((l) => l.devicePath === payload.devicePath);
+    if (payload.formatIfNeeded && lun && !lun.fsType) {
+      const typed = prompt(
+        `DİQQƏT: ${payload.devicePath} (${formatBytes(lun.sizeBytes)}) formatlanacaq və üzərindəki bütün data silinəcək.
+
+` +
+        `Təsdiq üçün cihaz yolunu olduğu kimi yazın:
+${payload.devicePath}`
+      );
+      if (typed === null) return;
+      payload.confirmDevicePath = typed.trim();
+    }
     const res = await api("/api/san/mount", { method: "POST", body: JSON.stringify(payload) });
     closeModal("sanMountModal");
     await refreshAll();
@@ -2661,12 +2677,73 @@ async function initConsole() {
   state.serverPlatform = health?.platform || "windows";
   state.authStatus = st;
   $("btnLogout").classList.toggle("hidden", !st.configured);
-  if (st.configured && !st.authenticated) {
+  if (!st.authConfigured) {
+    showSetupGate();
+    return;
+  }
+  if (!st.authenticated) {
     showLoginGate();
     return;
   }
   await refreshAll();
 }
+
+function showSetupGate() {
+  $("setupCodeWrapIn").classList.toggle("hidden", !state.authStatus?.setupCodeRequired);
+  $("setupCodeIn").required = !!state.authStatus?.setupCodeRequired;
+  $("setupError").classList.add("hidden");
+  $("setupForm").classList.remove("hidden");
+  $("setupTotp").classList.add("hidden");
+  $("setupOverlay").classList.remove("hidden");
+}
+
+$("setupForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const err = $("setupError");
+  err.classList.add("hidden");
+  if ($("setupPassIn").value !== $("setupPass2In").value) {
+    err.textContent = "Şifrələr eyni deyil.";
+    err.classList.remove("hidden");
+    return;
+  }
+  const btn = $("btnSetupSubmit");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/auth/setup", {
+      method: "POST",
+      body: JSON.stringify({
+        username: $("setupUserIn").value.trim(),
+        password: $("setupPassIn").value,
+        enableTotp: $("setupTotpChk").checked,
+        destructiveLock: $("setupLockIn").checked,
+        setupCode: $("setupCodeIn").value.trim() || null,
+      }),
+    });
+    state.authStatus = res.status;
+    $("setupPassIn").value = "";
+    $("setupPass2In").value = "";
+    $("btnLogout").classList.remove("hidden");
+    if (res.totpSecret) {
+      $("setupTotpQr").innerHTML = res.qrSvg || "";
+      $("setupTotpSecret").textContent = res.totpSecret;
+      $("setupForm").classList.add("hidden");
+      $("setupTotp").classList.remove("hidden");
+      return;
+    }
+    $("setupOverlay").classList.add("hidden");
+    await refreshAll();
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btnSetupDone").addEventListener("click", async () => {
+  $("setupOverlay").classList.add("hidden");
+  await refreshAll();
+});
 
 function applyTheme(theme) {
   const t = theme === "light" ? "light" : "dark";

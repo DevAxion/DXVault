@@ -538,7 +538,8 @@ public sealed record AuthStatusDto(
     string? Username,
     bool TotpEnabled,
     bool DestructiveLockEnabled,
-    string Role = "Admin"
+    string Role = "Admin",
+    bool SetupCodeRequired = false
 );
 
 public sealed record AppUserCreateRequest(
@@ -562,7 +563,8 @@ public sealed record AuthSetupRequest(
     string Username,
     string Password,
     bool EnableTotp = true,
-    bool DestructiveLock = true
+    bool DestructiveLock = true,
+    string? SetupCode = null
 );
 
 public sealed record AuthLoginRequest(
@@ -785,7 +787,8 @@ public sealed record SanMountRequest(
     string Name,
     string DevicePath,
     string FsType = "xfs",
-    bool FormatIfNeeded = true
+    bool FormatIfNeeded = true,
+    string? ConfirmDevicePath = null
 );
 
 
