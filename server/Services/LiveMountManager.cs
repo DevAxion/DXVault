@@ -19,10 +19,7 @@ public sealed class LiveMountManager : IDisposable
 
     public LiveMountManager(IConfiguration configuration, IHostEnvironment env)
     {
-        var configured = configuration["DXVault:ProxyBinaryPath"] ?? "../proxy/bin/dxvault-proxy.exe";
-        _proxyBinaryPath = Path.IsPathRooted(configured) && File.Exists(configured)
-            ? configured
-            : Path.GetFullPath(Path.Combine(env.ContentRootPath, configured));
+        _proxyBinaryPath = PlatformHelper.ResolveProxyPath(configuration["DXVault:ProxyBinaryPath"], env.ContentRootPath);
     }
 
     public List<LiveMountDto> ListMounts()

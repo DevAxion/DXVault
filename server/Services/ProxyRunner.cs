@@ -49,9 +49,7 @@ public sealed class LocalCliProxyRunner : IProxyRunner
     {
         _logger = logger;
         _syncTimeoutSeconds = int.TryParse(configuration["DXVault:SyncTimeoutSeconds"], out var sec) && sec > 0 ? sec : 45;
-
-        var configured = configuration["DXVault:ProxyBinaryPath"] ?? "../proxy/bin/dxvault-proxy.exe";
-        _proxyBinaryPath = ResolveProxyPath(configured, env.ContentRootPath);
+        _proxyBinaryPath = PlatformHelper.ResolveProxyPath(configuration["DXVault:ProxyBinaryPath"], env.ContentRootPath);
     }
 
     public async Task<ProxyInventoryReport> FetchInventoryAsync(TargetSecretRecord target, CancellationToken ct)
@@ -449,19 +447,6 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         }
 
         return (stdout, stderr);
-    }
-
-    private static string ResolveProxyPath(string configured, string contentRoot)
-    {
-        if (Path.IsPathRooted(configured) && File.Exists(configured)) return configured;
-
-        var fromContentRoot = Path.GetFullPath(Path.Combine(contentRoot, configured));
-        if (File.Exists(fromContentRoot)) return fromContentRoot;
-
-        var fromAppBase = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, configured));
-        if (File.Exists(fromAppBase)) return fromAppBase;
-
-        return fromContentRoot;
     }
 
     private static string ExtractConciseError(string logs, int exitCode)

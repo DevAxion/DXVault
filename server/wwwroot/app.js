@@ -10,6 +10,7 @@ const state = {
   agents: [],
   cloudTargets: [],
   liveMounts: [],
+  serverPlatform: "windows",
   security: null,
   mailSettings: null,
   users: [],
@@ -442,7 +443,7 @@ window.syncCloudTarget = async (id) => {
 
 window.openCloudPull = (id) => {
   $("cpTargetId").value = id;
-  $("cpLocalDir").value = "D:\\DXVaultPulledRepo";
+  $("cpLocalDir").value = state.serverPlatform === "linux" ? "/var/lib/dxvault/pulled-repo" : "D:\\DXVaultPulledRepo";
   $("cloudPullModal").classList.remove("hidden");
 };
 
@@ -558,7 +559,9 @@ window.openAgentRestoreModal = (backupId, vmName) => {
   $("arAgentId").innerHTML = state.agents
     .map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.baseUrl)})</option>`)
     .join("");
-  $("arOutDir").value = `C:\\DXVaultRestore\\${backupId}`;
+  const firstAgent = state.agents[0];
+  const isLinAgent = (firstAgent?.osArch || "").toLowerCase().includes("linux");
+  $("arOutDir").value = isLinAgent ? `/var/lib/dxvault/restore/${backupId}` : `C:\\DXVaultRestore\\${backupId}`;
   $("agentRestoreModal").classList.remove("hidden");
 };
 
@@ -941,7 +944,7 @@ window.openRestoreModal = (backupId, vmName) => {
   $("resRepoId").value = repoId;
   $("resBackupId").value = backupId;
   $("resInfo").textContent = `VM: ${vmName} | Backup: ${backupId}`;
-  $("resOutDir").value = `D:\\DXVaultRestore\\${backupId}`;
+  $("resOutDir").value = state.serverPlatform === "linux" ? `/var/lib/dxvault/restore/${backupId}` : `D:\\DXVaultRestore\\${backupId}`;
   $("restoreModal").classList.remove("hidden");
 };
 
@@ -1899,7 +1902,11 @@ $("btnLogout").addEventListener("click", async () => {
 });
 
 async function initConsole() {
-  const st = await api("/api/auth/status");
+  const [st, health] = await Promise.all([
+    api("/api/auth/status"),
+    api("/api/health").catch(() => ({ platform: "windows" })),
+  ]);
+  state.serverPlatform = health?.platform || "windows";
   state.authStatus = st;
   $("btnLogout").classList.toggle("hidden", !st.configured);
   if (st.configured && !st.authenticated) {

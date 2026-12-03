@@ -147,6 +147,34 @@ public sealed class VaultDatabaseAndSecurityTests : IDisposable
         Assert.Equal("vm-01", captured.VmName);
     }
 
+    [Fact]
+    public void PlatformHelper_ResolvesLinuxAndWindowsProxyAndFiltersVirtualMounts()
+    {
+        // Linux should ignore legacy .exe placeholder and resolve -linux binary cleanly
+        var resolvedLin = PlatformHelper.ResolveProxyPath(
+            "../proxy/bin/dxvault-proxy.exe",
+            "/srv/dxvault/server",
+            forceWindows: false,
+            fileExists: p => p.Replace('\\', '/').EndsWith("/proxy/bin/dxvault-proxy-linux", StringComparison.Ordinal));
+        Assert.EndsWith("dxvault-proxy-linux", resolvedLin.Replace('\\', '/'));
+
+        // Explicit Linux override works directly
+        var explicitLin = PlatformHelper.ResolveProxyPath(
+            "/opt/dxvault/bin/dxvault-proxy",
+            "/srv/dxvault/server",
+            forceWindows: false,
+            fileExists: p => p.Replace('\\', '/') == "/opt/dxvault/bin/dxvault-proxy");
+        Assert.Equal("/opt/dxvault/bin/dxvault-proxy", explicitLin.Replace('\\', '/'));
+
+        // Virtual Linux mounts filtered out, real data mounts preserved
+        Assert.False(PlatformHelper.ShouldIncludeStorageDrive("/run/user/1000", "tmpfs", DriveType.Fixed, forceWindows: false));
+        Assert.False(PlatformHelper.ShouldIncludeStorageDrive("/snap/core22/1", "squashfs", DriveType.Fixed, forceWindows: false));
+        Assert.True(PlatformHelper.ShouldIncludeStorageDrive("/mnt/backups", "ext4", DriveType.Fixed, forceWindows: false));
+
+        Assert.Equal("/var/lib/dxvault/repo", PlatformHelper.SuggestRepoPath("/", forceWindows: false));
+        Assert.Equal("/mnt/backups/dxvault-repo", PlatformHelper.SuggestRepoPath("/mnt/backups", forceWindows: false));
+    }
+
     private static string ComputeCurrentTotp(string base32)
     {
         const string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

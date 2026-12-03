@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DXVault.Server.Models;
 using DXVault.Server.Services;
@@ -9,12 +10,28 @@ var builder = WebApplication.CreateBuilder(args);
 
 var tlsPfxPath = builder.Configuration["DXVault:TlsPfxPath"];
 var tlsPfxPassword = builder.Configuration["DXVault:TlsPfxPassword"];
+var tlsCertPath = builder.Configuration["DXVault:TlsCertPath"];
+var tlsKeyPath = builder.Configuration["DXVault:TlsKeyPath"];
+var httpsPort = int.TryParse(builder.Configuration["DXVault:HttpsPort"], out var hp) && hp > 0 ? hp : 5443;
+
 if (!string.IsNullOrWhiteSpace(tlsPfxPath) && File.Exists(tlsPfxPath))
 {
-    var httpsPort = int.TryParse(builder.Configuration["DXVault:HttpsPort"], out var hp) && hp > 0 ? hp : 5443;
     builder.WebHost.ConfigureKestrel(k =>
     {
         k.ListenAnyIP(httpsPort, lo => lo.UseHttps(tlsPfxPath, tlsPfxPassword));
+    });
+}
+else if (!string.IsNullOrWhiteSpace(tlsCertPath) && File.Exists(tlsCertPath) &&
+         !string.IsNullOrWhiteSpace(tlsKeyPath) && File.Exists(tlsKeyPath))
+{
+    var pemCert = X509Certificate2.CreateFromPemFile(tlsCertPath, tlsKeyPath);
+    // Ephemeral/PKCS12 reload ensures Schannel/OpenSSL compatibility across Windows and Linux Kestrel.
+    var serverCert = OperatingSystem.IsWindows()
+        ? X509CertificateLoader.LoadPkcs12(pemCert.Export(X509ContentType.Pkcs12), null)
+        : pemCert;
+    builder.WebHost.ConfigureKestrel(k =>
+    {
+        k.ListenAnyIP(httpsPort, lo => lo.UseHttps(serverCert));
     });
 }
 
@@ -147,7 +164,12 @@ app.Use(async (ctx, next) =>
 
 var api = app.MapGroup("/api");
 
-api.MapGet("/health", () => Results.Ok(new { status = "ok", service = "dxvault-server" }));
+api.MapGet("/health", () => Results.Ok(new
+{
+    status = "ok",
+    service = "dxvault-server",
+    platform = OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsLinux() ? "linux" : "other"
+}));
 
 // === Auth, 2FA & Ransomware Security ===
 
@@ -811,9 +833,9 @@ api.MapGet("/storage/disks", () =>
     {
         try
         {
-            if (!d.IsReady || d.DriveType is not (DriveType.Fixed or DriveType.Network))
+            if (!d.IsReady || !PlatformHelper.ShouldIncludeStorageDrive(d.Name, d.DriveFormat, d.DriveType))
                 continue;
-            var suggested = Path.Combine(d.RootDirectory.FullName, "DXVaultRepo");
+            var suggested = PlatformHelper.SuggestRepoPath(d.RootDirectory.FullName);
             list.Add(new StorageDiskDto(
                 Name: d.Name,
                 Label: string.IsNullOrWhiteSpace(d.VolumeLabel) ? d.DriveType.ToString() : d.VolumeLabel,
