@@ -477,6 +477,8 @@ api.MapGet("/targets/{id}/resources", async (string id, VaultDatabase db, IProxy
     }
 });
 
+var restoreJobs = new ConcurrentDictionary<string, DirectRestoreJobState>();
+
 api.MapPost("/restore-esxi", async (RestoreToEsxiRequest req, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.BackupId) ||
@@ -501,6 +503,55 @@ api.MapPost("/restore-esxi", async (RestoreToEsxiRequest req, VaultDatabase db, 
         return Results.BadRequest(new { error = ex.Message });
     }
 });
+
+api.MapPost("/restore-esxi/start", (RestoreToEsxiRequest req, VaultDatabase db, IProxyRunner proxy, ILoggerFactory lf) =>
+{
+    if (string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.BackupId) ||
+        string.IsNullOrWhiteSpace(req.TargetId) || string.IsNullOrWhiteSpace(req.VmName) ||
+        string.IsNullOrWhiteSpace(req.DatastoreName))
+    {
+        return Results.BadRequest(new { error = "Repository, BackupId, Target, VM adı və Datastore vacibdir." });
+    }
+
+    var repo = db.GetRepositorySecret(req.RepositoryId);
+    if (repo is null) return Results.NotFound(new { error = "Repository tapılmadı." });
+    var target = db.GetTargetSecret(req.TargetId);
+    if (target is null) return Results.NotFound(new { error = "Target tapılmadı." });
+
+    var jobId = Guid.NewGuid().ToString("N")[..12];
+    var state = new DirectRestoreJobState(jobId);
+    restoreJobs[jobId] = state;
+    var logger = lf.CreateLogger("DirectRestore");
+
+    _ = Task.Run(async () =>
+    {
+        try
+        {
+            var res = await proxy.RestoreToEsxiAsync(
+                target,
+                repo.Path,
+                repo.PlainPassphrase,
+                req,
+                CancellationToken.None,
+                prog => state.UpdateProgress(prog),
+                line => state.AppendLog(line));
+            state.CompleteSuccess(res);
+            logger.LogInformation("Direct restore {JobId} succeeded: vm={VmName} moref={MoRef}", jobId, res.VmName, res.VmMoRef);
+        }
+        catch (Exception ex)
+        {
+            state.CompleteError(ex.Message);
+            logger.LogWarning(ex, "Direct restore {JobId} failed: {Message}", jobId, ex.Message);
+        }
+    });
+
+    return Results.Accepted($"/api/restore-esxi/{jobId}", state.Snapshot());
+});
+
+api.MapGet("/restore-esxi/{jobId}", (string jobId) =>
+    restoreJobs.TryGetValue(jobId, out var state)
+        ? Results.Ok(state.Snapshot())
+        : Results.NotFound(new { error = "Restore tapşırığı tapılmadı." }));
 
 api.MapGet("/hosts", (string? targetId, VaultDatabase db) => Results.Ok(db.ListHosts(targetId)));
 
@@ -1248,3 +1299,75 @@ api.MapPost("/restore", async (RestoreRequest req, VaultDatabase db, IProxyRunne
 });
 
 app.Run();
+
+sealed class DirectRestoreJobState(string jobId)
+{
+    private readonly Lock _lock = new();
+    private readonly List<string> _logs = [];
+    private string _status = "Running";
+    private double _percent;
+    private long _bytesProcessed;
+    private long _totalBytes;
+    private double _speedMbS;
+    private DirectRestoreResult? _result;
+    private string? _error;
+
+    public void UpdateProgress(ProxyProgressUpdate p)
+    {
+        lock (_lock)
+        {
+            _percent = p.Percent;
+            _bytesProcessed = p.BytesProcessed;
+            _totalBytes = p.TotalBytes;
+            _speedMbS = p.SpeedMbS;
+        }
+    }
+
+    public void AppendLog(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return;
+        lock (_lock)
+        {
+            _logs.Add(line);
+            if (_logs.Count > 50) _logs.RemoveAt(0);
+        }
+    }
+
+    public void CompleteSuccess(DirectRestoreResult result)
+    {
+        lock (_lock)
+        {
+            _status = "Succeeded";
+            _percent = 100;
+            _result = result;
+        }
+    }
+
+    public void CompleteError(string error)
+    {
+        lock (_lock)
+        {
+            _status = "Failed";
+            _error = error;
+        }
+    }
+
+    public object Snapshot()
+    {
+        lock (_lock)
+        {
+            return new
+            {
+                jobId,
+                status = _status,
+                percent = Math.Round(_percent, 1),
+                bytesProcessed = _bytesProcessed,
+                totalBytes = _totalBytes,
+                speedMbS = Math.Round(_speedMbS, 1),
+                logTail = string.Join("\n", _logs),
+                result = _result,
+                error = _error
+            };
+        }
+    }
+}

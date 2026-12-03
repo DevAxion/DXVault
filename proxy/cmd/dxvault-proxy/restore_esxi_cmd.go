@@ -109,6 +109,7 @@ func runRestoreESXi(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
+	startedAt := time.Now()
 	res, err := restoreHypervisorByDriver(ctx, *drvFlag, *sshPort, driver.ConnectionConfig{
 		Endpoint: *endpoint,
 		Username: *user,
@@ -122,6 +123,26 @@ func runRestoreESXi(args []string) error {
 		MemoryMB:      *memMB,
 		GuestID:       *guestID,
 		PowerOn:       *powerOn,
+		OnProgress: func(diskIdx int, label string, doneBytes, totalBytes int64) {
+			elapsed := time.Since(startedAt).Seconds()
+			var speed float64
+			if elapsed > 0.1 {
+				speed = float64(doneBytes) / (1024 * 1024) / elapsed
+			}
+			var pct float64
+			if totalBytes > 0 {
+				pct = min(float64(doneBytes)/float64(totalBytes)*100.0, 100.0)
+			}
+			line, _ := json.Marshal(progressPayload{
+				DiskIndex:      diskIdx,
+				DiskLabel:      label,
+				BytesProcessed: doneBytes,
+				TotalBytes:     totalBytes,
+				Percent:        pct,
+				SpeedMBs:       speed,
+			})
+			fmt.Fprintf(os.Stderr, "PROGRESS %s\n", line)
+		},
 	})
 	if err != nil {
 		return err

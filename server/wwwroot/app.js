@@ -1380,7 +1380,7 @@ $("restoreEsxiForm").addEventListener("submit", async (e) => {
   statusEl.style.color = "";
   statusEl.textContent = "VM yaradılır və disklər yüklənir (böyük disklərdə bir neçə dəqiqə çəkə bilər)...";
   try {
-    showToast("VM ESXi-yə yaradılır və disklər yüklənir (bu bir az vaxt apara bilər)...");
+    showToast("VM ESXi/vCenter-ə bərpa edilir...");
     const payload = {
       repositoryId: $("reRepoId").value,
       backupId: $("reBackupId").value,
@@ -1392,14 +1392,32 @@ $("restoreEsxiForm").addEventListener("submit", async (e) => {
       memoryMb: parseInt($("reMem").value, 10) || 4096,
       powerOn: $("rePowerOn").checked,
     };
-    const res = await api("/api/restore-esxi", { method: "POST", body: JSON.stringify(payload) });
-    closeModal("restoreEsxiModal");
-    showToast(`VM "${res.vm_name}" (${res.vm_moref}) ESXi datastore "${res.datastore_name}" üzərinə bərpa olundu!`, "ok");
+    const started = await api("/api/restore-esxi/start", { method: "POST", body: JSON.stringify(payload) });
+    while (true) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const job = await api(`/api/restore-esxi/${started.jobId}`);
+      const progText = job.totalBytes > 0
+        ? `${job.percent}% (${formatBytes(job.bytesProcessed)} / ${formatBytes(job.totalBytes)} • ${job.speedMbS} MB/s)`
+        : "Hazırlanır...";
+      const tail = job.logTail ? `\n${job.logTail}` : "";
+      if (job.status === "Succeeded") {
+        const res = job.result;
+        closeModal("restoreEsxiModal");
+        showToast(`VM "${res.vm_name}" (${res.vm_moref}) datastore "${res.datastore_name}" üzərinə bərpa olundu!`, "ok");
+        break;
+      }
+      if (job.status === "Failed") {
+        throw new Error(`${job.error || "Restore xətası"}${tail}`);
+      }
+      statusEl.style.whiteSpace = "pre-wrap";
+      statusEl.textContent = `Yüklənir: ${progText}${tail}`;
+    }
   } catch (err) {
     statusEl.classList.remove("hidden");
+    statusEl.style.whiteSpace = "pre-wrap";
     statusEl.style.color = "var(--err-text)";
     statusEl.textContent = `Restore xətası: ${err.message}`;
-    showToast(err.message, "err");
+    showToast(err.message.split("\n")[0], "err");
   } finally {
     btn.disabled = false;
   }

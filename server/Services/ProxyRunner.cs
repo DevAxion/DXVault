@@ -31,7 +31,14 @@ public interface IProxyRunner
     Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct);
     Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct);
     Task<ProxyTargetResources> FetchTargetResourcesAsync(TargetSecretRecord target, CancellationToken ct);
-    Task<DirectRestoreResult> RestoreToEsxiAsync(TargetSecretRecord target, string repoPath, string repoPassphrase, RestoreToEsxiRequest req, CancellationToken ct);
+    Task<DirectRestoreResult> RestoreToEsxiAsync(
+        TargetSecretRecord target,
+        string repoPath,
+        string repoPassphrase,
+        RestoreToEsxiRequest req,
+        CancellationToken ct,
+        Action<ProxyProgressUpdate>? onProgress = null,
+        Action<string>? onLog = null);
     Task<CloudSyncStatsDto> SyncCloudAsync(string repoPath, string cloudConfigJson, CancellationToken ct);
     Task<CloudSyncStatsDto> PullCloudAsync(string localDir, string cloudConfigJson, CancellationToken ct);
     Task<ProxyBackupManifest> LockBackupAsync(string repoPath, string passphrase, string backupId, int days, CancellationToken ct);
@@ -150,26 +157,7 @@ public sealed class LocalCliProxyRunner : IProxyRunner
 
         var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
         var logBuilder = new StringBuilder();
-        var stderrTask = Task.Run(async () =>
-        {
-            while (await proc.StandardError.ReadLineAsync(ct) is { } line)
-            {
-                if (line.StartsWith("PROGRESS ", StringComparison.Ordinal))
-                {
-                    var json = line["PROGRESS ".Length..];
-                    try
-                    {
-                        var prog = JsonSerializer.Deserialize<ProxyProgressUpdate>(json);
-                        if (prog is not null) onProgress(prog);
-                    }
-                    catch { /* ignore malformed progress line */ }
-                }
-                else
-                {
-                    logBuilder.AppendLine(line);
-                }
-            }
-        }, ct);
+        var stderrTask = ReadProgressAndLogsAsync(proc.StandardError, onProgress, null, logBuilder, ct);
 
         await proc.WaitForExitAsync(ct);
         await stderrTask;
@@ -267,14 +255,24 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         string repoPath,
         string repoPassphrase,
         RestoreToEsxiRequest req,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<ProxyProgressUpdate>? onProgress = null,
+        Action<string>? onLog = null)
     {
-        var env = new Dictionary<string, string>
+        if (!File.Exists(_proxyBinaryPath))
         {
-            ["DXVAULT_PASSWORD"] = target.PlainPassword,
-            ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase
+            throw new InvalidOperationException($"Go proxy binary not found at '{_proxyBinaryPath}'.");
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = _proxyBinaryPath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
         };
-        var args = new List<string>
+        foreach (var a in new[]
         {
             "restore-esxi",
             "--endpoint", target.Endpoint,
@@ -287,19 +285,85 @@ public sealed class LocalCliProxyRunner : IProxyRunner
             "--cpus", Math.Max(1, req.NumCpus).ToString(),
             "--memory-mb", Math.Max(256, req.MemoryMb).ToString(),
             "--timeout", "180m"
-        };
+        })
+        {
+            psi.ArgumentList.Add(a);
+        }
         if (!string.IsNullOrWhiteSpace(req.NetworkName))
         {
-            args.Add("--network");
-            args.Add(req.NetworkName);
+            psi.ArgumentList.Add("--network");
+            psi.ArgumentList.Add(req.NetworkName);
         }
-        if (target.InsecureTls) args.Add("--insecure");
-        if (req.PowerOn) args.Add("--power-on");
-        args.Add("--json");
+        if (target.InsecureTls) psi.ArgumentList.Add("--insecure");
+        if (req.PowerOn) psi.ArgumentList.Add("--power-on");
+        psi.ArgumentList.Add("--json");
 
-        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(185), ct);
+        psi.Environment["DXVAULT_PASSWORD"] = target.PlainPassword;
+        psi.Environment["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase;
+
+        using var proc = new Process { StartInfo = psi };
+        if (!proc.Start())
+        {
+            throw new InvalidOperationException("Failed to start dxvault-proxy process.");
+        }
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        linkedCts.CancelAfter(TimeSpan.FromMinutes(185));
+
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(linkedCts.Token);
+        var logBuilder = new StringBuilder();
+        var stderrTask = ReadProgressAndLogsAsync(proc.StandardError, onProgress, onLog, logBuilder, linkedCts.Token);
+
+        try
+        {
+            await proc.WaitForExitAsync(linkedCts.Token);
+            await stderrTask;
+        }
+        catch (OperationCanceledException)
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+            throw new TimeoutException("dxvault-proxy restore-esxi timed out after 185m.");
+        }
+
+        var stdout = await stdoutTask;
+        var logs = logBuilder.ToString().Trim();
+        if (proc.ExitCode != 0)
+        {
+            var errMsg = ExtractConciseError(logs, proc.ExitCode);
+            _logger.LogWarning("Proxy restore-esxi failed: {Error}\n{Logs}", errMsg, logs);
+            throw new ProxyCommandException(errMsg, logs);
+        }
+
         return JsonSerializer.Deserialize<DirectRestoreResult>(stdout)
             ?? throw new InvalidOperationException("Proxy returned empty direct restore JSON.");
+    }
+
+    private static async Task ReadProgressAndLogsAsync(
+        StreamReader stderr,
+        Action<ProxyProgressUpdate>? onProgress,
+        Action<string>? onLog,
+        StringBuilder logBuilder,
+        CancellationToken ct)
+    {
+        while (await stderr.ReadLineAsync(ct) is { } line)
+        {
+            if (line.StartsWith("PROGRESS ", StringComparison.Ordinal))
+            {
+                if (onProgress is null) continue;
+                var json = line["PROGRESS ".Length..];
+                try
+                {
+                    var prog = JsonSerializer.Deserialize<ProxyProgressUpdate>(json);
+                    if (prog is not null) onProgress(prog);
+                }
+                catch { /* ignore malformed progress line */ }
+            }
+            else
+            {
+                logBuilder.AppendLine(line);
+                onLog?.Invoke(line);
+            }
+        }
     }
 
     public async Task<CloudSyncStatsDto> SyncCloudAsync(string repoPath, string cloudConfigJson, CancellationToken ct)

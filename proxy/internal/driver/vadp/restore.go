@@ -46,6 +46,7 @@ type DirectRestoreSpec struct {
 	MemoryMB      int64
 	GuestID       string
 	PowerOn       bool
+	OnProgress    func(diskIdx int, label string, doneBytes, totalBytes int64)
 }
 
 // DirectRestoreResult reports the created VM MoRef and restored disks.
@@ -232,6 +233,12 @@ func (d *Driver) restoreStreamVMDKViaImport(
 	updater := lease.StartUpdater(ctx, info)
 	defer updater.Done()
 
+	var totalStream int64
+	for _, dsk := range manifest.Disks {
+		totalStream += dsk.StreamBytes
+	}
+	var uploadedBase int64
+
 	for i, dsk := range manifest.Disks {
 		fmt.Fprintf(os.Stderr, "  -> Uploading %s (%s) via HttpNfcLease...\n", dsk.Label, formatBytesSimple(dsk.StreamBytes))
 		pr, pw := io.Pipe()
@@ -242,9 +249,11 @@ func (d *Driver) restoreStreamVMDKViaImport(
 			restoreErrCh <- wErr
 		}(i)
 
-		upErr := lease.Upload(ctx, items[i], pr, soap.Upload{
+		reader := newRestoreProgressReader(pr, i, dsk.Label, uploadedBase, max(totalStream, dsk.StreamBytes), spec.OnProgress)
+		upErr := lease.Upload(ctx, items[i], reader, soap.Upload{
 			ContentLength: dsk.StreamBytes,
 		})
+		reader.Flush()
 		_ = pr.Close()
 		rErr := <-restoreErrCh
 		if upErr != nil {
@@ -255,6 +264,7 @@ func (d *Driver) restoreStreamVMDKViaImport(
 			_ = lease.Abort(context.Background(), nil)
 			return DirectRestoreResult{}, fmt.Errorf("read backup %s: %w", dsk.Label, rErr)
 		}
+		uploadedBase += dsk.StreamBytes
 	}
 
 	var leaseMO mo.HttpNfcLease
@@ -345,6 +355,12 @@ func (d *Driver) restoreRawDisksViaCreateVM(
 	}
 	defer os.RemoveAll(tmpDir)
 
+	var totalCap int64
+	for _, dsk := range manifest.Disks {
+		totalCap += dsk.CapacityBytes
+	}
+	var uploadedBase int64
+
 	fmt.Fprintf(os.Stderr, "[2/3] Reconstructing & uploading %d disk(s) to datastore...\n", len(manifest.Disks))
 	for i, dsk := range manifest.Disks {
 		tmpFlat := filepath.Join(tmpDir, fmt.Sprintf("disk-%d-flat.vmdk", i))
@@ -354,16 +370,31 @@ func (d *Driver) restoreRawDisksViaCreateVM(
 		}
 
 		fmt.Fprintf(os.Stderr, "  -> Uploading %s -> [%s] %s...\n", dsk.Label, spec.DatastoreName, createdFlatPaths[i])
-		upErr := ds.UploadFile(ctx, tmpFlat, createdFlatPaths[i], &soap.Upload{
-			Method: http.MethodPut,
+		f, openErr := os.Open(tmpFlat)
+		if openErr != nil {
+			return DirectRestoreResult{}, openErr
+		}
+		st, statErr := f.Stat()
+		if statErr != nil {
+			_ = f.Close()
+			return DirectRestoreResult{}, statErr
+		}
+		fileSize := st.Size()
+		reader := newRestoreProgressReader(f, i, dsk.Label, uploadedBase, max(totalCap, uploadedBase+fileSize), spec.OnProgress)
+		upErr := ds.Upload(ctx, reader, createdFlatPaths[i], &soap.Upload{
+			Method:        http.MethodPut,
+			ContentLength: fileSize,
 			Headers: map[string]string{
 				"Overwrite": "t",
 			},
 		})
+		reader.Flush()
+		_ = f.Close()
 		_ = os.Remove(tmpFlat)
 		if upErr != nil {
 			return DirectRestoreResult{}, fmt.Errorf("upload %s to datastore: %w", createdFlatPaths[i], upErr)
 		}
+		uploadedBase += fileSize
 	}
 
 	poweredOn := false
@@ -543,4 +574,52 @@ func isInvalidStateErr(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "not allowed in the current state") || strings.Contains(msg, "invalidstate")
+}
+
+type restoreProgressReader struct {
+	src        io.Reader
+	diskIdx    int
+	label      string
+	baseOffset int64
+	totalBytes int64
+	readBytes  int64
+	lastEmit   time.Time
+	onProgress func(diskIdx int, label string, doneBytes, totalBytes int64)
+}
+
+func newRestoreProgressReader(
+	src io.Reader,
+	diskIdx int,
+	label string,
+	baseOffset int64,
+	totalBytes int64,
+	onProgress func(diskIdx int, label string, doneBytes, totalBytes int64),
+) *restoreProgressReader {
+	return &restoreProgressReader{
+		src:        src,
+		diskIdx:    diskIdx,
+		label:      label,
+		baseOffset: baseOffset,
+		totalBytes: totalBytes,
+		lastEmit:   time.Now(),
+		onProgress: onProgress,
+	}
+}
+
+func (r *restoreProgressReader) Read(p []byte) (int, error) {
+	n, err := r.src.Read(p)
+	if n > 0 {
+		r.readBytes += int64(n)
+		if r.onProgress != nil && (time.Since(r.lastEmit) >= 2*time.Second || err == io.EOF) {
+			r.lastEmit = time.Now()
+			r.onProgress(r.diskIdx, r.label, r.baseOffset+r.readBytes, r.totalBytes)
+		}
+	}
+	return n, err
+}
+
+func (r *restoreProgressReader) Flush() {
+	if r.onProgress != nil {
+		r.onProgress(r.diskIdx, r.label, r.baseOffset+r.readBytes, r.totalBytes)
+	}
 }

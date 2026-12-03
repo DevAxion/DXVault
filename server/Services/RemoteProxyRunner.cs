@@ -51,8 +51,11 @@ public sealed class RemoteProxyClient
         string repoPath,
         string repoPassphrase,
         RestoreToEsxiRequest req,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<ProxyProgressUpdate>? onProgress = null,
+        Action<string>? onLog = null)
     {
+        onLog?.Invoke($"Uzaq proxy ({proxy.Name}) üzərindən restore göndərilir...");
         using var client = CreateHttpClient(proxy, TimeSpan.FromMinutes(180));
         var body = JsonContent(new
         {
@@ -243,10 +246,12 @@ public sealed class RoutingProxyRunner(
         string repoPath,
         string repoPassphrase,
         RestoreToEsxiRequest req,
-        CancellationToken ct) =>
+        CancellationToken ct,
+        Action<ProxyProgressUpdate>? onProgress = null,
+        Action<string>? onLog = null) =>
         ResolveRemoteProxy(target) is { } p
-            ? remote.RestoreToEsxiAsync(p, target, repoPath, repoPassphrase, req, ct)
-            : local.RestoreToEsxiAsync(target, repoPath, repoPassphrase, req, ct);
+            ? remote.RestoreToEsxiAsync(p, target, repoPath, repoPassphrase, req, ct, onProgress, onLog)
+            : local.RestoreToEsxiAsync(target, repoPath, repoPassphrase, req, ct, onProgress, onLog);
 
     public Task<CloudSyncStatsDto> SyncCloudAsync(string repoPath, string cloudConfigJson, CancellationToken ct) =>
         local.SyncCloudAsync(repoPath, cloudConfigJson, ct);
