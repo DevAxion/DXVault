@@ -172,7 +172,8 @@ function scheduleJobPollIfRunning() {
       renderJobs();
       $("navJobsCount").textContent = state.jobs.length;
       if (!state.jobs.some(isJobActive)) {
-        await loadRepoBackups();
+        await refreshAll();
+        return;
       }
       scheduleJobPollIfRunning();
     }, 1000);
@@ -609,6 +610,7 @@ function renderJobs() {
       : `<span class="badge badge-err" title="${esc(j.errorMessage)}">Failed</span>`;
 
     const isRestore = j.backupType === "restore";
+    const isDeploy = j.backupType === "deploy";
     let middleHtml = "";
     if (isJobActive(j)) {
       const pct = (j.progressPercent || 0).toFixed(1);
@@ -622,6 +624,8 @@ function renderJobs() {
     } else if (j.status === "Succeeded") {
       middleHtml = isRestore
         ? `<strong>${j.rawBytes > 0 ? formatBytes(j.rawBytes) : "Tamamlandı"}</strong> bərpa olundu <div class="muted" style="font-size:11px;">${j.storedBytes || 1} disk • MoRef: ${esc(j.vmMoRef || "-")}</div>`
+        : isDeploy
+        ? `<strong>Agent quraşdırıldı</strong> <div class="muted" style="font-size:11px;">${j.rawBytes > 0 ? formatBytes(j.rawBytes) + " • " : ""}Servis: ${esc(j.backupId || "DXVaultAgent")}</div>`
         : `${formatBytes(j.rawBytes)} &rarr; <strong>${formatBytes(j.storedBytes)}</strong> <div class="muted" style="font-size:11px;">${j.uniqueChunks} unique / ${j.dedupedChunks} dedup</div>`;
     } else {
       middleHtml = j.errorMessage ? `<span style="color:var(--err-text);font-size:12px;">${esc(j.errorMessage)}</span>` : "-";
@@ -629,10 +633,14 @@ function renderJobs() {
 
     let actionsHtml = "";
     if (j.status === "Running") {
-      const pauseBtn = isRestore
-        ? ""
-        : `<button class="btn btn-secondary btn-sm" title="Qısa fasilə üçün (snapshot açıq qalır)" onclick="controlJob('${j.id}', 'pause')">Pause</button> `;
-      actionsHtml = `${pauseBtn}<button class="btn btn-danger btn-sm" onclick="controlJob('${j.id}', 'cancel')">Ləğv Et</button>`;
+      if (isDeploy) {
+        actionsHtml = `<span class="muted" style="font-size:12px;">Quraşdırılır...</span>`;
+      } else {
+        const pauseBtn = isRestore
+          ? ""
+          : `<button class="btn btn-secondary btn-sm" title="Qısa fasilə üçün (snapshot açıq qalır)" onclick="controlJob('${j.id}', 'pause')">Pause</button> `;
+        actionsHtml = `${pauseBtn}<button class="btn btn-danger btn-sm" onclick="controlJob('${j.id}', 'cancel')">Ləğv Et</button>`;
+      }
     } else if (j.status === "Paused") {
       actionsHtml = `
         <button class="btn btn-primary btn-sm" onclick="controlJob('${j.id}', 'resume')">Davam Et</button>
@@ -645,6 +653,8 @@ function renderJobs() {
 
     const typeBadge = isRestore
       ? `<span class="badge badge-ok" style="margin-left:4px;">Restore</span>`
+      : isDeploy
+      ? `<span class="badge badge-ok" style="margin-left:4px;">Agent Deploy</span>`
       : j.backupType === "incremental"
       ? `<span class="badge badge-ok" style="margin-left:4px;">CBT Inc</span>`
       : j.backupType === "full"
@@ -652,6 +662,8 @@ function renderJobs() {
       : "";
     const flowText = isRestore
       ? `${esc(j.repositoryName)} &rarr; ${esc(j.targetName)}`
+      : isDeploy
+      ? `${esc(j.targetName)} (${esc(j.repositoryName)})`
       : `${esc(j.targetName)} &rarr; ${esc(j.repositoryName)}`;
 
     return `
@@ -1401,32 +1413,27 @@ $("agentDeployForm").addEventListener("submit", async (e) => {
   const btn = $("btnRunAgentDeploy");
   const statusEl = $("adStatus");
   btn.disabled = true;
-  statusEl.classList.remove("hidden");
-  statusEl.style.color = "";
-  statusEl.style.whiteSpace = "pre-wrap";
-  statusEl.textContent = "Hədəf VM-ə qoşulur və agent quraşdırılır...";
   try {
-    showToast("Agent hədəf VM-ə göndərilir və servis qurulur...");
-    const res = await api("/api/agents/deploy", {
-      method: "POST",
-      body: JSON.stringify({
-        name: $("adName").value.trim(),
-        host: $("adHost").value.trim(),
-        targetOs: $("adOs").value,
-        transport: $("adTransport").value,
-        remotePort: parseInt($("adRemotePort").value, 10) || 0,
-        username: $("adUser").value.trim(),
-        password: $("adPassword").value,
-        agentPort: parseInt($("adAgentPort").value, 10) || 8444,
-        authToken: $("adToken").value.trim() || null,
-        useTls: $("adTls").checked,
-      }),
-    });
+    const host = $("adHost").value.trim();
+    const payload = {
+      name: $("adName").value.trim(),
+      host,
+      targetOs: $("adOs").value,
+      transport: $("adTransport").value,
+      remotePort: parseInt($("adRemotePort").value, 10) || 0,
+      username: $("adUser").value.trim(),
+      password: $("adPassword").value,
+      agentPort: parseInt($("adAgentPort").value, 10) || 8444,
+      authToken: $("adToken").value.trim() || null,
+      useTls: $("adTls").checked,
+    };
+    await api("/api/agents/deploy/start", { method: "POST", body: JSON.stringify(payload) });
     closeModal("agentDeployModal");
     $("adPassword").value = "";
     $("adToken").value = "";
+    switchTab("jobs");
     await refreshAll();
-    showToast(`Agent deploy edildi və qoşuldu: ${res.deploy.agent_url} (${res.deploy.service_name})`, "ok");
+    showToast(`Agent Push-Deploy başladıldı: ${payload.name || host}`, "ok");
   } catch (err) {
     statusEl.classList.remove("hidden");
     statusEl.style.color = "var(--err-text)";

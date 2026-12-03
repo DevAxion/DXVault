@@ -35,6 +35,7 @@ func runDeployAgent(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
+	startedAt := time.Now()
 	spec := deploy.AgentDeploySpec{
 		TargetOS:     *targetOS,
 		Host:         *host,
@@ -46,6 +47,22 @@ func runDeployAgent(args []string) error {
 		BearerToken:  *token,
 		UseTLS:       *useTLS,
 		ServiceName:  *svcName,
+		OnProgress: func(doneBytes, totalBytes int64, percent float64) {
+			elapsed := time.Since(startedAt).Seconds()
+			var speed float64
+			if elapsed > 0.1 && doneBytes > 0 {
+				speed = float64(doneBytes) / (1024 * 1024) / elapsed
+			}
+			line, _ := json.Marshal(progressPayload{
+				DiskIndex:      0,
+				DiskLabel:      "Agent Deploy",
+				BytesProcessed: doneBytes,
+				TotalBytes:     totalBytes,
+				Percent:        percent,
+				SpeedMBs:       speed,
+			})
+			fmt.Fprintf(os.Stderr, "PROGRESS %s\n", line)
+		},
 	}
 
 	tr := strings.ToLower(strings.TrimSpace(*transport))

@@ -30,6 +30,7 @@ type AgentDeploySpec struct {
 	BearerToken   string
 	UseTLS        bool
 	ServiceName   string
+	OnProgress    func(doneBytes, totalBytes int64, percent float64)
 }
 
 // AgentDeployResult describes the deployed silent background service endpoint.
@@ -76,11 +77,12 @@ func DeployOverSSH(ctx context.Context, spec AgentDeploySpec, customRunner Runne
 
 	r := customRunner
 	if r == nil {
+		emitDeployProgress(spec.OnProgress, 0, 0, 5)
 		cl, err := dialSSH(ctx, host, sshPort, spec.Username, spec.Password)
 		if err != nil {
 			return AgentDeployResult{}, err
 		}
-		r = &sshRunner{client: cl}
+		r = &sshRunner{client: cl, onProgress: spec.OnProgress}
 		defer r.Close()
 	}
 
@@ -90,15 +92,23 @@ func DeployOverSSH(ctx context.Context, spec AgentDeploySpec, customRunner Runne
 	return deployWindowsService(ctx, r, spec, host, agentPort)
 }
 
+func emitDeployProgress(fn func(doneBytes, totalBytes int64, percent float64), done, total int64, pct float64) {
+	if fn != nil {
+		fn(done, total, pct)
+	}
+}
+
 func deployLinuxSystemd(ctx context.Context, r Runner, spec AgentDeploySpec, host string, agentPort int) (AgentDeployResult, error) {
 	svcName := strings.TrimSpace(spec.ServiceName)
 	if svcName == "" {
 		svcName = "dxvault-agent"
 	}
 	tmpBin := fmt.Sprintf("/tmp/dxvault-agent.upload.%d", time.Now().UnixNano())
+	emitDeployProgress(spec.OnProgress, 0, 0, 15)
 	if err := r.UploadFile(ctx, spec.AgentBinPath, tmpBin, false); err != nil {
 		return AgentDeployResult{}, fmt.Errorf("upload Linux agent binary: %w", err)
 	}
+	emitDeployProgress(spec.OnProgress, 0, 0, 92)
 
 	tlsFlags := ""
 	scheme := "http"
@@ -150,6 +160,7 @@ systemctl is-active %s.service
 	if err != nil {
 		return AgentDeployResult{}, fmt.Errorf("install Linux systemd agent: %w (%s)", err, strings.TrimSpace(out))
 	}
+	emitDeployProgress(spec.OnProgress, 0, 0, 100)
 
 	return AgentDeployResult{
 		Status:      "ok",
@@ -177,9 +188,11 @@ func deployWindowsService(ctx context.Context, r Runner, spec AgentDeploySpec, h
 		return AgentDeployResult{}, fmt.Errorf("create Windows agent dir: %w (%s)", err, strings.TrimSpace(out))
 	}
 
+	emitDeployProgress(spec.OnProgress, 0, 0, 15)
 	if err := r.UploadFile(ctx, spec.AgentBinPath, remoteExe, true); err != nil {
 		return AgentDeployResult{}, fmt.Errorf("upload Windows agent binary: %w", err)
 	}
+	emitDeployProgress(spec.OnProgress, 0, 0, 92)
 
 	ps := fmt.Sprintf(`
 $ErrorActionPreference = 'Stop'
@@ -191,6 +204,7 @@ New-NetFirewallRule -DisplayName "DXVault In-Guest Agent (%d)" -Direction Inboun
 	if err != nil {
 		return AgentDeployResult{}, fmt.Errorf("install Windows Service agent: %w (%s)", err, strings.TrimSpace(out))
 	}
+	emitDeployProgress(spec.OnProgress, 0, 0, 100)
 
 	return AgentDeployResult{
 		Status:      "ok",
@@ -207,7 +221,8 @@ New-NetFirewallRule -DisplayName "DXVault In-Guest Agent (%d)" -Direction Inboun
 // --- Real SSH Runner ---
 
 type sshRunner struct {
-	client *ssh.Client
+	client     *ssh.Client
+	onProgress func(doneBytes, totalBytes int64, percent float64)
 }
 
 func dialSSH(ctx context.Context, host string, port int, user, pass string) (*ssh.Client, error) {
@@ -269,20 +284,26 @@ func (s *sshRunner) UploadFile(_ context.Context, localPath, remotePath string, 
 		return err
 	}
 	defer f.Close()
+	var totalBytes int64
+	if st, statErr := f.Stat(); statErr == nil {
+		totalBytes = st.Size()
+	}
 
 	sess, err := s.client.NewSession()
 	if err != nil {
 		return err
 	}
 	defer sess.Close()
-	var stdinReader io.Reader = f
+
+	var src io.Reader = &sshUploadProgressReader{src: f, total: totalBytes, onProgress: s.onProgress}
+	var stdinReader io.Reader = src
 	var cmd string
 	if isWindows {
 		pr, pw := io.Pipe()
 		go func() {
 			buf := make([]byte, 48*1024)
 			for {
-				n, rErr := f.Read(buf)
+				n, rErr := src.Read(buf)
 				if n > 0 {
 					line := base64.StdEncoding.EncodeToString(buf[:n]) + "\n"
 					if _, wErr := io.WriteString(pw, line); wErr != nil {
@@ -316,6 +337,30 @@ func (s *sshRunner) UploadFile(_ context.Context, localPath, remotePath string, 
 }
 
 func (s *sshRunner) Close() error { return s.client.Close() }
+
+type sshUploadProgressReader struct {
+	src        io.Reader
+	done       int64
+	total      int64
+	lastEmit   time.Time
+	onProgress func(doneBytes, totalBytes int64, percent float64)
+}
+
+func (r *sshUploadProgressReader) Read(p []byte) (int, error) {
+	n, err := r.src.Read(p)
+	if n > 0 && r.onProgress != nil {
+		r.done += int64(n)
+		if time.Since(r.lastEmit) >= 500*time.Millisecond || err == io.EOF || (r.total > 0 && r.done >= r.total) {
+			r.lastEmit = time.Now()
+			pct := 15.0
+			if r.total > 0 {
+				pct = 15.0 + (float64(r.done)/float64(r.total))*75.0
+			}
+			r.onProgress(r.done, r.total, pct)
+		}
+	}
+	return n, err
+}
 
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

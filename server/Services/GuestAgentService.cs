@@ -243,7 +243,53 @@ public sealed class GuestAgentService
     }
 
     public async Task<(GuestAgentDto Agent, AgentDeployResultDto DeployResult)> DeployAgentAsync(
-        AgentDeployRequest req, CancellationToken ct)
+        AgentDeployRequest req, CancellationToken ct) =>
+        await DeployAgentCoreAsync(req, null, null, ct);
+
+    public BackupJobDto StartDeployAgentJob(AgentDeployRequest req)
+    {
+        var (targetOs, binPath) = ResolveAndValidateDeployBinary(req);
+        var agentName = string.IsNullOrWhiteSpace(req.Name) ? req.Host.Trim() : req.Name.Trim();
+        var transportLabel = $"{targetOs}/{((req.Transport ?? "auto").Trim().ToLowerInvariant())}";
+        var job = _db.CreateDeployJob(agentName, req.Host.Trim(), transportLabel);
+
+        _ = Task.Run(async () =>
+        {
+            var logs = new StringBuilder();
+            long lastBytes = 0;
+            try
+            {
+                var (agent, deploy) = await DeployAgentCoreAsync(
+                    req,
+                    prog =>
+                    {
+                        if (prog.TotalBytes > 0) lastBytes = prog.TotalBytes;
+                        else if (prog.BytesProcessed > lastBytes) lastBytes = prog.BytesProcessed;
+                        _db.UpdateBackupJobProgress(job.Id, prog.BytesProcessed, prog.TotalBytes, prog.Percent, prog.SpeedMbS);
+                    },
+                    line => logs.AppendLine(line),
+                    CancellationToken.None);
+
+                if (!string.IsNullOrWhiteSpace(deploy.Log))
+                    logs.AppendLine(deploy.Log);
+                _db.CompleteDeployJobSuccess(job.Id, agent.Id, deploy, lastBytes, logs.ToString().Trim());
+            }
+            catch (ProxyCommandException ex)
+            {
+                _logger.LogWarning("Agent deploy job {JobId} failed: {Message}", job.Id, ex.Message);
+                _db.CompleteBackupJobError(job.Id, ex.Message, ex.LogOutput);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Agent deploy job {JobId} failed", job.Id);
+                _db.CompleteBackupJobError(job.Id, ex.Message, logs.ToString().Trim());
+            }
+        });
+
+        return job;
+    }
+
+    private (string TargetOs, string BinPath) ResolveAndValidateDeployBinary(AgentDeployRequest req)
     {
         var targetOs = string.Equals(req.TargetOs?.Trim(), "windows", StringComparison.OrdinalIgnoreCase)
             ? "windows"
@@ -251,6 +297,16 @@ public sealed class GuestAgentService
         var binPath = PlatformHelper.ResolveAgentBinaryPath(targetOs, _env.ContentRootPath);
         if (!File.Exists(binPath))
             throw new InvalidOperationException($"Agent binary tapılmadı: '{binPath}'.");
+        return (targetOs, binPath);
+    }
+
+    private async Task<(GuestAgentDto Agent, AgentDeployResultDto DeployResult)> DeployAgentCoreAsync(
+        AgentDeployRequest req,
+        Action<ProxyProgressUpdate>? onProgress,
+        Action<string>? onLog,
+        CancellationToken ct)
+    {
+        var (targetOs, binPath) = ResolveAndValidateDeployBinary(req);
 
         var token = string.IsNullOrWhiteSpace(req.AuthToken)
             ? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant()
@@ -262,11 +318,14 @@ public sealed class GuestAgentService
         AgentDeployResultDto deployRes;
         if (useWinRm)
         {
+            var size = new FileInfo(binPath).Length;
+            onProgress?.Invoke(new ProxyProgressUpdate(0, "Agent Deploy", 0, size, 15, 0));
             deployRes = await DeployWindowsViaWinRmAsync(req, binPath, token, ct);
+            onProgress?.Invoke(new ProxyProgressUpdate(0, "Agent Deploy", size, size, 95, 0));
         }
         else
         {
-            deployRes = await _proxy.DeployAgentOverSshAsync(req, binPath, token, ct);
+            deployRes = await _proxy.DeployAgentOverSshAsync(req, binPath, token, ct, onProgress, onLog);
         }
 
         var agentName = string.IsNullOrWhiteSpace(req.Name) ? req.Host.Trim() : req.Name.Trim();

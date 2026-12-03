@@ -69,6 +69,7 @@ func DeployOverWinRM(ctx context.Context, spec AgentDeploySpec) (AgentDeployResu
 	client := newWinRMClient(endpoint, spec.Username, spec.Password)
 	defer client.close()
 
+	emitDeployProgress(spec.OnProgress, 0, 0, 5)
 	shellID, err := client.createShell(ctx)
 	if err != nil {
 		return AgentDeployResult{}, fmt.Errorf("WinRM %s: %w", endpoint, err)
@@ -80,14 +81,16 @@ func DeployOverWinRM(ctx context.Context, spec AgentDeploySpec) (AgentDeployResu
 	installDir := `C:\Program Files\DXVault\agent`
 	remoteExe := installDir + `\dxvault-agent.exe`
 
+	emitDeployProgress(spec.OnProgress, 0, 0, 12)
 	if out, err := client.runPS(ctx, shellID, fmt.Sprintf("New-Item -ItemType Directory -Force -Path %s | Out-Null", psQuote(installDir))); err != nil {
 		return AgentDeployResult{}, fmt.Errorf("create Windows agent dir over WinRM: %w (%s)", err, strings.TrimSpace(out))
 	}
 
-	if err := client.uploadFileChunked(ctx, shellID, spec.AgentBinPath, remoteExe); err != nil {
+	if err := client.uploadFileChunked(ctx, shellID, spec.AgentBinPath, remoteExe, spec.OnProgress); err != nil {
 		return AgentDeployResult{}, fmt.Errorf("upload Windows agent over WinRM: %w", err)
 	}
 
+	emitDeployProgress(spec.OnProgress, 0, 0, 92)
 	ps := fmt.Sprintf(`
 $ErrorActionPreference = 'Stop'
 New-NetFirewallRule -DisplayName "DXVault In-Guest Agent (%d)" -Direction Inbound -Protocol TCP -LocalPort %d -Action Allow -ErrorAction SilentlyContinue | Out-Null
@@ -98,6 +101,7 @@ New-NetFirewallRule -DisplayName "DXVault In-Guest Agent (%d)" -Direction Inboun
 	if err != nil {
 		return AgentDeployResult{}, fmt.Errorf("install Windows Service over WinRM: %w (%s)", err, strings.TrimSpace(out))
 	}
+	emitDeployProgress(spec.OnProgress, 0, 0, 100)
 
 	return AgentDeployResult{
 		Status:      "ok",
@@ -287,7 +291,11 @@ func (c *winrmClient) runCommand(ctx context.Context, shellID, command string, a
 	}
 }
 
-func (c *winrmClient) uploadFileChunked(ctx context.Context, shellID, localPath, remotePath string) error {
+func (c *winrmClient) uploadFileChunked(
+	ctx context.Context,
+	shellID, localPath, remotePath string,
+	onProgress func(doneBytes, totalBytes int64, percent float64),
+) error {
 	raw, err := os.ReadFile(localPath)
 	if err != nil {
 		return err
@@ -298,6 +306,8 @@ func (c *winrmClient) uploadFileChunked(ctx context.Context, shellID, localPath,
 
 	// Keep each SOAP envelope comfortably under WinRM's 150 KB MaxEnvelopeSize (~48 KB raw -> ~64 KB base64).
 	const chunkSize = 48 * 1024
+	total := int64(len(raw))
+	lastEmit := time.Time{}
 	for off := 0; off < len(raw); off += chunkSize {
 		end := min(off+chunkSize, len(raw))
 		b64 := base64.StdEncoding.EncodeToString(raw[off:end])
@@ -307,6 +317,14 @@ func (c *winrmClient) uploadFileChunked(ctx context.Context, shellID, localPath,
 		)
 		if out, err := c.runPS(ctx, shellID, ps); err != nil {
 			return fmt.Errorf("chunk %d/%d: %w (%s)", off, len(raw), err, out)
+		}
+		if onProgress != nil && (time.Since(lastEmit) >= 500*time.Millisecond || end == len(raw)) {
+			lastEmit = time.Now()
+			pct := 15.0
+			if total > 0 {
+				pct = 15.0 + (float64(end)/float64(total))*75.0
+			}
+			onProgress(int64(end), total, pct)
 		}
 	}
 	return nil

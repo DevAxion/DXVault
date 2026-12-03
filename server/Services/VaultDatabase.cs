@@ -1115,6 +1115,53 @@ public sealed class VaultDatabase
         cmd.ExecuteNonQuery();
     }
 
+    public BackupJobDto CreateDeployJob(string agentName, string host, string osAndTransport)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO backup_jobs (id, target_id, target_name, vm_moref, vm_name, repository_id, repository_name, status, backup_type, started_utc)
+            VALUES ($id, 'agent-deploy', $tname, 'agent-deploy', $vname, 'agent-deploy', $rname, 'Running', 'deploy', $started);
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$tname", host);
+        cmd.Parameters.AddWithValue("$vname", agentName);
+        cmd.Parameters.AddWithValue("$rname", osAndTransport);
+        cmd.Parameters.AddWithValue("$started", now);
+        cmd.ExecuteNonQuery();
+        return GetBackupJob(id)!;
+    }
+
+    public void CompleteDeployJobSuccess(string jobId, string agentId, AgentDeployResultDto res, long bytesProcessed, string? logOutput = null)
+    {
+        var finished = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE backup_jobs
+            SET status = 'Succeeded',
+                vm_moref = $aid,
+                progress_percent = 100,
+                bytes_processed = CASE WHEN $bp > 0 THEN $bp ELSE bytes_processed END,
+                total_bytes = CASE WHEN $bp > 0 THEN $bp ELSE total_bytes END,
+                raw_bytes = CASE WHEN $bp > 0 THEN $bp ELSE raw_bytes END,
+                backup_id = $svc,
+                speed_mb_s = 0,
+                log_output = $log,
+                finished_utc = $fin
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", jobId);
+        cmd.Parameters.AddWithValue("$aid", agentId);
+        cmd.Parameters.AddWithValue("$bp", bytesProcessed);
+        cmd.Parameters.AddWithValue("$svc", res.ServiceName);
+        cmd.Parameters.AddWithValue("$log", (object?)logOutput ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$fin", finished);
+        cmd.ExecuteNonQuery();
+    }
+
     public void CompleteBackupJobCancelled(string jobId, string? logOutput = null)
     {
         var finished = DateTime.UtcNow.ToString("O");

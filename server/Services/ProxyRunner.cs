@@ -44,7 +44,13 @@ public interface IProxyRunner
     Task<ProxyBackupManifest> LockBackupAsync(string repoPath, string passphrase, string backupId, int days, CancellationToken ct);
     Task<FlrListResponseDto> InspectFlrEntriesAsync(string repoPath, string passphrase, string backupId, int diskIndex, string? prefix, int limit, CancellationToken ct);
     Task StreamFlrEntryAsync(string repoPath, string passphrase, string backupId, int diskIndex, string entryPath, Stream destination, CancellationToken ct);
-    Task<AgentDeployResultDto> DeployAgentOverSshAsync(AgentDeployRequest req, string agentBinPath, string bearerToken, CancellationToken ct);
+    Task<AgentDeployResultDto> DeployAgentOverSshAsync(
+        AgentDeployRequest req,
+        string agentBinPath,
+        string bearerToken,
+        CancellationToken ct,
+        Action<ProxyProgressUpdate>? onProgress = null,
+        Action<string>? onLog = null);
 }
 
 public sealed class LocalCliProxyRunner : IProxyRunner
@@ -458,19 +464,31 @@ public sealed class LocalCliProxyRunner : IProxyRunner
     }
 
     public async Task<AgentDeployResultDto> DeployAgentOverSshAsync(
-        AgentDeployRequest req, string agentBinPath, string bearerToken, CancellationToken ct)
+        AgentDeployRequest req,
+        string agentBinPath,
+        string bearerToken,
+        CancellationToken ct,
+        Action<ProxyProgressUpdate>? onProgress = null,
+        Action<string>? onLog = null)
     {
+        if (!File.Exists(_proxyBinaryPath))
+            throw new InvalidOperationException($"Go proxy binary not found at '{_proxyBinaryPath}'.");
+
         var targetOs = req.TargetOs.Trim().ToLowerInvariant() == "windows" ? "windows" : "linux";
         var transport = string.IsNullOrWhiteSpace(req.Transport) ? "auto" : req.Transport.Trim().ToLowerInvariant();
         var defaultRemotePort = targetOs == "windows" && transport == "winrm" ? 5985 : 22;
         var sshPort = req.RemotePort > 0 ? req.RemotePort : defaultRemotePort;
         var agentPort = req.AgentPort > 0 ? req.AgentPort : 8444;
-        var env = new Dictionary<string, string>
+
+        var psi = new ProcessStartInfo
         {
-            ["DXVAULT_PASSWORD"] = req.Password ?? "",
-            ["DXVAULT_AGENT_TOKEN"] = bearerToken
+            FileName = _proxyBinaryPath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
         };
-        var args = new List<string>
+        foreach (var a in new[]
         {
             "deploy-agent",
             "--os", targetOs,
@@ -481,11 +499,48 @@ public sealed class LocalCliProxyRunner : IProxyRunner
             "--agent-bin", agentBinPath,
             "--agent-port", agentPort.ToString(),
             "--json"
-        };
+        })
+        {
+            psi.ArgumentList.Add(a);
+        }
         if (req.UseTls && targetOs == "linux")
-            args.Add("--tls");
+            psi.ArgumentList.Add("--tls");
 
-        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(4), ct);
+        psi.Environment["DXVAULT_PASSWORD"] = req.Password ?? "";
+        psi.Environment["DXVAULT_AGENT_TOKEN"] = bearerToken;
+
+        using var proc = new Process { StartInfo = psi };
+        if (!proc.Start())
+            throw new InvalidOperationException("Failed to start dxvault-proxy deploy-agent process.");
+
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        linkedCts.CancelAfter(TimeSpan.FromMinutes(4));
+
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(linkedCts.Token);
+        var logBuilder = new StringBuilder();
+        var stderrTask = ReadProgressAndLogsAsync(proc.StandardError, onProgress, onLog, logBuilder, linkedCts.Token);
+
+        try
+        {
+            await proc.WaitForExitAsync(linkedCts.Token);
+            await stderrTask;
+        }
+        catch (OperationCanceledException)
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+            if (ct.IsCancellationRequested) throw;
+            throw new TimeoutException("dxvault-proxy deploy-agent timed out after 4m.");
+        }
+
+        var stdout = await stdoutTask;
+        var logs = logBuilder.ToString().Trim();
+        if (proc.ExitCode != 0)
+        {
+            var errMsg = ExtractConciseError(logs, proc.ExitCode);
+            _logger.LogWarning("Proxy deploy-agent failed: {Error}\n{Logs}", errMsg, logs);
+            throw new ProxyCommandException(errMsg, logs);
+        }
+
         return JsonSerializer.Deserialize<AgentDeployResultDto>(stdout)
             ?? throw new InvalidOperationException("Proxy deploy-agent boş JSON qaytardı.");
     }
