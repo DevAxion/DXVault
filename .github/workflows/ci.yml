@@ -55,6 +55,9 @@ jobs:
       - name: Check Web UI JavaScript Syntax
         run: node --check server/wwwroot/app.js
 
+      - name: Run .NET xUnit Tests
+        run: dotnet test server.Tests/DXVault.Server.Tests.csproj -c Release
+
       - name: Build .NET Server (Release)
         run: dotnet build server/DXVault.Server.csproj -c Release -o artifacts/server
 

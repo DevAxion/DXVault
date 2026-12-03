@@ -932,6 +932,7 @@ api.MapGet("/enterprise/readiness", (VaultDatabase db, LiveMountManager mounts) 
         azureTargetsCount = targets.Count(t => t.ApiType == "AzureARM" || t.TargetType == "azure"),
         awsTargetsCount = targets.Count(t => t.ApiType == "AWS-EC2" || t.TargetType == "aws"),
         kvmTargetsCount = targets.Count(t => t.ApiType == "KVM-Libvirt" || t.TargetType == "kvm"),
+        hypervTargetsCount = targets.Count(t => t.ApiType == "Hyper-V" || t.TargetType == "hyperv"),
         s3ObjectLockTargetsCount = clouds.Count(c => c.Summary.Contains("[WORM:", StringComparison.OrdinalIgnoreCase)),
         agentsCount = db.ListGuestAgents().Count,
         activeLiveMountsCount = mounts.ListMounts().Count,

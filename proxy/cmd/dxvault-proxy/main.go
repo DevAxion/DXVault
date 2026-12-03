@@ -14,6 +14,7 @@ import (
 	"github.com/devaxion/dxvault/proxy/internal/driver"
 	"github.com/devaxion/dxvault/proxy/internal/driver/aws"
 	"github.com/devaxion/dxvault/proxy/internal/driver/azure"
+	"github.com/devaxion/dxvault/proxy/internal/driver/hyperv"
 	"github.com/devaxion/dxvault/proxy/internal/driver/kvm"
 	"github.com/devaxion/dxvault/proxy/internal/driver/proxmox"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
@@ -209,6 +210,14 @@ func printReport(r driver.InventoryReport) {
 }
 
 func fetchInventoryByDriver(ctx context.Context, drvFlag string, cfg driver.ConnectionConfig) (driver.InventoryReport, error) {
+	if hyperv.IsHyperVConfig(drvFlag, cfg.Endpoint, cfg.Username) {
+		drv := hyperv.New()
+		if err := drv.Connect(ctx, cfg); err != nil {
+			return driver.InventoryReport{}, err
+		}
+		defer func() { _ = drv.Close(context.Background()) }()
+		return drv.Inventory(ctx)
+	}
 	if aws.IsAWSConfig(drvFlag, cfg.Endpoint, cfg.Username) {
 		drv := aws.New()
 		if err := drv.Connect(ctx, cfg); err != nil {

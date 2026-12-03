@@ -451,7 +451,10 @@ public sealed class VaultDatabase
     private static string NormalizeTargetType(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
     {
         "proxmox" or "pve" => "proxmox",
-        "azure" or "arm" => "azure",
+        "azure" or "arm" or "az" => "azure",
+        "aws" or "ec2" or "ebs" => "aws",
+        "kvm" or "libvirt" or "qemu" => "kvm",
+        "hyperv" or "hyper-v" or "hv" => "hyperv",
         "vmware" or "vadp" => "vmware",
         _ => "auto"
     };

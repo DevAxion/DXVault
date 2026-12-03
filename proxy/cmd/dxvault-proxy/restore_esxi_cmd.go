@@ -14,6 +14,7 @@ import (
 	"github.com/devaxion/dxvault/proxy/internal/driver"
 	"github.com/devaxion/dxvault/proxy/internal/driver/aws"
 	"github.com/devaxion/dxvault/proxy/internal/driver/azure"
+	"github.com/devaxion/dxvault/proxy/internal/driver/hyperv"
 	"github.com/devaxion/dxvault/proxy/internal/driver/kvm"
 	"github.com/devaxion/dxvault/proxy/internal/driver/proxmox"
 	"github.com/devaxion/dxvault/proxy/internal/driver/vadp"
@@ -137,6 +138,14 @@ func runRestoreESXi(args []string) error {
 }
 
 func fetchResourcesByDriver(ctx context.Context, drvFlag string, cfg driver.ConnectionConfig) (vadp.TargetResources, error) {
+	if hyperv.IsHyperVConfig(drvFlag, cfg.Endpoint, cfg.Username) {
+		drv := hyperv.New()
+		if err := drv.Connect(ctx, cfg); err != nil {
+			return vadp.TargetResources{}, err
+		}
+		defer func() { _ = drv.Close(context.Background()) }()
+		return drv.ListTargetResources(ctx)
+	}
 	if aws.IsAWSConfig(drvFlag, cfg.Endpoint, cfg.Username) {
 		drv := aws.New()
 		if err := drv.Connect(ctx, cfg); err != nil {
@@ -186,6 +195,14 @@ func restoreHypervisorByDriver(
 	manifest repo.BackupManifest,
 	spec vadp.DirectRestoreSpec,
 ) (vadp.DirectRestoreResult, error) {
+	if hyperv.IsHyperVConfig(drvFlag, cfg.Endpoint, cfg.Username) {
+		drv := hyperv.New()
+		if err := drv.Connect(ctx, cfg); err != nil {
+			return vadp.DirectRestoreResult{}, err
+		}
+		defer func() { _ = drv.Close(context.Background()) }()
+		return drv.RestoreBackupDirect(ctx, r, manifest, spec)
+	}
 	if aws.IsAWSConfig(drvFlag, cfg.Endpoint, cfg.Username) {
 		drv := aws.New()
 		if err := drv.Connect(ctx, cfg); err != nil {

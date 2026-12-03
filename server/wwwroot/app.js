@@ -708,6 +708,7 @@ function renderRepoBackups() {
     const isAzureBackup = b.disk_format === "azure-vhd";
     const isAwsBackup = b.disk_format === "aws-ebs-raw";
     const isKvmBackup = b.disk_format === "kvm-qcow2";
+    const isHyperVBackup = b.disk_format === "hyperv-vhdx";
     const isLocked = b.locked_until_utc && new Date(b.locked_until_utc) > new Date();
     const lockBadge = isLocked
       ? `<span class="badge badge-ok" title="Silinməyə qarşı kilidli: ${formatTime(b.locked_until_utc)}">Immutable</span>`
@@ -725,6 +726,8 @@ function renderRepoBackups() {
       ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'aws')">AWS-ə Restore</button>`
       : isKvmBackup
       ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'kvm')">KVM-ə Restore</button>`
+      : isHyperVBackup
+      ? `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'hyperv')">Hyper-V-yə Restore</button>`
       : `<button class="btn btn-primary btn-sm" onclick="openRestoreEsxiModal('${esc(b.backup_id)}', '${esc(b.vm_name)}', 'vmware')">ESXi-yə Restore</button>`;
     const bmrBtn = (b.disk_format === "agent-raw" || b.disk_format === "agent-system" || isProxmoxBackup)
       ? `<button class="btn btn-secondary btn-sm" onclick="openBmrKitModal('${esc(b.backup_id)}')">BMR Kit</button>`
@@ -977,7 +980,8 @@ window.openRestoreEsxiModal = async (backupId, vmName, driverKind = "vmware") =>
       driverKind === "azure" ? t.apiType === "AzureRM" :
       driverKind === "aws" ? t.apiType === "AWS-EC2" :
       driverKind === "kvm" ? t.apiType === "KVM-Libvirt" :
-      !["ProxmoxVE", "AzureRM", "AWS-EC2", "KVM-Libvirt"].includes(t.apiType);
+      driverKind === "hyperv" ? t.apiType === "Hyper-V" :
+      !["ProxmoxVE", "AzureRM", "AWS-EC2", "KVM-Libvirt", "Hyper-V"].includes(t.apiType);
     return Number(matchFn(b)) - Number(matchFn(a));
   });
   $("reTargetId").innerHTML = sorted

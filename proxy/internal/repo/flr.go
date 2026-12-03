@@ -42,10 +42,33 @@ func (r *Repo) InspectBackupEntries(backupID string, diskIdx int, prefix string,
 		return entries, "tar", err
 	}
 
-	// Otherwise inspect MBR / GPT partition layout on raw disk image.
+	// Otherwise inspect MBR / GPT partition layout and embedded filesystems (ext4/FAT32/NTFS).
 	parts := inspectPartitionTable(vd)
 	if len(parts) > 0 {
+		var combined []FLREntry
+		fsDetected := false
+		for idx, p := range parts {
+			combined = append(combined, p)
+			sr := io.NewSectionReader(vd, p.Mode, p.Size)
+			mountName := fmt.Sprintf("part%d", idx+1)
+			fsEntries, _, _ := inspectPartitionFS(sr, p.Size, mountName, prefix, limit-len(combined))
+			if len(fsEntries) > 0 {
+				fsDetected = true
+				combined = append(combined, fsEntries...)
+			}
+			if len(combined) >= limit {
+				break
+			}
+		}
+		if fsDetected {
+			return combined, "partition-table+fs", nil
+		}
 		return parts, "partition-table", nil
+	}
+
+	// Also support unpartitioned raw disks formatted directly with ext4/FAT32/NTFS.
+	if fsEntries, fsName, _ := inspectPartitionFS(vd, vd.Size(), "", prefix, limit); len(fsEntries) > 0 {
+		return fsEntries, "raw-" + fsName, nil
 	}
 
 	// Fallback: return single virtual disk entry so it can still be downloaded/mounted via Live Mount.
@@ -90,12 +113,21 @@ func (r *Repo) ExtractBackupEntry(backupID string, diskIdx int, entryPath string
 		return 0, fmt.Errorf("file %q not found inside backup %s", entryPath, backupID)
 	}
 
-	// Raw disk extraction by partition offset ("partition-1") or whole disk
-	for _, p := range inspectPartitionTable(vd) {
+	// Raw disk extraction by partition offset ("partition-1") OR embedded ext4/FAT32/NTFS file ("part1/etc/...")
+	parts := inspectPartitionTable(vd)
+	for idx, p := range parts {
 		if normalizeEntryPath(p.Path) == want {
 			// Partition Mode stores start byte offset
 			return io.Copy(dst, io.NewSectionReader(vd, p.Mode, p.Size))
 		}
+		mountName := fmt.Sprintf("part%d", idx+1)
+		sr := io.NewSectionReader(vd, p.Mode, p.Size)
+		if n, found, err := extractPartitionFSFile(sr, p.Size, mountName, want, dst); found {
+			return n, err
+		}
+	}
+	if n, found, err := extractPartitionFSFile(vd, vd.Size(), "", want, dst); found {
+		return n, err
 	}
 	return 0, fmt.Errorf("entry %q not found inside backup %s", entryPath, backupID)
 }
