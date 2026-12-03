@@ -152,7 +152,7 @@ public sealed class NasMountService : IHostedService
                 }
                 else if (OperatingSystem.IsWindows())
                 {
-                    await RunCmdAsync("net", new[] { "use", sec.MountPath, "/delete", "/y" }, TimeSpan.FromSeconds(10), ct);
+                    await Task.Run(() => { if (OperatingSystem.IsWindows()) WindowsNetConnection.Disconnect(sec.MountPath); }, ct);
                 }
             }
             catch (Exception ex)
@@ -238,16 +238,11 @@ public sealed class NasMountService : IHostedService
                 throw new InvalidOperationException("Windows Control Plane-də birbaşa NFS əvəzinə SMB/CIFS istifadə edin (və ya NFS Client aktiv edin).");
 
             var unc = FormatWindowsUncSource(sec.Host, sec.SharePath);
-            var netArgs = new List<string> { "use", unc };
-            if (!string.IsNullOrWhiteSpace(sec.PlainPassword))
-                netArgs.Add(sec.PlainPassword);
+            string? user = null;
             if (!string.IsNullOrWhiteSpace(sec.Username))
-            {
-                var u = string.IsNullOrWhiteSpace(sec.Domain) ? sec.Username : $@"{sec.Domain}\{sec.Username}";
-                netArgs.Add($"/user:{u}");
-            }
-            netArgs.Add("/persistent:yes");
-            await RunCmdAsync("net", netArgs, TimeSpan.FromSeconds(20), ct);
+                user = string.IsNullOrWhiteSpace(sec.Domain) ? sec.Username : $@"{sec.Domain}\{sec.Username}";
+            // WNetAddConnection2 instead of `net use`: the password never appears on a command line.
+            await Task.Run(() => { if (OperatingSystem.IsWindows()) WindowsNetConnection.Connect(unc, user, sec.PlainPassword, persistent: true); }, ct);
         }
 
         VerifyWriteAccess(sec.MountPath);
@@ -257,17 +252,36 @@ public sealed class NasMountService : IHostedService
     private string WriteSmbCredFile(NasMountSecretRecord sec)
     {
         var path = Path.Combine(_credDir, $"{sec.Id}.cred");
-        var sb = new StringBuilder();
-        sb.AppendLine($"username={sec.Username ?? "guest"}");
-        sb.AppendLine($"password={sec.PlainPassword}");
-        if (!string.IsNullOrWhiteSpace(sec.Domain))
-            sb.AppendLine($"domain={sec.Domain}");
-        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+        var content = BuildSmbCredentials(sec.Username, sec.PlainPassword, sec.Domain);
+        // Recreate the file so it is born 0600: no window where other users can read the password.
+        if (File.Exists(path)) File.Delete(path);
+        var opts = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
+            opts.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        using (var fs = new FileStream(path, opts))
+            fs.Write(new UTF8Encoding(false).GetBytes(content));
         return path;
+    }
+
+    /// <summary>
+    /// mount.cifs credentials file body. Values are line-based, so CR/LF/NUL would let a value
+    /// inject extra keys; such values are rejected.
+    /// </summary>
+    public static string BuildSmbCredentials(string? username, string? password, string? domain)
+    {
+        static string Clean(string field, string? v)
+        {
+            v ??= "";
+            if (v.IndexOfAny(['\r', '\n', '\0']) >= 0)
+                throw new InvalidOperationException($"{field} sətir sonu və ya NUL simvolu ehtiva edə bilməz.");
+            return v;
+        }
+        var sb = new StringBuilder();
+        sb.Append("username=").Append(Clean("İstifadəçi adı", string.IsNullOrEmpty(username) ? "guest" : username)).Append('\n');
+        sb.Append("password=").Append(Clean("Şifrə", password)).Append('\n');
+        if (!string.IsNullOrWhiteSpace(domain))
+            sb.Append("domain=").Append(Clean("Domen", domain)).Append('\n');
+return sb.ToString();
     }
 
     private void TryDeleteCredFile(string id)
