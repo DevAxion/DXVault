@@ -691,9 +691,11 @@ function renderSanStorage() {
       const cls = ok ? "badge-ok" : "badge-warn";
       return `<span class="badge ${cls}" title="WWNN: ${esc(h.nodeNameWwnn || "-")}">${esc(h.hostName)}: <code>${esc(h.portNameWwpn || "-")}</code> • ${esc(h.portState || "?")} (${esc(h.speed || "-")})</span>`;
     }).join(" ");
-    hbaEl.innerHTML = `<div class="inv-stat-pills"><span class="muted">FC HBA WWPN:</span> ${hbaPills}</div>`;
+    hbaEl.innerHTML = `<div class="inv-stat-pills"><span class="muted">Initiator portları (storage-də bu WWPN / IQN-ə LUN təqdim edin):</span> ${hbaPills}</div>`;
   } else {
-    hbaEl.innerHTML = `<div class="muted">FC HBA (/sys/class/fc_host) aşkarlanmadı — iSCSI / multipath / lokal blok cihazlar aşağıda göstərilir.</div>`;
+    hbaEl.innerHTML = state.serverPlatform === "windows"
+      ? `<div class="muted">FC / iSCSI initiator portu oxunmadı (server Administrator kimi işləməlidir və ya HBA yoxdur). Disklər aşağıda göstərilir.</div>`
+      : `<div class="muted">FC HBA (/sys/class/fc_host) aşkarlanmadı — iSCSI / multipath / lokal blok cihazlar aşağıda göstərilir.</div>`;
   }
 
   emptyEl.classList.toggle("hidden", luns.length > 0);
@@ -714,13 +716,15 @@ function renderSanStorage() {
     } else if (l.isOsDisk) {
       actionHtml = `<span class="muted" style="font-size:12px;">Qorunur</span>`;
     } else if (l.isMounted && l.mountPoint) {
-      const suggested = managed?.suggestedRepoPath || `${l.mountPoint.replace(/\/+$/, "")}/dxvault-repo`;
+      const suggested = managed?.suggestedRepoPath || (state.serverPlatform === "windows"
+        ? `${l.mountPoint.replace(/\\+$/, "")}\\DXVaultRepo`
+        : `${l.mountPoint.replace(/\/+$/, "")}/dxvault-repo`);
       const unmountBtn = managed
         ? `<button class="btn btn-danger btn-sm" onclick="deleteSanMount('${managed.id}', '${esc(managed.name)}')">Ayır</button>`
         : "";
       actionHtml = `<button class="btn btn-primary btn-sm" onclick="createRepoOnNas('${esc(managed?.name || l.name)}', '${esc(suggested)}')">Repo Yarat</button> ${unmountBtn}`;
     } else if (l.canMountOrFormat) {
-      const label = l.fsType ? "Mount Et" : "Format &amp; Mount";
+      const label = !l.fsType ? "Format &amp; Qoş" : l.fsType.startsWith("naməlum") ? "Online et &amp; Qoş" : "Qoş";
       actionHtml = `<button class="btn btn-primary btn-sm" onclick="openSanMountModal('${esc(l.devicePath)}', '${esc(l.name)}', '${esc(l.fsType || "")}', ${l.sizeBytes})">${label}</button>`;
     }
 
@@ -739,6 +743,12 @@ function renderSanStorage() {
 }
 
 window.openSanMountModal = (devicePath, name, fsType, sizeBytes) => {
+  const win = state.serverPlatform === "windows";
+  $("sanFsType").innerHTML = win
+    ? `<option value="refs">ReFS (tövsiyə — Windows Server, block cloning)</option><option value="ntfs">NTFS (Windows 10/11 üçün)</option>`
+    : `<option value="xfs">XFS (tövsiyə — sürətli, reflink)</option><option value="ext4">ext4</option>`;
+  $("sanFsWrap").classList.toggle("hidden", Boolean(fsType));
+  $("sanMountTitle").textContent = fsType ? "LUN-u qoş" : "Boş LUN-u formatla və qoş";
   $("sanDevPath").value = devicePath;
   $("sanName").value = `SAN-${name.replace(/[^A-Za-z0-9_-]/g, "")}`;
   $("sanMountDevInfo").textContent = `Cihaz: ${devicePath} (${formatBytes(sizeBytes)})${fsType ? " • Mövcud FS: " + fsType : " • Boş LUN"}`;

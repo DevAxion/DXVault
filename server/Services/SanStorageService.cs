@@ -12,7 +12,7 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        if (!OperatingSystem.IsLinux()) return Task.CompletedTask;
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows()) return Task.CompletedTask;
 
         _ = Task.Run(async () =>
         {
@@ -20,7 +20,8 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
             {
                 try
                 {
-                    await RemountSavedAsync(m, cancellationToken);
+                    if (OperatingSystem.IsWindows()) await RemountSavedWindowsAsync(m, cancellationToken);
+                    else await RemountSavedAsync(m, cancellationToken);
                 }
                 catch (Exception ex)
                 {
@@ -35,7 +36,7 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     public static bool IsAllowedDevicePath(string? path) =>
-        !string.IsNullOrWhiteSpace(path) && SafeBlockDeviceRegex().IsMatch(path.Trim());
+        !string.IsNullOrWhiteSpace(path) && (SafeBlockDeviceRegex().IsMatch(path.Trim()) || IsAllowedWindowsDevicePath(path));
 
     /// <summary>Formatting wipes the LUN, so the caller must retype the exact device path.</summary>
     public static bool IsFormatConfirmed(string devicePath, string? typedConfirmation) =>
@@ -44,6 +45,12 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
 
     public async Task<SanInventoryDto> GetOverviewAsync(CancellationToken ct)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            var winPorts = await DiscoverWindowsPortsAsync(ct);
+            var winLuns = await DiscoverWindowsLunsAsync(ct);
+            return new SanInventoryDto(winPorts, winLuns, RefreshMountsLive(db.ListSanMounts()));
+        }
         var hbas = DiscoverFcHbas();
         var luns = OperatingSystem.IsLinux() ? await DiscoverLinuxSanLunsAsync(ct) : new List<SanLunDto>();
         var mounts = RefreshMountsLive(db.ListSanMounts());
@@ -52,7 +59,12 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
 
     public async Task<SanInventoryDto> RescanFcAndScsiAsync(CancellationToken ct)
     {
-        if (OperatingSystem.IsLinux())
+        if (OperatingSystem.IsWindows())
+        {
+            try { await RunPowerShellAsync(PsRescan, null, TimeSpan.FromMinutes(1), ct); }
+            catch (Exception ex) { logger.LogWarning(ex, "Windows storage rescan warning"); }
+        }
+        else if (OperatingSystem.IsLinux())
         {
             try
             {
@@ -94,12 +106,14 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
 
     public async Task<SanMountDto> MountOrFormatLunAsync(SanMountRequest req, CancellationToken ct)
     {
+        if (OperatingSystem.IsWindows())
+            return await MountOrFormatWindowsAsync(req, ct);
         if (!OperatingSystem.IsLinux())
-            throw new InvalidOperationException("FC/SAN LUN discovery və format/mount yalnız Linux Control Plane üzərində dəstəklənir.");
+            throw new InvalidOperationException("FC/SAN LUN qoşulması yalnız Linux və Windows Control Plane-də dəstəklənir.");
 
         NasMountService.ValidateSafeInput("SAN Adı", req.Name, required: true);
         var devPath = (req.DevicePath ?? "").Trim();
-        if (!IsAllowedDevicePath(devPath))
+        if (!SafeBlockDeviceRegex().IsMatch(devPath))
             throw new InvalidOperationException("İcazə verilən blok cihazı yolu deyil (məs. /dev/mapper/mpatha və ya /dev/sdb).");
 
         var luns = await DiscoverLinuxSanLunsAsync(ct);
@@ -162,7 +176,12 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
     public async Task UnmountAndDeleteAsync(string id, CancellationToken ct)
     {
         var m = db.GetSanMountById(id);
-        if (m is not null && OperatingSystem.IsLinux())
+        if (m is not null && OperatingSystem.IsWindows())
+        {
+            try { await UnmountWindowsAsync(m, ct); }
+            catch (Exception ex) { logger.LogWarning(ex, "Best-effort SAN unmount warning for {MountPath}", m.MountPath); }
+        }
+        else if (m is not null && OperatingSystem.IsLinux())
         {
             try
             {
@@ -193,13 +212,14 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
 
     private List<SanMountDto> RefreshMountsLive(List<SanMountDto> mounts)
     {
-        if (!OperatingSystem.IsLinux()) return mounts;
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows()) return mounts;
         var outList = new List<SanMountDto>(mounts.Count);
         foreach (var m in mounts)
         {
-            if (IsLinuxMountPointActive(m.MountPath))
+            var active = OperatingSystem.IsWindows() ? IsWindowsMountActive(m.MountPath) : IsLinuxMountPointActive(m.MountPath);
+            if (active)
             {
-                var (tot, free) = TryProbeDiskSpace(m.MountPath);
+                var (tot, free) = OperatingSystem.IsWindows() ? TryProbeFolderSpace(m.MountPath) : TryProbeDiskSpace(m.MountPath);
                 if (m.Status != "Mounted" || m.TotalBytes != tot || m.FreeBytes != free)
                     db.UpsertSanMount(m.Id, m.Name, m.DevicePath, m.Wwn, m.FsType, m.MountPath, "Mounted", tot, free, null);
                 outList.Add(m with { Status = "Mounted", TotalBytes = tot, FreeBytes = free, LastError = null });
@@ -306,7 +326,7 @@ public sealed partial class SanStorageService(VaultDatabase db, ILogger<SanStora
             if (name.StartsWith("loop", StringComparison.OrdinalIgnoreCase) || name.StartsWith("sr", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            bool canMount = !isOsDisk && !isVmfs && !isMounted && IsAllowedDevicePath(devPath);
+            bool canMount = !isOsDisk && !isVmfs && !isMounted && SafeBlockDeviceRegex().IsMatch(devPath);
             result.Add(new SanLunDto(
                 DevicePath: devPath,
                 Name: name,

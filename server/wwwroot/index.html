@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DXVault — VM Backup Control Plane</title>
   <script>document.documentElement.dataset.theme=localStorage.getItem("dxvault_theme")||"dark";</script>
-  <link rel="stylesheet" href="/styles.css?v=11" />
+  <link rel="stylesheet" href="/styles.css?v=12" />
 </head>
 <body>
   <div class="shell">
@@ -260,7 +260,7 @@
         </div>
 
         <div class="toolbar" style="align-items: center; margin-top: 22px;">
-          <h3 class="section-title" style="margin: 0; margin-right: auto;">FC / SAN Storage (Fibre Channel HBA &amp; Multipath LUN-lar)</h3>
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">SAN storage (FC / iSCSI LUN-lar)</h3>
           <button class="btn btn-secondary btn-sm" id="btnRescanSan">FC / SCSI Rescan</button>
         </div>
         <div id="sanHbaStrip" class="inv-stats" style="margin-bottom: 10px;"></div>
@@ -1661,7 +1661,7 @@
   <div id="sanMountModal" class="modal-backdrop hidden">
     <div class="modal">
       <div class="modal-head">
-        <h2>FC / SAN LUN Format və Mount Et</h2>
+        <h2 id="sanMountTitle">LUN-u qoş</h2>
         <button class="icon-btn" onclick="closeModal('sanMountModal')">&times;</button>
       </div>
       <form id="sanMountForm">
@@ -1671,8 +1671,8 @@
           <span>Ad (məs. FC-SAN-LUN1)</span>
           <input type="text" id="sanName" required placeholder="FC-SAN-LUN1" />
         </label>
-        <label>
-          <span>Fayl Sistemi (boş LUN-lar üçün)</span>
+        <label id="sanFsWrap">
+          <span>Fayl sistemi (yalnız boş LUN formatlananda)</span>
           <select id="sanFsType">
             <option value="xfs">XFS (Tövsiyə olunur — sürətli &amp; böyük repo üçün)</option>
             <option value="ext4">ext4</option>
@@ -1680,7 +1680,7 @@
         </label>
         <label class="checkbox" id="sanFormatWrap">
           <input type="checkbox" id="sanFormatChk" checked />
-          <span>Boş / fayl sistemi olmayan LUN-u formatla (mövcud ext4/xfs məlumatı qorunur; VMFS LUN-lar bloklanır)</span>
+          <span>Boş LUN-u formatla (üzərində fayl sistemi olan disk heç vaxt formatlanmır; VMFS LUN-lar bloklanır)</span>
         </label>
         <div id="sanMountStatus" class="hidden" style="font-size:12.5px; color:var(--err-text);"></div>
         <div class="modal-actions">
@@ -1784,6 +1784,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=11"></script>
+  <script src="/app.js?v=12"></script>
 </body>
 </html>
