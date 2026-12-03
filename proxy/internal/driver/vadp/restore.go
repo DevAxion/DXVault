@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/devaxion/dxvault/proxy/internal/repo"
 	"github.com/vmware/govmomi/find"
@@ -155,15 +156,14 @@ func (d *Driver) RestoreBackupToESXi(
 	if err != nil {
 		return DirectRestoreResult{}, fmt.Errorf("get datacenter folders: %w", err)
 	}
-	rp, err := finder.DefaultResourcePool(ctx)
-	if err != nil {
-		return DirectRestoreResult{}, fmt.Errorf("find default resource pool: %w", err)
-	}
 	ds, err := finder.Datastore(ctx, spec.DatastoreName)
 	if err != nil {
 		return DirectRestoreResult{}, fmt.Errorf("find datastore %q: %w", spec.DatastoreName, err)
 	}
-	host, _ := finder.DefaultHostSystem(ctx)
+	rp, host, err := d.resolvePlacementForDatastore(ctx, finder, ds)
+	if err != nil {
+		return DirectRestoreResult{}, err
+	}
 
 	var netObj object.NetworkReference
 	if strings.TrimSpace(spec.NetworkName) != "" {
@@ -222,6 +222,7 @@ func (d *Driver) restoreStreamVMDKViaImport(
 			}
 			items = append(items, nfc.NewFileItem(u, ovfItems[i]))
 		}
+		info.Items = items
 	}
 	if len(items) != len(manifest.Disks) {
 		_ = lease.Abort(context.Background(), nil)
@@ -267,16 +268,15 @@ func (d *Driver) restoreStreamVMDKViaImport(
 	if leaseMO.Info != nil {
 		vmMoRef = leaseMO.Info.Entity.Value
 	}
+	if vmMoRef == "" && info != nil {
+		vmMoRef = info.Entity.Value
+	}
 
 	poweredOn := false
 	if spec.PowerOn && vmMoRef != "" {
 		vm := object.NewVirtualMachine(d.client.Client, types.ManagedObjectReference{Type: "VirtualMachine", Value: vmMoRef})
-		task, pErr := vm.PowerOn(ctx)
-		if pErr != nil {
-			return DirectRestoreResult{}, fmt.Errorf("VM created (%s) but PowerOn failed: %w", vmMoRef, pErr)
-		}
-		if err := task.Wait(ctx); err != nil {
-			return DirectRestoreResult{}, fmt.Errorf("VM created (%s) but PowerOn wait failed: %w", vmMoRef, err)
+		if err := powerOnWithStateRetry(ctx, vm); err != nil {
+			return DirectRestoreResult{}, fmt.Errorf("VM created (%s) but PowerOn failed: %w", vmMoRef, err)
 		}
 		poweredOn = true
 	}
@@ -370,12 +370,8 @@ func (d *Driver) restoreRawDisksViaCreateVM(
 	if spec.PowerOn {
 		fmt.Fprintf(os.Stderr, "[3/3] Powering on %s...\n", spec.VMName)
 		vm := object.NewVirtualMachine(d.client.Client, vmRef)
-		pTask, pErr := vm.PowerOn(ctx)
-		if pErr != nil {
-			return DirectRestoreResult{}, fmt.Errorf("VM restored (%s) but PowerOn failed: %w", vmRef.Value, pErr)
-		}
-		if err := pTask.Wait(ctx); err != nil {
-			return DirectRestoreResult{}, fmt.Errorf("VM restored (%s) but PowerOn wait failed: %w", vmRef.Value, err)
+		if err := powerOnWithStateRetry(ctx, vm); err != nil {
+			return DirectRestoreResult{}, fmt.Errorf("VM restored (%s) but PowerOn failed: %w", vmRef.Value, err)
 		}
 		poweredOn = true
 	}
@@ -483,4 +479,68 @@ func formatBytesSimple(b int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.2f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
+}
+
+// resolvePlacementForDatastore selects a host that mounts the target datastore and its resource pool.
+// On multi-host vCenters this avoids DefaultResourcePool/DefaultHostSystem ambiguity errors.
+func (d *Driver) resolvePlacementForDatastore(
+	ctx context.Context,
+	finder *find.Finder,
+	ds *object.Datastore,
+) (*object.ResourcePool, *object.HostSystem, error) {
+	var dsMO mo.Datastore
+	if err := d.client.RetrieveOne(ctx, ds.Reference(), []string{"host"}, &dsMO); err == nil && len(dsMO.Host) > 0 {
+		for _, hm := range dsMO.Host {
+			if hm.Key.Type != "HostSystem" {
+				continue
+			}
+			if hm.MountInfo.Accessible != nil && !*hm.MountInfo.Accessible {
+				continue
+			}
+			host := object.NewHostSystem(d.client.Client, hm.Key)
+			rp, rpErr := host.ResourcePool(ctx)
+			if rpErr == nil && rp != nil {
+				return rp, host, nil
+			}
+		}
+	}
+
+	rp, err := finder.DefaultResourcePool(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("find default resource pool: %w", err)
+	}
+	host, _ := finder.DefaultHostSystem(ctx)
+	return rp, host, nil
+}
+
+func powerOnWithStateRetry(ctx context.Context, vm *object.VirtualMachine) error {
+	const maxAttempts = 6
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		task, err := vm.PowerOn(ctx)
+		if err == nil {
+			err = task.Wait(ctx)
+		}
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !isInvalidStateErr(err) || attempt == maxAttempts-1 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return lastErr
+}
+
+func isInvalidStateErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not allowed in the current state") || strings.Contains(msg, "invalidstate")
 }

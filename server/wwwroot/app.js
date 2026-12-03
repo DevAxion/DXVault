@@ -951,6 +951,8 @@ window.openRestoreModal = (backupId, vmName) => {
 async function loadEsxiTargetResources() {
   const targetId = $("reTargetId").value;
   if (!targetId) return;
+  const target = state.targets.find((t) => t.id === targetId);
+  $("reProxyInfo").textContent = `İdarəedici Proxy: ${target?.proxyName || "Lokal Proxy (Bu server)"}`;
   $("reDatastore").innerHTML = `<option value="">Yüklənir...</option>`;
   $("reNetwork").innerHTML = `<option value="">Yüklənir...</option>`;
   try {
@@ -976,6 +978,9 @@ window.openRestoreEsxiModal = async (backupId, vmName, driverKind = "vmware") =>
   $("reRepoId").value = $("restoreRepoSelect").value;
   $("reBackupId").value = backupId;
   $("reInfo").textContent = `Mənbə VM: ${vmName} | Backup: ${backupId}`;
+  $("reStatus").classList.add("hidden");
+  $("reStatus").textContent = "";
+  $("reStatus").style.color = "";
   $("reVmName").value = `${vmName}-restored`;
   const sorted = [...state.targets].sort((a, b) => {
     const matchFn = (t) =>
@@ -1369,7 +1374,11 @@ $("reTargetId").addEventListener("change", loadEsxiTargetResources);
 $("restoreEsxiForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("btnRunRestoreEsxi");
+  const statusEl = $("reStatus");
   btn.disabled = true;
+  statusEl.classList.remove("hidden");
+  statusEl.style.color = "";
+  statusEl.textContent = "VM yaradılır və disklər yüklənir (böyük disklərdə bir neçə dəqiqə çəkə bilər)...";
   try {
     showToast("VM ESXi-yə yaradılır və disklər yüklənir (bu bir az vaxt apara bilər)...");
     const payload = {
@@ -1387,6 +1396,9 @@ $("restoreEsxiForm").addEventListener("submit", async (e) => {
     closeModal("restoreEsxiModal");
     showToast(`VM "${res.vm_name}" (${res.vm_moref}) ESXi datastore "${res.datastore_name}" üzərinə bərpa olundu!`, "ok");
   } catch (err) {
+    statusEl.classList.remove("hidden");
+    statusEl.style.color = "var(--err-text)";
+    statusEl.textContent = `Restore xətası: ${err.message}`;
     showToast(err.message, "err");
   } finally {
     btn.disabled = false;

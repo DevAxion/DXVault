@@ -12,6 +12,8 @@ import (
 
 	"github.com/devaxion/dxvault/proxy/internal/driver"
 	"github.com/devaxion/dxvault/proxy/internal/repo"
+	"github.com/vmware/govmomi/find"
+	"github.com/vmware/govmomi/object"
 	"github.com/vmware/govmomi/vim25/types"
 )
 
@@ -222,4 +224,132 @@ func TestConnectFallsBackToLegacyESXiTLSAndCiphers(t *testing.T) {
 		t.Fatalf("expected Connect legacy TLS fallback to succeed, got: %v", err)
 	}
 	_ = drv.Close(context.Background())
+}
+
+func TestIsInvalidStateErr(t *testing.T) {
+	if isInvalidStateErr(nil) {
+		t.Fatal("nil must be false")
+	}
+	if !isInvalidStateErr(errors.New("ServerFaultCode: The operation is not allowed in the current state.")) {
+		t.Fatal("expected InvalidState message to match")
+	}
+	if !isInvalidStateErr(errors.New("fault InvalidState on VirtualMachine")) {
+		t.Fatal("expected InvalidState fault type to match")
+	}
+	if isInvalidStateErr(errors.New("connection refused")) {
+		t.Fatal("unrelated error must not match")
+	}
+}
+
+func TestResolvePlacementForDatastorePicksMountedHostAndPool(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+		switch {
+		case strings.Contains(body, "RetrieveServiceContent"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">
+  <soapenv:Body>
+    <RetrieveServiceContentResponse>
+      <returnval>
+        <rootFolder type="Folder">group-d1</rootFolder>
+        <propertyCollector type="PropertyCollector">propertyCollector</propertyCollector>
+        <searchIndex type="SearchIndex">SearchIndex</searchIndex>
+        <about><name>VMware vCenter Server</name><version>7.0.3</version><apiType>VirtualCenter</apiType><apiVersion>7.0.3</apiVersion></about>
+        <sessionManager type="SessionManager">SessionManager</sessionManager>
+      </returnval>
+    </RetrieveServiceContentResponse>
+  </soapenv:Body>
+</soapenv:Envelope>`)
+		case strings.Contains(body, "Login"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">
+  <soapenv:Body><LoginResponse><returnval><key>sess-vc</key><userName>admin</userName></returnval></LoginResponse></soapenv:Body>
+</soapenv:Envelope>`)
+		case strings.Contains(body, "datastore-5") && strings.Contains(body, "<pathSet>host</pathSet>"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <soapenv:Body>
+    <RetrievePropertiesExResponse>
+      <returnval>
+        <objects>
+          <obj type="Datastore">datastore-5</obj>
+          <propSet>
+            <name>host</name>
+            <val xsi:type="ArrayOfDatastoreHostMount">
+              <DatastoreHostMount>
+                <key type="HostSystem">host-50</key>
+                <mountInfo><accessible>true</accessible></mountInfo>
+              </DatastoreHostMount>
+            </val>
+          </propSet>
+        </objects>
+      </returnval>
+    </RetrievePropertiesExResponse>
+  </soapenv:Body>
+</soapenv:Envelope>`)
+		case strings.Contains(body, "host-50") && strings.Contains(body, "<pathSet>parent</pathSet>"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <soapenv:Body>
+    <RetrievePropertiesExResponse>
+      <returnval>
+        <objects>
+          <obj type="HostSystem">host-50</obj>
+          <propSet>
+            <name>parent</name>
+            <val xsi:type="ManagedObjectReference" type="ComputeResource">domain-c50</val>
+          </propSet>
+        </objects>
+      </returnval>
+    </RetrievePropertiesExResponse>
+  </soapenv:Body>
+</soapenv:Envelope>`)
+		case strings.Contains(body, "domain-c50") && strings.Contains(body, "<pathSet>resourcePool</pathSet>"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <soapenv:Body>
+    <RetrievePropertiesExResponse>
+      <returnval>
+        <objects>
+          <obj type="ComputeResource">domain-c50</obj>
+          <propSet>
+            <name>resourcePool</name>
+            <val xsi:type="ManagedObjectReference" type="ResourcePool">resgroup-50</val>
+          </propSet>
+        </objects>
+      </returnval>
+    </RetrievePropertiesExResponse>
+  </soapenv:Body>
+</soapenv:Envelope>`)
+		default:
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body><LogoutResponse/></soapenv:Body></soapenv:Envelope>`)
+		}
+	}))
+	defer srv.Close()
+
+	drv := New()
+	if err := drv.Connect(context.Background(), driver.ConnectionConfig{
+		Endpoint: srv.URL + "/sdk",
+		Username: "admin",
+		Password: "pw",
+		Insecure: true,
+	}); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	defer func() { _ = drv.Close(context.Background()) }()
+
+	finder := find.NewFinder(drv.client.Client, true)
+	ds := object.NewDatastore(drv.client.Client, types.ManagedObjectReference{Type: "Datastore", Value: "datastore-5"})
+	rp, host, err := drv.resolvePlacementForDatastore(context.Background(), finder, ds)
+	if err != nil {
+		t.Fatalf("resolvePlacementForDatastore failed: %v", err)
+	}
+	if host == nil || host.Reference().Value != "host-50" {
+		t.Fatalf("expected host-50, got %+v", host)
+	}
+	if rp == nil || rp.Reference().Value != "resgroup-50" {
+		t.Fatalf("expected resgroup-50, got %+v", rp)
+	}
 }
