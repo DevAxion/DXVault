@@ -55,6 +55,8 @@ builder.Services.AddSingleton<LocalCliProxyRunner>();
 builder.Services.AddSingleton<RemoteProxyClient>();
 builder.Services.AddSingleton<IProxyRunner, RoutingProxyRunner>();
 builder.Services.AddSingleton<InventorySyncService>();
+builder.Services.AddSingleton<MaintenanceService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<MaintenanceService>());
 builder.Services.AddSingleton<BackupExecutionService>();
 builder.Services.AddSingleton<GuestAgentService>();
 builder.Services.AddSingleton<LiveMountManager>();
@@ -674,6 +676,41 @@ api.MapPost("/repositories/{id}/backups/{backupId}/lock", async (string id, stri
     {
         return Results.BadRequest(new { error = ex.Message });
     }
+});
+
+api.MapGet("/repositories/verify", (MaintenanceService m) => Results.Ok(m.ListVerifyStatus()));
+
+api.MapPost("/repositories/{id}/verify", (string id, RepoVerifyRequest? req, MaintenanceService m) =>
+{
+    try { return Results.Accepted(value: m.StartVerify(id, req?.Quick ?? false)); }
+    catch (KeyNotFoundException ex) { return Results.NotFound(new { error = ex.Message }); }
+    catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
+});
+
+api.MapPost("/jobs/{id}/cleanup-snapshots", async (string id, VaultDatabase db, MaintenanceService m, BackupExecutionService backups, CancellationToken ct) =>
+{
+    var job = db.GetBackupJob(id);
+    if (job is null) return Results.NotFound(new { error = "Job tapılmadı." });
+    if (backups.IsVmBusy(job.TargetId, job.VmMoRef))
+        return Results.Conflict(new { error = "Bu VM üçün backup hazırda gedir — onun snapshot-una toxunulmur. Bitdikdən sonra yenidən cəhd edin." });
+    var target = db.GetTargetSecret(job.TargetId);
+    if (target is null || !MaintenanceService.SupportsSnapshotCleanup(target, null))
+        return Results.BadRequest(new { error = "Snapshot təmizliyi yalnız VMware (ESXi / vCenter) hədəfləri üçündür." });
+    try
+    {
+        var actions = await m.CleanupOrphanSnapshotsAsync(target, job.VmMoRef, job.VmName, ct);
+        return Results.Ok(new { actions });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPost("/system/db-backup", (MaintenanceService m) =>
+{
+    try { return Results.Ok(new { path = m.BackupControlPlaneNow() }); }
+    catch (Exception ex) { return Results.BadRequest(new { error = ex.Message }); }
 });
 
 api.MapPost("/repositories/{id}/gc", async (string id, VaultDatabase db, IProxyRunner proxy, RepositoryLockService repoLocks, CancellationToken ct) =>

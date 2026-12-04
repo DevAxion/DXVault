@@ -15,6 +15,7 @@ public static class AccessPolicy
 
         // Block-device operations (rescan, format, mount, unmount) can destroy data on a LUN.
         if (Starts(path, "/api/san") && !isGet) return true;
+        if (Starts(path, "/api/system") && !isGet) return true;
 
         return isDelete && (
             Starts(path, "/api/repositories") ||

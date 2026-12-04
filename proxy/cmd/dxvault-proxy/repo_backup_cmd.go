@@ -1000,3 +1000,45 @@ func runLockBackup(args []string) error {
 	fmt.Printf("Locked backup %s until %s\n", m.BackupID, until.Format(time.RFC3339))
 	return nil
 }
+
+func runVerify(args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
+	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
+	quick := fs.Bool("quick", false, "only check manifests, chains and index (do not read chunk data)")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*repoPath) == "" || strings.TrimSpace(*passphrase) == "" {
+		return errors.New("--repo and --passphrase are required")
+	}
+	r, err := repo.Open(*repoPath, *passphrase)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	res, err := r.Verify(!*quick, func(done, total int) {
+		fmt.Fprintf(os.Stderr, "verify: %d/%d chunks\n", done, total)
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+			return err
+		}
+	} else {
+		fmt.Printf("Mode=%s OK=%v manifests=%d chunks=%d missing=%d corrupt=%d broken_chains=%d (%s verified, %.0fs)\n",
+			res.Mode, res.OK, res.Manifests, res.ChunksChecked, res.MissingChunks, res.CorruptChunks, res.BrokenChains,
+			formatBytes(res.BytesVerified), res.DurationSeconds)
+		for _, e := range res.Errors {
+			fmt.Println("  -", e)
+		}
+	}
+	if !res.OK && !*asJSON {
+		os.Exit(3) // integrity problem (distinct from usage/IO errors); JSON callers read res.OK
+	}
+	return nil
+}

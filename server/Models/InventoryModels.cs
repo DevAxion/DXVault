@@ -812,3 +812,31 @@ public sealed record SanMountRequest(
 public sealed record IscsiConnectRequest(string Portal, int? Port, string? TargetIqn, string? ChapUser, string? ChapSecret);
 
 public sealed record IscsiSessionDto(string TargetIqn, string Portal, bool Connected, bool Persistent);
+
+public sealed record ProxyVerifyResult(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("mode")] string Mode,
+    [property: JsonPropertyName("manifests")] int Manifests,
+    [property: JsonPropertyName("manifest_errors")] int ManifestErrors,
+    [property: JsonPropertyName("broken_chains")] int BrokenChains,
+    [property: JsonPropertyName("unique_chunks")] int UniqueChunks,
+    [property: JsonPropertyName("chunks_checked")] int ChunksChecked,
+    [property: JsonPropertyName("missing_chunks")] int MissingChunks,
+    [property: JsonPropertyName("corrupt_chunks")] int CorruptChunks,
+    [property: JsonPropertyName("bytes_verified")] long BytesVerified,
+    [property: JsonPropertyName("duration_seconds")] double DurationSeconds,
+    [property: JsonPropertyName("immutable_files")] int ImmutableFiles,
+    [property: JsonPropertyName("errors")] List<string>? Errors
+);
+
+public sealed record RepoVerifyStatusDto(
+    string RepositoryId,
+    string State,            // running | done | error
+    bool Quick,
+    string StartedUtc,
+    string? FinishedUtc,
+    ProxyVerifyResult? Result,
+    string? Error
+);
+
+public sealed record RepoVerifyRequest(bool Quick = false);

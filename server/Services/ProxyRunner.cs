@@ -53,6 +53,8 @@ public interface IProxyRunner
     Task DeleteBackupAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct);
     Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct);
     Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct);
+    Task<ProxyVerifyResult> VerifyRepositoryAsync(string repoPath, string repoPassphrase, bool quick, CancellationToken ct);
+    Task<List<string>> CleanupVmSnapshotsAsync(TargetSecretRecord target, string vmMoRef, CancellationToken ct);
     Task<ProxyTargetResources> FetchTargetResourcesAsync(TargetSecretRecord target, CancellationToken ct);
     Task<DirectRestoreResult> RestoreToEsxiAsync(
         TargetSecretRecord target,
@@ -418,6 +420,25 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(15), ct);
         return JsonSerializer.Deserialize<ProxyGcStats>(stdout)
             ?? new ProxyGcStats(0, 0, 0, 0, 0, 0);
+    }
+
+    public async Task<ProxyVerifyResult> VerifyRepositoryAsync(string repoPath, string repoPassphrase, bool quick, CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase };
+        var args = new List<string> { "verify", "--repo", repoPath, "--json" };
+        if (quick) args.Add("--quick");
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromHours(24), ct);
+        return JsonSerializer.Deserialize<ProxyVerifyResult>(stdout)
+            ?? throw new InvalidOperationException("verify: boş cavab");
+    }
+
+    public async Task<List<string>> CleanupVmSnapshotsAsync(TargetSecretRecord target, string vmMoRef, CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_PASSWORD"] = target.PlainPassword };
+        var args = new List<string> { "cleanup-vm", "--endpoint", target.Endpoint, "--user", target.Username, "--vm", vmMoRef, "--timeout", "10m" };
+        if (target.InsecureTls) args.Add("--insecure");
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(11), ct);
+        return stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
     }
 
     public async Task<ProxyTargetResources> FetchTargetResourcesAsync(TargetSecretRecord target, CancellationToken ct)

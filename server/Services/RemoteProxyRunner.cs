@@ -310,6 +310,13 @@ public sealed class RoutingProxyRunner(
     public Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct) =>
         local.RunGCAsync(repoPath, repoPassphrase, ct);
 
+    public Task<ProxyVerifyResult> VerifyRepositoryAsync(string repoPath, string repoPassphrase, bool quick, CancellationToken ct) =>
+        local.VerifyRepositoryAsync(repoPath, repoPassphrase, quick, ct);
+
+    // vSphere API call; runs from the control plane (same host that does inventory sync).
+    public Task<List<string>> CleanupVmSnapshotsAsync(TargetSecretRecord target, string vmMoRef, CancellationToken ct) =>
+        local.CleanupVmSnapshotsAsync(target, vmMoRef, ct);
+
     public Task<FlrListResponseDto> InspectFlrEntriesAsync(string repoPath, string passphrase, string backupId, int diskIndex, string? prefix, int limit, CancellationToken ct) =>
         local.InspectFlrEntriesAsync(repoPath, passphrase, backupId, diskIndex, prefix, limit, ct);
 

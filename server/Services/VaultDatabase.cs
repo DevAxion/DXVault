@@ -105,6 +105,17 @@ public sealed class VaultDatabase
         InitializeSchema();
     }
 
+    /// <summary>Consistent online copy of the SQLite database (VACUUM INTO).</summary>
+    public void BackupTo(string destinationPath)
+    {
+        if (File.Exists(destinationPath)) File.Delete(destinationPath);
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "VACUUM INTO $dst;";
+        cmd.Parameters.AddWithValue("$dst", destinationPath);
+        cmd.ExecuteNonQuery();
+    }
+
     private SqliteConnection OpenConnection()
     {
         var conn = new SqliteConnection(_connectionString);

@@ -122,7 +122,7 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings, users, liveMounts, nasMounts, sanOverview, iscsiSessions] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings, users, liveMounts, nasMounts, sanOverview, iscsiSessions, repoVerify] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
@@ -139,6 +139,7 @@ async function refreshAll() {
     api("/api/nas-mounts").catch(() => []),
     api("/api/san/overview").catch(() => ({ hbas: [], luns: [], mounts: [] })),
     api("/api/san/iscsi").catch(() => []),
+    api("/api/repositories/verify").catch(() => []),
   ]);
   state.targets = targets;
   state.hosts = hosts;
@@ -155,6 +156,7 @@ async function refreshAll() {
   state.nasMounts = nasMounts || [];
   state.sanOverview = sanOverview || { hbas: [], luns: [], mounts: [] };
   state.iscsiSessions = iscsiSessions || [];
+  state.repoVerify = Object.fromEntries((repoVerify || []).map((v) => [v.repositoryId, v]));
 
   renderSummary(summary);
   renderTargets();
@@ -404,6 +406,17 @@ function renderOverview() {
   const sec = state.security;
   if (sec && sec.entropyAlertsCount > 0) alerts.push(ovAlert("err", `${sec.entropyAlertsCount} ransomware şübhəsi (entropy) aşkarlandı`, "Təhlükəsizlik bölməsini yoxlayın", "security"));
   if (sec && sec.authConfigured === false) alerts.push(ovAlert("warn", "Admin istifadəçi yaradılmayıb", "Konsol və API parolsuz açıqdır", "security"));
+  for (const r of state.repos) {
+    if (!r.totalBytes) continue;
+    const pct = ((r.totalBytes - (r.freeBytes || 0)) / r.totalBytes) * 100;
+    if (pct >= 80) alerts.push(ovAlert(pct >= 90 ? "err" : "warn", `Repository "${r.name}" diski ${pct.toFixed(0)}% doludur`, `${formatBytes(r.freeBytes || 0)} boş qalıb`, "repos"));
+  }
+  for (const v of Object.values(state.repoVerify || {})) {
+    if (v.state === "done" && v.result && !v.result.ok) {
+      const r = state.repos.find((x) => x.id === v.repositoryId);
+      alerts.push(ovAlert("err", `Repository "${r?.name || "?"}" yoxlaması problem tapdı`, `itkin ${v.result.missing_chunks}, zədəli ${v.result.corrupt_chunks} chunk`, "repos"));
+    }
+  }
   if (!state.repos.length) alerts.push(ovAlert("warn", "Repository yoxdur", "Backup saxlamaq üçün repository yaradın", "repos"));
   $("ovAlerts").innerHTML = alerts.length
     ? alerts.join("")
@@ -652,6 +665,61 @@ function repoFillBar(r) {
     <div class="fill-txt"><b>${pct.toFixed(0)}%</b> · ${formatBytes(used)} / ${formatBytes(r.totalBytes)}</div></div>`;
 }
 
+function repoVerifyLine(id) {
+  const v = state.repoVerify?.[id];
+  if (!v) return "";
+  if (v.state === "running") return `<div class="cell-sub"><span class="badge badge-warn">Yoxlanılır…</span> ${v.quick ? "sürətli" : "tam"} yoxlama, ${formatTime(v.startedUtc)}</div>`;
+  if (v.state === "error") return `<div class="cell-sub"><span class="badge badge-err" title="${esc(v.error)}">Yoxlama alınmadı</span> ${esc((v.error || "").slice(0, 120))}</div>`;
+  const r = v.result;
+  if (r.ok) return `<div class="cell-sub"><span class="badge badge-ok">Sağlam</span> ${r.manifests} backup · ${r.chunks_checked} chunk${r.mode === "full" ? ` · ${formatBytes(r.bytes_verified)} oxundu` : ""}${r.immutable_files ? ` · ${r.immutable_files} WORM` : ""} · ${formatTime(v.finishedUtc)}</div>`;
+  const first = (r.errors || [])[0] || "";
+  return `<div class="cell-sub"><span class="badge badge-err" title="${esc((r.errors || []).join("\n"))}">Problem tapıldı</span> itkin ${r.missing_chunks} · zədəli ${r.corrupt_chunks} · qırıq zəncir ${r.broken_chains}${first ? ` — ${esc(first.slice(0, 140))}` : ""}</div>`;
+}
+
+let _verifyPoll = null;
+function pollRepoVerify() {
+  if (_verifyPoll) return;
+  _verifyPoll = setInterval(async () => {
+    try {
+      const list = await api("/api/repositories/verify");
+      state.repoVerify = Object.fromEntries(list.map((v) => [v.repositoryId, v]));
+      renderRepos();
+      if (!list.some((v) => v.state === "running")) {
+        clearInterval(_verifyPoll); _verifyPoll = null;
+        const bad = list.filter((v) => v.state === "done" && v.result && !v.result.ok);
+        showToast(bad.length ? "Repository yoxlaması problem tapdı — detallar cədvəldə." : "Repository yoxlaması bitdi.", bad.length ? "err" : "ok");
+        if (typeof renderOverview === "function") renderOverview();
+      }
+    } catch { /* keep polling */ }
+  }, 4000);
+}
+
+window.verifyRepo = async (id, name) => {
+  const full = confirm(`"${name}" yoxlansın?\n\nOK = TAM yoxlama: hər chunk oxunur, deşifrə edilir və SHA-256 yoxlanır (böyük repo-da saatlarla çəkə bilər, bu müddətdə həmin repo-ya backup gözləyir).\nLəğv et = SÜRƏTLİ yoxlama (yalnız manifest, zəncir və indeks).`);
+  try {
+    await api(`/api/repositories/${id}/verify`, { method: "POST", body: JSON.stringify({ quick: !full }) });
+    const list = await api("/api/repositories/verify");
+    state.repoVerify = Object.fromEntries(list.map((v) => [v.repositoryId, v]));
+    renderRepos();
+    showToast(`"${name}" ${full ? "tam" : "sürətli"} yoxlaması başladı.`, "ok");
+    pollRepoVerify();
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
+window.cleanupJobSnapshots = async (jobId) => {
+  if (!confirm("Bu VM-də qalmış dxvault-* snapshot-ları axtarılıb silinsin? (Başqa snapshot-lara toxunulmur)")) return;
+  try {
+    showToast("vSphere-də yetim snapshot-lar axtarılır…");
+    const res = await api(`/api/jobs/${jobId}/cleanup-snapshots`, { method: "POST" });
+    const removed = (res.actions || []).filter((a) => a.startsWith("Removed snapshot")).length;
+    showToast(removed ? `${removed} snapshot silindi.` : (res.actions || [])[0] || "Yetim snapshot tapılmadı.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
+
 const REPO_KINDS = [["all", "Hamısı"], ["local", "Lokal"], ["nas", "NAS"], ["san", "SAN"]];
 state.repoFilter = "all";
 
@@ -682,12 +750,13 @@ function renderRepos() {
   $("reposEmpty").classList.toggle("hidden", list.length > 0);
   body.innerHTML = list.map((r) => `
     <tr>
-      <td><strong>${esc(r.name)}</strong> <span class="badge badge-muted">${{ local: "Lokal", nas: "NAS", san: "SAN" }[repoKind(r)]}</span></td>
+      <td><strong>${esc(r.name)}</strong> <span class="badge badge-muted">${{ local: "Lokal", nas: "NAS", san: "SAN" }[repoKind(r)]}</span>${repoVerifyLine(r.id)}</td>
       <td><code>${esc(r.path)}</code></td>
       <td>${repoFillBar(r)}</td>
       <td><span class="nowrap" title="${esc(formatTimeFull(r.createdUtc))}">${formatTime(r.createdUtc)}</span></td>
       <td class="right"><div class="action-row">
         <button class="btn btn-secondary btn-sm" onclick="viewRepoBackups('${r.id}')">Backuplara Bax</button>
+        <button class="btn btn-secondary btn-sm" onclick="verifyRepo('${r.id}', '${esc(r.name)}')" ${state.repoVerify?.[r.id]?.state === "running" ? "disabled" : ""}>Yoxla</button>
         <button class="btn btn-secondary btn-sm" onclick="runRepoGC('${r.id}', '${esc(r.name)}')">GC / Təmizlə</button>
         <button class="btn btn-danger btn-sm" onclick="deleteRepo('${r.id}', '${esc(r.name)}')">Siyahıdan Sil</button>
       </div></td>
@@ -1269,7 +1338,9 @@ function renderJobs() {
       `;
     } else {
       const logBtn = j.logOutput ? `<button class="btn btn-secondary btn-sm" onclick="openJobLog(${idx})">Log</button> ` : "";
-      actionsHtml = `${logBtn}<button class="btn btn-danger btn-sm" onclick="deleteJob('${j.id}')">Sil</button>`;
+      const snapBtn = (j.status === "Failed" || j.status === "Cancelled") && !isRestore && !isDeploy && j.vmMoRef
+        ? `<button class="btn btn-secondary btn-sm" title="VM-də qalmış dxvault-* snapshot-ları sil" onclick="cleanupJobSnapshots('${j.id}')">Snapshot təmizlə</button> ` : "";
+      actionsHtml = `${snapBtn}${logBtn}<button class="btn btn-danger btn-sm" onclick="deleteJob('${j.id}')">Sil</button>`;
     }
 
     const typeBadge = isRestore

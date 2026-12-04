@@ -68,6 +68,7 @@ func (r *Repo) DeleteBackup(backupID string) error {
 	}
 
 	manPath := filepath.Join(r.root, "manifests", sanitizePathPart(target.VMMoRef), target.BackupID+".manifest.enc")
+	_ = setImmutable(manPath, false)
 	_ = os.Chmod(manPath, 0o640)
 	if err := os.Remove(manPath); err != nil {
 		return fmt.Errorf("remove manifest %s: %w", manPath, err)
@@ -145,6 +146,8 @@ func (r *Repo) ApplyRetention(policy RetentionPolicy, vmMoRef string, runGC bool
 			}
 
 			manPath := filepath.Join(r.root, "manifests", sanitizePathPart(m.VMMoRef), m.BackupID+".manifest.enc")
+			_ = setImmutable(manPath, false)
+			_ = os.Chmod(manPath, 0o640)
 			if err := os.Remove(manPath); err != nil {
 				r.mu.Unlock()
 				return res, fmt.Errorf("remove expired manifest %s: %w", m.BackupID, err)
@@ -187,8 +190,22 @@ func (r *Repo) gcLocked() (GCStats, error) {
 	}
 	stats.ManifestsScanned = len(manifests)
 
+	now := time.Now().UTC()
 	liveHashes := make(map[string]bool)
+	lockedHashes := make(map[string]bool)
 	for _, m := range manifests {
+		if isBackupLocked(m, now) {
+			for _, d := range m.Disks {
+				for _, ref := range d.Chunks {
+					lockedHashes[ref.Hash] = true
+				}
+				for _, ext := range d.Extents {
+					for _, ref := range ext.Chunks {
+						lockedHashes[ref.Hash] = true
+					}
+				}
+			}
+		}
 		for _, d := range m.Disks {
 			for _, ref := range d.Chunks {
 				liveHashes[ref.Hash] = true
@@ -205,6 +222,13 @@ func (r *Repo) gcLocked() (GCStats, error) {
 	packLiveEntries := make(map[string][]ChunkIndexEntry)
 	packHasDead := make(map[string]bool)
 	newIndex := make(map[string]ChunkIndexEntry)
+
+	lockedPacks := make(map[string]bool)
+	for hash := range lockedHashes {
+		if e, ok := r.index[hash]; ok {
+			lockedPacks[e.PackID] = true
+		}
+	}
 
 	for hash, entry := range r.index {
 		if liveHashes[hash] {
@@ -248,7 +272,13 @@ func (r *Repo) gcLocked() (GCStats, error) {
 			continue
 		}
 
+		if packHasDead[packID] && lockedPacks[packID] {
+			// Pack still backs an immutable backup: never rewrite or delete it.
+			continue
+		}
+
 		if packHasDead[packID] {
+			_ = setImmutable(packPath, false) // lock expired: lift stale WORM flag
 			repackedSize, err := r.repackLiveChunks(packPath, liveList, newIndex)
 			if err != nil {
 				return stats, err
@@ -269,6 +299,7 @@ func (r *Repo) gcLocked() (GCStats, error) {
 	r.index = newIndex
 
 	for _, p := range packsToDelete {
+		_ = setImmutable(p, false)
 		_ = os.Chmod(p, 0o640)
 		_ = os.Remove(p)
 	}

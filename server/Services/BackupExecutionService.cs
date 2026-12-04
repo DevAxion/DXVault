@@ -19,6 +19,7 @@ public sealed class BackupExecutionService
     private readonly IProxyRunner _proxy;
     private readonly EmailAlertService _alerts;
     private readonly RepositoryLockService _repoLocks;
+    private readonly MaintenanceService _maintenance;
     private readonly ILogger<BackupExecutionService> _logger;
     private readonly ConcurrentDictionary<string, ActiveJobState> _active = new();
 
@@ -27,14 +28,20 @@ public sealed class BackupExecutionService
         IProxyRunner proxy,
         EmailAlertService alerts,
         RepositoryLockService repoLocks,
+        MaintenanceService maintenance,
         ILogger<BackupExecutionService> logger)
     {
+        _maintenance = maintenance;
         _db = db;
         _proxy = proxy;
         _alerts = alerts;
         _repoLocks = repoLocks;
         _logger = logger;
     }
+
+    /// <summary>True while a backup for this VM is running (its snapshot must not be touched).</summary>
+    public bool IsVmBusy(string targetId, string vmMoRef) =>
+        _active.Values.Any(s => s.TargetId == targetId && s.VmMoRef == vmMoRef);
 
     public BackupJobDto StartBackup(StartBackupRequest req)
     {
@@ -71,6 +78,7 @@ public sealed class BackupExecutionService
 
         _ = Task.Run(async () =>
         {
+            var succeeded = false;
             try
             {
                 _logger.LogInformation("Starting backup job {JobId} for VM {VmName} -> {RepoName} (transport={Transport})",
@@ -94,6 +102,7 @@ public sealed class BackupExecutionService
                     transport);
 
                 _db.CompleteBackupJobSuccess(job.Id, result);
+                succeeded = true;
                 _logger.LogInformation("Backup job {JobId} succeeded: backupId={BackupId}",
                     job.Id, result.Stats.BackupId);
 
@@ -127,6 +136,21 @@ public sealed class BackupExecutionService
             finally
             {
                 _active.TryRemove(job.Id, out _);
+                if (!succeeded && MaintenanceService.SupportsSnapshotCleanup(target, mode) && !IsVmBusy(target.Id, vm.MoRef))
+                {
+                    // A killed/cancelled proxy can leave its dxvault-* snapshot behind; remove it.
+                    try
+                    {
+                        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(12));
+                        await _maintenance.CleanupOrphanSnapshotsAsync(target, vm.MoRef, vm.Name, cts.Token);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Orphan snapshot cleanup failed for {VmName}", vm.Name);
+                        _db.RecordSecurityEvent("WARN", "SNAPSHOT_CLEANUP_FAILED",
+                            $"{vm.Name}: uğursuz backup-dan sonra snapshot təmizliyi alınmadı ({ex.Message}). vSphere-də dxvault-* snapshot-u yoxlayın.", vm.Name);
+                    }
+                }
             }
         });
 

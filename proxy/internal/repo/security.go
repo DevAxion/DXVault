@@ -72,7 +72,8 @@ func (r *Repo) LockBackup(backupID string, lockUntilUTC time.Time) (BackupManife
 	m.LockedUntilUTC = &utc
 
 	manPath := filepath.Join(r.root, "manifests", sanitizePathPart(m.VMMoRef), m.BackupID+".manifest.enc")
-	// Temporarily restore write permission to update encrypted manifest before re-locking.
+	// Temporarily lift WORM protection to update the encrypted manifest before re-locking.
+	_ = setImmutable(manPath, false)
 	_ = os.Chmod(manPath, 0o640)
 
 	rawManifest, err := json.MarshalIndent(m, "", "  ")
@@ -86,13 +87,21 @@ func (r *Repo) LockBackup(backupID string, lockUntilUTC time.Time) (BackupManife
 		return BackupManifest{}, err
 	}
 	_ = os.Chmod(manPath, 0o444)
+	var wormErr error
+	if err := setImmutable(manPath, true); err != nil {
+		wormErr = err
+	}
 
-	// Mark referenced pack files read-only as an extra OS-level WORM guard.
+	// Mark referenced pack files read-only + kernel-immutable (Linux chattr +i) as WORM guard.
 	seenPacks := make(map[string]bool)
 	markPackRO := func(hash string) {
 		if entry, ok := r.index[hash]; ok && !seenPacks[entry.PackID] {
 			seenPacks[entry.PackID] = true
-			_ = os.Chmod(filepath.Join(r.root, "packs", entry.PackID+".dxp"), 0o444)
+			p := filepath.Join(r.root, "packs", entry.PackID+".dxp")
+			_ = os.Chmod(p, 0o444)
+			if err := setImmutable(p, true); err != nil && wormErr == nil {
+				wormErr = err
+			}
 		}
 	}
 	for _, d := range m.Disks {
@@ -104,6 +113,9 @@ func (r *Repo) LockBackup(backupID string, lockUntilUTC time.Time) (BackupManife
 				markPackRO(c.Hash)
 			}
 		}
+	}
+	if wormErr != nil {
+		fmt.Fprintf(os.Stderr, "WARN: kernel immutable flag (chattr +i) could not be set: %v — run the proxy as root on ext4/XFS for full WORM protection\n", wormErr)
 	}
 	return m, nil
 }

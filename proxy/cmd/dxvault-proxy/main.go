@@ -52,6 +52,8 @@ func main() {
 		err = runRetention(os.Args[2:])
 	case "gc":
 		err = runGC(os.Args[2:])
+	case "verify":
+		err = runVerify(os.Args[2:])
 	case "cleanup-vm":
 		err = runCleanupVM(os.Args[2:])
 	case "cloud-sync":
@@ -109,6 +111,7 @@ Usage:
   dxvault-proxy lock-backup   --repo <dir> --backup-id <id> --days 14
   dxvault-proxy retention     --repo <dir> --keep-last 3 --keep-daily 7 --keep-weekly 4 --keep-monthly 6
   dxvault-proxy gc            --repo <dir>
+  dxvault-proxy verify        --repo <dir> [--quick] [--json]
   dxvault-proxy cleanup-vm    --endpoint <host> --user <u> --vm <name|moref>
   dxvault-proxy cloud-sync    --repo <dir> [--json]   (reads DXVAULT_CLOUD_CONFIG)
   dxvault-proxy cloud-pull    --repo <dir> [--json]   (reads DXVAULT_CLOUD_CONFIG)
