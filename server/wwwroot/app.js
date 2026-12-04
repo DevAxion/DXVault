@@ -344,6 +344,25 @@ function renderOverview() {
     return `<div class="heat-d${cls}" title="${label}: ${d.ok} uğurlu, ${d.err} xəta">${n ? `<i style="height:${h}%"></i>` : ""}</div>`;
   }).join("");
 
+  // 14-day sparklines under the KPIs
+  const SP = 14;
+  const sp = Array.from({ length: SP }, () => ({ vms: new Set(), ok: 0, all: 0, stored: 0 }));
+  for (const j of finished) {
+    const jt = new Date(jobTime(j)); jt.setHours(0, 0, 0, 0);
+    const idx = SP - 1 - Math.round((today.getTime() - jt.getTime()) / OV_DAY);
+    if (idx < 0 || idx >= SP) continue;
+    sp[idx].all++;
+    if (j.status === "Succeeded") {
+      sp[idx].ok++;
+      sp[idx].stored += j.storedBytes || 0;
+      sp[idx].vms.add(vmKey(j.targetId, j.vmMoRef, j.vmName));
+    }
+  }
+  drawSpark("ovProtectedSpark", sp.map((d) => d.vms.size), "var(--primary)");
+  drawSpark("ovSuccessSpark", sp.map((d) => (d.all ? (d.ok / d.all) * 100 : null)), "var(--ok)", 100);
+  drawSpark("ovStoredSpark", sp.map((d) => d.stored), "var(--warn)");
+  drawSpark("ovLastSpark", sp.map((d) => d.ok), "#22d3ee");
+
   // Running jobs
   const running = jobs.filter(isJobActive);
   $("ovRunningCount").innerHTML = running.length ? `<span class="badge badge-warn">${running.length} aktiv</span>` : "";
@@ -597,12 +616,63 @@ function renderVms() {
   body.innerHTML = html.join("");
 }
 
+
+/** Tiny inline SVG trend line. null values = no data that day (line breaks). */
+function drawSpark(id, values, color, fixedMax) {
+  const el = $(id);
+  if (!el) return;
+  const nums = values.filter((v) => v !== null);
+  if (nums.length < 2 || nums.every((v) => v === 0)) { el.innerHTML = ""; return; }
+  const max = fixedMax ?? Math.max(...nums);
+  const min = fixedMax ? 0 : Math.min(0, ...nums);
+  const w = 120, h = 36, pad = 3;
+  const x = (i) => (i / (values.length - 1)) * w;
+  const y = (v) => h - pad - ((v - min) / (max - min || 1)) * (h - pad * 2);
+  let d = "", area = "", started = false, firstX = 0, lastX = 0;
+  values.forEach((v, i) => {
+    if (v === null) { started = false; return; }
+    const px = x(i).toFixed(1), py = y(v).toFixed(1);
+    if (!started) { d += `M${px} ${py}`; if (!area) { area = `M${px} ${h}L${px} ${py}`; firstX = px; } else area += `L${px} ${py}`; started = true; }
+    else { d += `L${px} ${py}`; area += `L${px} ${py}`; }
+    lastX = px;
+  });
+  area += `L${lastX} ${h}Z`;
+  const gid = `${id}G`;
+  el.innerHTML = `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".28"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+    <path d="${area}" fill="url(#${gid})"/><path d="${d}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+}
+
+const REPO_KINDS = [["all", "Hamısı"], ["local", "Lokal"], ["nas", "NAS"], ["san", "SAN"]];
+state.repoFilter = "all";
+
+function repoKind(r) {
+  const norm = (x) => x.toLowerCase().replaceAll("\\", "/");
+  const p = norm(r.path || "");
+  const under = (m) => m && p.startsWith(norm(m).replace(/\/+$/, "") + "/");
+  if ((state.sanOverview?.mounts || []).some((m) => under(m.mountPath))) return "san";
+  if ((state.nasMounts || []).some((m) => under(m.mountPath)) || p.startsWith("//")) return "nas";
+  return "local";
+}
+
+function renderRepoTabs() {
+  const el = $("repoTabs");
+  if (!el) return;
+  const counts = { all: state.repos.length, local: 0, nas: 0, san: 0 };
+  for (const r of state.repos) counts[repoKind(r)]++;
+  el.innerHTML = REPO_KINDS.map(([k, label]) =>
+    `<button type="button" class="${state.repoFilter === k ? "on" : ""}" onclick="setRepoFilter('${k}')">${label}<span>${counts[k]}</span></button>`).join("");
+}
+
+window.setRepoFilter = (k) => { state.repoFilter = k; renderRepos(); };
+
 function renderRepos() {
   const body = $("reposBody");
-  $("reposEmpty").classList.toggle("hidden", state.repos.length > 0);
-  body.innerHTML = state.repos.map((r) => `
+  renderRepoTabs();
+  const list = state.repoFilter === "all" ? state.repos : state.repos.filter((r) => repoKind(r) === state.repoFilter);
+  $("reposEmpty").classList.toggle("hidden", list.length > 0);
+  body.innerHTML = list.map((r) => `
     <tr>
-      <td><strong>${esc(r.name)}</strong></td>
+      <td><strong>${esc(r.name)}</strong> <span class="badge badge-muted">${{ local: "Lokal", nas: "NAS", san: "SAN" }[repoKind(r)]}</span></td>
       <td><code>${esc(r.path)}</code></td>
       <td><span class="nowrap" title="${esc(formatTimeFull(r.createdUtc))}">${formatTime(r.createdUtc)}</span></td>
       <td class="right"><div class="action-row">

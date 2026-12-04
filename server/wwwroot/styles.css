@@ -613,3 +613,14 @@ input, select, textarea { border-radius: 10px !important; }
 input:focus, select:focus, textarea:focus { box-shadow: 0 0 0 3px var(--primary-bg) !important; border-color: var(--primary) !important; }
 
 @media (max-width: 900px) { .content, .topbar { padding-left: 16px; padding-right: 16px; } }
+
+/* v3.1: KPI sparklines + segmented filter tabs */
+.kpi-card .spark { position: absolute; right: 14px; bottom: 14px; width: 42%; max-width: 140px; height: 36px; overflow: visible; }
+.kpi-card .kpi-sub { position: relative; z-index: 1; max-width: 58%; }
+.seg-tabs { display: flex; gap: 2px; padding: 0 20px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.seg-tabs:empty { display: none; }
+.seg-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 12px; margin-bottom: -1px; font: 500 13px/1.2 inherit; font-family: inherit; color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.seg-tabs button:hover { color: var(--text); }
+.seg-tabs button.on { color: var(--text); border-bottom-color: var(--primary); font-weight: 600; }
+.seg-tabs button span { font-size: 11px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 99px; padding: 0 7px; color: var(--muted); }
+.seg-tabs button.on span { background: var(--primary-bg); border-color: transparent; color: var(--primary); }

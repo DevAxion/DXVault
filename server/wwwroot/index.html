@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DXVault — VM Backup Control Plane</title>
   <script>document.documentElement.dataset.theme=localStorage.getItem("dxvault_theme")||"dark";</script>
-  <link rel="stylesheet" href="/styles.css?v=15" />
+  <link rel="stylesheet" href="/styles.css?v=16" />
 </head>
 <body>
   <div class="shell">
@@ -67,10 +67,10 @@
       <!-- TAB: OVERVIEW -->
       <section id="tab-overview" class="tab-panel">
         <div class="kpi-grid">
-          <div class="kpi-card"><div class="kpi-label">Qorunan iş yükləri</div><div class="kpi-val" id="ovProtected">0</div><div class="kpi-sub" id="ovProtectedSub">—</div></div>
-          <div class="kpi-card"><div class="kpi-label">Uğur faizi (7 gün)</div><div class="kpi-val" id="ovSuccess">—</div><div class="kpi-sub" id="ovSuccessSub">—</div></div>
-          <div class="kpi-card"><div class="kpi-label">Saxlanan data (30 gün)</div><div class="kpi-val" id="ovStored">0 B</div><div class="kpi-sub" id="ovStoredSub">—</div></div>
-          <div class="kpi-card"><div class="kpi-label">Son uğurlu backup</div><div class="kpi-val" id="ovLast">—</div><div class="kpi-sub" id="ovLastSub">—</div></div>
+          <div class="kpi-card"><div class="kpi-label">Qorunan iş yükləri</div><div class="kpi-val" id="ovProtected">0</div><div class="kpi-sub" id="ovProtectedSub">—</div><svg class="spark" id="ovProtectedSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+          <div class="kpi-card"><div class="kpi-label">Uğur faizi (7 gün)</div><div class="kpi-val" id="ovSuccess">—</div><div class="kpi-sub" id="ovSuccessSub">—</div><svg class="spark" id="ovSuccessSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+          <div class="kpi-card"><div class="kpi-label">Saxlanan data (30 gün)</div><div class="kpi-val" id="ovStored">0 B</div><div class="kpi-sub" id="ovStoredSub">—</div><svg class="spark" id="ovStoredSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+          <div class="kpi-card"><div class="kpi-label">Son uğurlu backup</div><div class="kpi-val" id="ovLast">—</div><div class="kpi-sub" id="ovLastSub">—</div><svg class="spark" id="ovLastSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
         </div>
         <div class="ov-grid">
           <div class="card">
@@ -216,6 +216,7 @@
           <button class="btn btn-primary btn-sm" id="btnAddRepoTab">+ Yeni Repository</button>
         </div>
         <div class="card">
+          <div class="seg-tabs" id="repoTabs"></div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -1812,6 +1813,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=15"></script>
+  <script src="/app.js?v=16"></script>
 </body>
 </html>
