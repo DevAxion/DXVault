@@ -166,7 +166,9 @@ public sealed record RepositoryDto(
     string Id,
     string Name,
     string Path,
-    string CreatedUtc
+    string CreatedUtc,
+    long? TotalBytes = null,
+    long? FreeBytes = null
 );
 
 public sealed record StartBackupRequest(

@@ -642,6 +642,16 @@ function drawSpark(id, values, color, fixedMax) {
     <path d="${area}" fill="url(#${gid})"/><path d="${d}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
 }
 
+function repoFillBar(r) {
+  if (!r.totalBytes) return `<span class="muted">—</span>`;
+  const used = r.totalBytes - (r.freeBytes || 0);
+  const pct = Math.min(100, Math.max(0, (used / r.totalBytes) * 100));
+  const cls = pct >= 90 ? " crit" : pct >= 80 ? " high" : "";
+  return `<div class="fill${cls}" title="Repo-nun yerləşdiyi diskin doluluğu">
+    <div class="fill-bar"><i style="width:${pct.toFixed(1)}%"></i></div>
+    <div class="fill-txt"><b>${pct.toFixed(0)}%</b> · ${formatBytes(used)} / ${formatBytes(r.totalBytes)}</div></div>`;
+}
+
 const REPO_KINDS = [["all", "Hamısı"], ["local", "Lokal"], ["nas", "NAS"], ["san", "SAN"]];
 state.repoFilter = "all";
 
@@ -674,6 +684,7 @@ function renderRepos() {
     <tr>
       <td><strong>${esc(r.name)}</strong> <span class="badge badge-muted">${{ local: "Lokal", nas: "NAS", san: "SAN" }[repoKind(r)]}</span></td>
       <td><code>${esc(r.path)}</code></td>
+      <td>${repoFillBar(r)}</td>
       <td><span class="nowrap" title="${esc(formatTimeFull(r.createdUtc))}">${formatTime(r.createdUtc)}</span></td>
       <td class="right"><div class="action-row">
         <button class="btn btn-secondary btn-sm" onclick="viewRepoBackups('${r.id}')">Backuplara Bax</button>

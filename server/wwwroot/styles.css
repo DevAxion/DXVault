@@ -624,3 +624,13 @@ input:focus, select:focus, textarea:focus { box-shadow: 0 0 0 3px var(--primary-
 .seg-tabs button.on { color: var(--text); border-bottom-color: var(--primary); font-weight: 600; }
 .seg-tabs button span { font-size: 11px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 99px; padding: 0 7px; color: var(--muted); }
 .seg-tabs button.on span { background: var(--primary-bg); border-color: transparent; color: var(--primary); }
+
+/* v3.2: repository fill bar */
+.fill { min-width: 170px; }
+.fill-bar { height: 6px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--border); overflow: hidden; }
+.fill-bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #6366f1, #22d3ee); }
+.fill.high .fill-bar i { background: linear-gradient(90deg, #f59e0b, #f97316); }
+.fill.crit .fill-bar i { background: linear-gradient(90deg, #f97316, #ef4444); }
+.fill-txt { font-size: 12px; color: var(--muted); margin-top: 5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fill.high .fill-txt b { color: var(--warn-text); }
+.fill.crit .fill-txt b { color: var(--err-text); }

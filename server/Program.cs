@@ -543,7 +543,16 @@ api.MapGet("/vms", (string? targetId, string? search, string? powerState, bool? 
 
 // === Repositories, Backups & Restore ===
 
-api.MapGet("/repositories", (VaultDatabase db) => Results.Ok(db.ListRepositories()));
+api.MapGet("/repositories", async (VaultDatabase db) =>
+{
+    var repos = db.ListRepositories();
+    var probed = await Task.WhenAll(repos.Select(async r =>
+    {
+        var space = await VolumeSpace.ProbeAsync(r.Path, TimeSpan.FromSeconds(2));
+        return space is { } s ? r with { TotalBytes = s.Total, FreeBytes = s.Free } : r;
+    }));
+    return Results.Ok(probed);
+});
 
 api.MapPost("/repositories", async (RepositoryCreateRequest req, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
 {
