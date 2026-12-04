@@ -806,3 +806,7 @@ public sealed record SanMountRequest(
 
 
 
+
+public sealed record IscsiConnectRequest(string Portal, int? Port, string? TargetIqn, string? ChapUser, string? ChapSecret);
+
+public sealed record IscsiSessionDto(string TargetIqn, string Portal, bool Connected, bool Persistent);

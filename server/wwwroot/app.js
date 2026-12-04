@@ -122,7 +122,7 @@ async function api(url, options = {}) {
 }
 
 async function refreshAll() {
-  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings, users, liveMounts, nasMounts, sanOverview] = await Promise.all([
+  const [summary, targets, hosts, repos, jobs, schedules, proxies, agents, cloudTargets, security, mailSettings, users, liveMounts, nasMounts, sanOverview, iscsiSessions] = await Promise.all([
     api("/api/summary"),
     api("/api/targets"),
     api("/api/hosts"),
@@ -138,6 +138,7 @@ async function refreshAll() {
     api("/api/live-mounts").catch(() => []),
     api("/api/nas-mounts").catch(() => []),
     api("/api/san/overview").catch(() => ({ hbas: [], luns: [], mounts: [] })),
+    api("/api/san/iscsi").catch(() => []),
   ]);
   state.targets = targets;
   state.hosts = hosts;
@@ -153,6 +154,7 @@ async function refreshAll() {
   state.liveMounts = liveMounts || [];
   state.nasMounts = nasMounts || [];
   state.sanOverview = sanOverview || { hbas: [], luns: [], mounts: [] };
+  state.iscsiSessions = iscsiSessions || [];
 
   renderSummary(summary);
   renderTargets();
@@ -760,6 +762,13 @@ function renderSanIdentity(hbas, host) {
   }
   if (!rows.length) {
     rows.push(`<div class="ov-empty">Bu serverdə FC WWPN və ya iSCSI IQN tapılmadı.</div>`);
+  }
+  for (const s of state.iscsiSessions || []) {
+    rows.push(`<div class="ov-row"><div class="ov-rt" style="flex-wrap:wrap"><span class="muted" style="min-width:92px">iSCSI target</span>
+      <code style="white-space:normal;word-break:break-all">${esc(s.targetIqn)}</code>
+      <span class="badge ${s.connected ? "badge-ok" : "badge-warn"}">${s.connected ? "qoşulub" : "qoşulmayıb"}</span>
+      ${s.portal ? `<span class="cell-sub">${esc(s.portal)}</span>` : ""}
+      <button type="button" class="btn btn-danger btn-sm" style="margin-left:auto" onclick="disconnectIscsi('${esc(s.targetIqn)}')">Ayır</button></div></div>`);
   }
   const hints = (host?.hints || []).map((t) => ovAlert("warn", t, "")).join("");
   return `<div class="card" style="margin-bottom:12px">
@@ -2151,6 +2160,58 @@ $("restoreEsxiForm").addEventListener("submit", async (e) => {
   }
 });
 $("btnAddRepo").addEventListener("click", openRepoModalWithDisks);
+$("btnAddIscsi")?.addEventListener("click", () => {
+  $("iscsiForm").reset();
+  $("iscsiPort").value = "3260";
+  $("iscsiChapWrap").classList.add("hidden");
+  $("iscsiStatus").classList.add("hidden");
+  $("iscsiModal").classList.remove("hidden");
+  $("iscsiPortal").focus();
+});
+$("iscsiChapChk")?.addEventListener("change", (e) => $("iscsiChapWrap").classList.toggle("hidden", !e.target.checked));
+$("iscsiForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnIscsiConnect");
+  const stEl = $("iscsiStatus");
+  btn.disabled = true;
+  stEl.classList.add("hidden");
+  const chap = $("iscsiChapChk").checked;
+  const payload = {
+    portal: $("iscsiPortal").value.trim(),
+    port: Number($("iscsiPort").value) || 3260,
+    targetIqn: $("iscsiTarget").value.trim() || null,
+    chapUser: chap ? $("iscsiChapUser").value.trim() : null,
+    chapSecret: chap ? $("iscsiChapSecret").value : null,
+  };
+  try {
+    showToast("iSCSI portal axtarılır və qoşulur...");
+    state.iscsiSessions = await api("/api/san/iscsi", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("iscsiModal");
+    state.sanOverview = await api("/api/san/rescan", { method: "POST" });
+    renderSanStorage();
+    showToast(`iSCSI qoşuldu. ${(state.sanOverview.luns || []).length} LUN görünür.`, "ok");
+  } catch (err) {
+    stEl.textContent = err.message;
+    stEl.classList.remove("hidden");
+    showToast(err.message, "err");
+  } finally {
+    $("iscsiChapSecret").value = "";
+    btn.disabled = false;
+  }
+});
+window.disconnectIscsi = async (target) => {
+  if (!confirm(`iSCSI target ayrılsın?
+${target}
+
+Bu targetdəki LUN-lar üzərində mount edilmiş repo varsa, əvvəlcə onu ayırın.`)) return;
+  try {
+    await api(`/api/san/iscsi?target=${encodeURIComponent(target)}`, { method: "DELETE" });
+    await refreshAll();
+    showToast("iSCSI target ayrıldı.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+};
 $("btnRescanSan")?.addEventListener("click", async () => {
   const btn = $("btnRescanSan");
   btn.disabled = true;

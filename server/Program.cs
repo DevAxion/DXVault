@@ -1062,6 +1062,42 @@ api.MapDelete("/san/mounts/{id}", async (string id, HttpContext ctx, VaultDataba
     return Results.NoContent();
 });
 
+api.MapGet("/san/iscsi", async (SanStorageService san, CancellationToken ct) =>
+    Results.Ok(await san.ListIscsiSessionsAsync(ct)));
+
+api.MapPost("/san/iscsi", async (IscsiConnectRequest req, VaultDatabase db, SanStorageService san, CancellationToken ct) =>
+{
+    var err = SanStorageService.ValidateIscsiRequest(req);
+    if (err is not null) return Results.BadRequest(new { error = err });
+    try
+    {
+        var sessions = await san.ConnectIscsiAsync(req, ct);
+        db.RecordSecurityEvent("INFO", "ISCSI_LOGIN", $"iSCSI portal {req.Portal.Trim()}:{req.Port ?? 3260} qoşuldu");
+        return Results.Ok(sessions);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapDelete("/san/iscsi", async (string target, HttpContext ctx, VaultDatabase db, SanStorageService san, CancellationToken ct) =>
+{
+    if (!SanStorageService.IsValidTargetIqn(target)) return Results.BadRequest(new { error = "Target IQN formatı düzgün deyil." });
+    if (!IsDestructiveConfirmed(ctx, db, sessionProtector))
+        return Results.Json(new { error = "iSCSI ayırma təsdiqi üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
+    try
+    {
+        await san.DisconnectIscsiAsync(target, ct);
+        db.RecordSecurityEvent("WARN", "ISCSI_LOGOUT", $"iSCSI target {target.Trim()} ayrıldı");
+        return Results.NoContent();
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
 api.MapGet("/cloud-targets", (VaultDatabase db) => Results.Ok(db.ListCloudTargets()));
 
 api.MapPost("/cloud-targets", (CloudTargetCreateRequest req, VaultDatabase db) =>

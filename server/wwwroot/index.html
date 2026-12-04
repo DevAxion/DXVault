@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DXVault — VM Backup Control Plane</title>
   <script>document.documentElement.dataset.theme=localStorage.getItem("dxvault_theme")||"dark";</script>
-  <link rel="stylesheet" href="/styles.css?v=13" />
+  <link rel="stylesheet" href="/styles.css?v=14" />
 </head>
 <body>
   <div class="shell">
@@ -261,6 +261,7 @@
 
         <div class="toolbar" style="align-items: center; margin-top: 22px;">
           <h3 class="section-title" style="margin: 0; margin-right: auto;">SAN storage (FC / iSCSI LUN-lar)</h3>
+          <button class="btn btn-secondary btn-sm" id="btnAddIscsi">+ iSCSI Target</button>
           <button class="btn btn-secondary btn-sm" id="btnRescanSan">FC / SCSI Rescan</button>
         </div>
         <div id="sanHbaStrip"></div>
@@ -1691,6 +1692,33 @@
     </div>
   </div>
 
+  <div id="iscsiModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>iSCSI target əlavə et</h2>
+        <button class="icon-btn" onclick="closeModal('iscsiModal')">&times;</button>
+      </div>
+      <form id="iscsiForm" autocomplete="off">
+        <div class="muted" style="font-size:12.5px;">Storage-də bu serverin IQN-i üçün host / initiator yaradıb LUN-u ona map edin, sonra portal ünvanını burada daxil edin. Qoşulma davamlıdır (reboot-dan sonra avtomatik bərpa olunur).</div>
+        <div class="form-grid-2" style="display:grid;grid-template-columns:1fr 110px;gap:10px;">
+          <label><span>Portal IP / host</span><input type="text" id="iscsiPortal" required placeholder="10.30.1.50" /></label>
+          <label><span>Port</span><input type="number" id="iscsiPort" value="3260" min="1" max="65535" /></label>
+        </div>
+        <label><span>Target IQN (boş qoysanız, portalda tapılan bütün targetlərə qoşulur)</span><input type="text" id="iscsiTarget" placeholder="iqn.2005-10.org.freenas.ctl:backup" /></label>
+        <label class="checkbox"><input type="checkbox" id="iscsiChapChk" /><span>CHAP autentifikasiyası</span></label>
+        <div id="iscsiChapWrap" class="hidden" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <label><span>CHAP istifadəçi</span><input type="text" id="iscsiChapUser" /></label>
+          <label><span>CHAP secret (12–16 simvol)</span><input type="password" id="iscsiChapSecret" minlength="12" maxlength="16" autocomplete="new-password" /></label>
+        </div>
+        <div id="iscsiStatus" class="hidden" style="font-size:12.5px; color:var(--err-text);"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('iscsiModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnIscsiConnect">Qoşul</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- MODAL: DESTRUCTIVE ACTION CONFIRM -->
   <div id="confirmModal" class="modal-backdrop hidden">
     <div class="modal">
@@ -1784,6 +1812,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=13"></script>
+  <script src="/app.js?v=14"></script>
 </body>
 </html>
