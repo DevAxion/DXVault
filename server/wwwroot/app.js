@@ -3095,7 +3095,7 @@ async function initConsole() {
   ]);
   state.serverPlatform = health?.platform || "windows";
   state.authStatus = st;
-  $("btnLogout").classList.toggle("hidden", !st.configured);
+  $("btnLogout").classList.toggle("hidden", !st.authConfigured);
   if (!st.authConfigured) {
     showSetupGate();
     return;
