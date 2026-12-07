@@ -1856,10 +1856,20 @@ async function openScheduleModal(existing = null) {
     $("scheduleModalTitle").textContent = `Backup Planını Düzəlt: ${existing.name}`;
     $("btnSaveSchedule").textContent = "Yadda Saxla";
     $("sName").value = existing.name || "";
+    ["sAgentScope", "sAgentId", "sSourceKind"].forEach((id) => { $(id).disabled = false; });
+    $("sAgentScope").querySelector('option[value="fileshare"]')?.remove();
     const isAgent = existing.sourceKind === "agent";
     $("sSourceKind").value = isAgent ? "agent" : "vm";
     if (isAgent) {
       $("sAgentId").value = existing.targetId;
+      // File share plans are created from the File Share page; keep their mode,
+      // share and agent as they are when the plan is edited here.
+      const isFs = existing.mode === "fileshare";
+      $("sAgentScope").querySelector('option[value="fileshare"]')?.remove();
+      if (isFs) $("sAgentScope").insertAdjacentHTML("beforeend", '<option value="fileshare">File Share (dəyişdirilmir)</option>');
+      $("sAgentScope").disabled = isFs;
+      $("sAgentId").disabled = isFs;
+      $("sSourceKind").disabled = isFs;
       $("sAgentScope").value = existing.mode || "system";
       $("sSourcePath").value = existing.sourcePath || "";
       $("sUseSnapshot").checked = existing.useSnapshot !== false;
@@ -1888,6 +1898,8 @@ async function openScheduleModal(existing = null) {
     if ($("sPeriodicFullTime")) $("sPeriodicFullTime").value = existing.periodicFullTimeLocal || "20:00";
   } else {
     $("sEditId").value = "";
+    $("sAgentScope").querySelector('option[value="fileshare"]')?.remove();
+    ["sAgentScope", "sAgentId", "sSourceKind"].forEach((id) => { $(id).disabled = false; });
     $("scheduleModalTitle").textContent = "Yeni Backup Planı (Schedule & GFS Retention)";
     $("btnSaveSchedule").textContent = "Planı Yarat";
     $("sName").value = "";
@@ -2889,6 +2901,13 @@ $("scheduleForm").addEventListener("submit", async (e) => {
       const vmVal = $("sVmKey").value;
       if (!vmVal || !vmVal.includes("|")) throw new Error("VM seçilməyib.");
       [targetId, vmMoRef] = vmVal.split("|");
+    }
+    if (existing && existing.mode === "fileshare") {
+      // never let the generic form turn a file share plan into a normal agent plan
+      targetId = existing.targetId;
+      mode = "fileshare";
+      sourcePath = existing.sourcePath;
+      vmMoRef = null;
     }
 
     const intOr = (val, def) => {
