@@ -245,7 +245,21 @@ public sealed record ProxyBackupManifest(
     [property: JsonPropertyName("vm_name")] string VmName,
     [property: JsonPropertyName("vm_moref")] string VmMoRef,
     [property: JsonPropertyName("snapshot_name")] string SnapshotName,
-    [property: JsonPropertyName("disks")] List<ProxyManifestDisk>? Disks
+    [property: JsonPropertyName("disks")] List<ProxyManifestDisk>? Disks,
+    [property: JsonPropertyName("fileshare")] ProxyFileShareStats? FileShare = null
+);
+
+public sealed record ProxyFileShareStats(
+    [property: JsonPropertyName("source_path")] string? SourcePath,
+    [property: JsonPropertyName("files")] int Files,
+    [property: JsonPropertyName("dirs")] int Dirs,
+    [property: JsonPropertyName("total_bytes")] long TotalBytes,
+    [property: JsonPropertyName("new_files")] int NewFiles,
+    [property: JsonPropertyName("changed_files")] int ChangedFiles,
+    [property: JsonPropertyName("unchanged_files")] int UnchangedFiles,
+    [property: JsonPropertyName("deleted_files")] int DeletedFiles,
+    [property: JsonPropertyName("read_bytes")] long ReadBytes,
+    [property: JsonPropertyName("errors")] int Errors
 );
 
 public sealed record ProxyBackupStats(
@@ -871,3 +885,45 @@ public sealed record RepoVerifyStatusDto(
 );
 
 public sealed record RepoVerifyRequest(bool Quick = false);
+
+public sealed record FileShareDto(
+    string Id,
+    string Name,
+    string AgentId,
+    string AgentName,
+    string Path,
+    string? Include,
+    string? Exclude,
+    bool UseVss,
+    bool BackupAcl,
+    string CreatedUtc,
+    string? AgentHostname = null
+)
+{
+    /// <summary>Repository manifests of this share are grouped under this key (VMMoRef).</summary>
+    public string ManifestKey => "fs-" + Id;
+}
+
+public sealed record FileShareCreateRequest(
+    string Name,
+    string AgentId,
+    string Path,
+    string? Include = null,
+    string? Exclude = null,
+    bool UseVss = true,
+    bool BackupAcl = true
+);
+
+public sealed record FileShareBackupRequest(string RepositoryId);
+
+public sealed record FileShareRestoreRequest(
+    string RepositoryId,
+    string BackupId,
+    string Mode,
+    List<string>? Paths = null,
+    string? TargetAgentId = null,
+    string? Root = null,
+    string Conflict = "keepboth",
+    bool DeleteNew = false,
+    bool DryRun = false
+);

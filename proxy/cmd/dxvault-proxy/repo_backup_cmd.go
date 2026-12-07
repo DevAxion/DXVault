@@ -68,6 +68,7 @@ func runBackupsList(args []string) error {
 		return err
 	}
 	if *asJSON {
+		repo.StripFileCatalogs(list) // file-share catalogs can hold millions of entries; browse them with fileshare-browse
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(list)

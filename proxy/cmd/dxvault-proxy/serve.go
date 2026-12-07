@@ -313,6 +313,7 @@ func (d *proxyDaemon) handleRepoBackups(w http.ResponseWriter, r *http.Request) 
 	if list == nil {
 		list = []repo.BackupManifest{}
 	}
+	repo.StripFileCatalogs(list)
 	writeJSON(w, http.StatusOK, list)
 }
 

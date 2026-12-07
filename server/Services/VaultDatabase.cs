@@ -86,7 +86,7 @@ public sealed record RepositorySecretRecord(
     string PlainPassphrase
 );
 
-public sealed class VaultDatabase
+public sealed partial class VaultDatabase
 {
     private readonly string _connectionString;
     private readonly IDataProtector _protector;
@@ -343,6 +343,18 @@ public sealed class VaultDatabase
                 free_bytes INTEGER NOT NULL DEFAULT 0,
                 last_error TEXT,
                 last_checked_utc TEXT,
+                created_utc TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS file_shares (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                path TEXT NOT NULL,
+                include_masks TEXT,
+                exclude_masks TEXT,
+                use_vss INTEGER NOT NULL DEFAULT 1,
+                backup_acl INTEGER NOT NULL DEFAULT 1,
                 created_utc TEXT NOT NULL
             );
 
@@ -1368,8 +1380,15 @@ public sealed class VaultDatabase
             {
                 "system" => "system",
                 "system-raw" => "system-raw",
+                "fileshare" => "fileshare",
                 _ => "path"
             };
+            if (scope == "fileshare")
+            {
+                var share = GetFileShare(req.SourcePath ?? "") ?? throw new InvalidOperationException("File share tapılmadı.");
+                if (share.AgentId != agent.Id) throw new InvalidOperationException("File share başqa agentə aiddir.");
+                return new ResolvedScheduleSource(repo, agent.Id, $"Agent: {agent.Name}", share.ManifestKey, $"{share.Name} ({share.Path})", scope, true);
+            }
             if (scope == "path" && string.IsNullOrWhiteSpace(req.SourcePath))
                 throw new InvalidOperationException("Qovluq seçimi üçün mənbə yolu (SourcePath) vacibdir.");
 

@@ -104,16 +104,7 @@ func (r *Repo) LockBackup(backupID string, lockUntilUTC time.Time) (BackupManife
 			}
 		}
 	}
-	for _, d := range m.Disks {
-		for _, c := range d.Chunks {
-			markPackRO(c.Hash)
-		}
-		for _, ext := range d.Extents {
-			for _, c := range ext.Chunks {
-				markPackRO(c.Hash)
-			}
-		}
-	}
+	forEachChunkRef(m, func(c ManifestChunkRef) { markPackRO(c.Hash) })
 	if wormErr != nil {
 		fmt.Fprintf(os.Stderr, "WARN: kernel immutable flag (chattr +i) could not be set: %v — run the proxy as root on ext4/XFS for full WORM protection\n", wormErr)
 	}

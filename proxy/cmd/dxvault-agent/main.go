@@ -131,6 +131,11 @@ func runServe(args []string) error {
 		mux.HandleFunc("/v1/restore/stream", d.auth(d.handleRestoreStream))
 		mux.HandleFunc("/v1/pitr/archive", d.auth(d.handlePITRArchive))
 		mux.HandleFunc("/v1/pitr/restore", d.auth(d.handlePITRRestore))
+		mux.HandleFunc("/v1/fs/shares", d.auth(d.handleFSShares))
+		mux.HandleFunc("/v1/fs/scan", d.auth(d.handleFSScan))
+		mux.HandleFunc("/v1/fs/backup", d.auth(d.handleFSBackup))
+		mux.HandleFunc("/v1/fs/restore", d.auth(d.handleFSRestore))
+		mux.HandleFunc("/v1/fs/prune", d.auth(d.handleFSPrune))
 
 		srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 15 * time.Second}
 		go func() {

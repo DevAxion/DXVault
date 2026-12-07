@@ -79,7 +79,7 @@ public interface IProxyRunner
         Action<string>? onLog = null);
 }
 
-public sealed class LocalCliProxyRunner : IProxyRunner
+public sealed partial class LocalCliProxyRunner : IProxyRunner
 {
     private readonly string _proxyBinaryPath;
     private readonly int _syncTimeoutSeconds;

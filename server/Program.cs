@@ -59,6 +59,7 @@ builder.Services.AddSingleton<MaintenanceService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MaintenanceService>());
 builder.Services.AddSingleton<BackupExecutionService>();
 builder.Services.AddSingleton<GuestAgentService>();
+builder.Services.AddSingleton<FileShareService>();
 builder.Services.AddSingleton<LiveMountManager>();
 builder.Services.AddSingleton<NasMountService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<NasMountService>());
@@ -983,6 +984,128 @@ api.MapPost("/agents/{id}/pitr/archive", async (string id, AgentPitrArchiveReque
     catch (Exception ex)
     {
         return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+// ---------- File shares (Veeam-style NAS backup through the in-guest agent) ----------
+
+api.MapGet("/fileshares", (VaultDatabase db) => Results.Ok(db.ListFileShares()));
+
+api.MapGet("/agents/{id}/shares", async (string id, FileShareService fs, CancellationToken ct) =>
+{
+    try { return Results.Ok(await fs.ListAgentSharesAsync(id, ct)); }
+    catch (KeyNotFoundException ex) { return Results.NotFound(new { error = ex.Message }); }
+    catch (Exception ex) { return Results.BadRequest(new { error = ex.Message }); }
+});
+
+static string? ValidateFileShare(FileShareCreateRequest req, VaultDatabase db)
+{
+    if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.Path) || string.IsNullOrWhiteSpace(req.AgentId))
+        return "Ad, agent və yol vacibdir.";
+    if (db.GetGuestAgentById(req.AgentId) is null) return "Agent tapılmadı.";
+    if (req.Path.Trim().Length > 1024 || req.Path.Contains('\0')) return "Yol yanlışdır.";
+    return null;
+}
+
+api.MapPost("/fileshares", (FileShareCreateRequest req, VaultDatabase db) =>
+{
+    if (ValidateFileShare(req, db) is { } err) return Results.BadRequest(new { error = err });
+    var created = db.CreateFileShare(req);
+    db.RecordSecurityEvent("INFO", "FILESHARE_ADDED", $"File share əlavə edildi: {created.Name} ({created.AgentName}: {created.Path})");
+    return Results.Created($"/api/fileshares/{created.Id}", created);
+});
+
+api.MapPut("/fileshares/{id}", (string id, FileShareCreateRequest req, VaultDatabase db) =>
+{
+    if (ValidateFileShare(req, db) is { } err) return Results.BadRequest(new { error = err });
+    var updated = db.UpdateFileShare(id, req);
+    return updated is null ? Results.NotFound() : Results.Ok(updated);
+});
+
+api.MapDelete("/fileshares/{id}", (string id, HttpContext ctx, VaultDatabase db) =>
+{
+    if (!IsDestructiveConfirmed(ctx, db, sessionProtector))
+        return Results.Json(new { error = "Destruktiv əməliyyat kilidi aktivdir. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
+    var share = db.GetFileShare(id);
+    if (share is null || !db.DeleteFileShare(id)) return Results.NotFound();
+    db.RecordSecurityEvent("WARN", "FILESHARE_REMOVED", $"File share silindi: {share.Name} ({share.Path}). Mövcud backup-lar repository-də qalır.");
+    return Results.NoContent();
+});
+
+api.MapPost("/fileshares/{id}/backup", async (string id, FileShareBackupRequest req, VaultDatabase db, GuestAgentService agentSvc, CancellationToken ct) =>
+{
+    var share = db.GetFileShare(id);
+    if (share is null) return Results.NotFound();
+    if (string.IsNullOrWhiteSpace(req.RepositoryId)) return Results.BadRequest(new { error = "RepositoryId vacibdir." });
+    try
+    {
+        var job = await agentSvc.StartBackupAsync(share.AgentId, new AgentBackupStartRequest(share.Id, req.RepositoryId, share.UseVss, "fileshare"), ct);
+        return Results.Accepted($"/api/jobs/{job.Id}", job);
+    }
+    catch (Exception ex) { return Results.BadRequest(new { error = ex.Message }); }
+});
+
+api.MapGet("/fileshares/{id}/restore-points", async (string id, string? repositoryId, VaultDatabase db, FileShareService fs, CancellationToken ct) =>
+{
+    var share = db.GetFileShare(id);
+    return share is null ? Results.NotFound() : Results.Ok(await fs.ListRestorePointsAsync(share, repositoryId, ct));
+});
+
+api.MapGet("/fileshares/{id}/browse", async (string id, string repositoryId, string backupId, string? dir, string? search, VaultDatabase db, FileShareService fs, CancellationToken ct) =>
+{
+    if (db.GetFileShare(id) is null) return Results.NotFound();
+    try { return Results.Ok(await fs.BrowseAsync(repositoryId, backupId, dir, search, ct)); }
+    catch (Exception ex) { return Results.BadRequest(new { error = ex.Message }); }
+});
+
+api.MapGet("/fileshares/{id}/versions", async (string id, string repositoryId, string path, VaultDatabase db, FileShareService fs, CancellationToken ct) =>
+{
+    var share = db.GetFileShare(id);
+    if (share is null) return Results.NotFound();
+    try { return Results.Ok(await fs.VersionsAsync(share, repositoryId, path, ct)); }
+    catch (Exception ex) { return Results.BadRequest(new { error = ex.Message }); }
+});
+
+api.MapPost("/fileshares/{id}/restore", async (string id, FileShareRestoreRequest req, HttpContext ctx, VaultDatabase db, FileShareService fs, CancellationToken ct) =>
+{
+    var share = db.GetFileShare(id);
+    if (share is null) return Results.NotFound();
+    if (FileShareService.Validate(req) is { } err) return Results.BadRequest(new { error = err });
+    try
+    {
+        if (req.DryRun) return Results.Ok(await fs.PreviewAsync(share, req, ct));
+        if (FileShareService.IsDestructive(req) && !IsDestructiveConfirmed(ctx, db, sessionProtector))
+        {
+            db.RecordSecurityEvent("WARN", "DESTRUCTIVE_BLOCKED", $"File share {req.Mode} bloklandı (təsdiq kodu yoxdur): {share.Name}");
+            return Results.Json(new { error = "Bu bərpa canlı faylların üzərinə yazır/köçürür. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
+        }
+        var user = TryGetSessionUser(ctx, db, sessionProtector)?.Username;
+        var job = fs.StartRestore(share, req, user);
+        return Results.Accepted($"/api/jobs/{job.Id}", job);
+    }
+    catch (KeyNotFoundException ex) { return Results.NotFound(new { error = ex.Message }); }
+    catch (Exception ex) { return Results.BadRequest(new { error = ex.Message }); }
+});
+
+api.MapGet("/fileshares/{id}/zip", async (string id, string repositoryId, string backupId, string[]? p, HttpContext ctx, VaultDatabase db, FileShareService fs, CancellationToken ct) =>
+{
+    var share = db.GetFileShare(id);
+    if (share is null) return Results.NotFound();
+    var paths = (p ?? []).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+    var baseName = paths.Count == 1 ? Path.GetFileName(paths[0].TrimEnd('/')) : share.Name;
+    var safe = new string(baseName.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_').ToArray());
+    ctx.Response.ContentType = "application/zip";
+    ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"{safe}-{backupId[..Math.Min(15, backupId.Length)]}.zip\"";
+    try
+    {
+        await fs.StreamZipAsync(repositoryId, backupId, paths, ctx.Response.Body, ct);
+        return Results.Empty;
+    }
+    catch (Exception ex)
+    {
+        if (!ctx.Response.HasStarted) return Results.BadRequest(new { error = ex.Message });
+        ctx.Abort();
+        return Results.Empty;
     }
 });
 

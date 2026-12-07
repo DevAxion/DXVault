@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DXVault — VM Backup Control Plane</title>
   <script>document.documentElement.dataset.theme=localStorage.getItem("dxvault_theme")||"dark";</script>
-  <link rel="stylesheet" href="/styles.css?v=21" />
+  <link rel="stylesheet" href="/styles.css?v=28" />
 </head>
 <body>
   <div class="shell">
@@ -23,6 +23,7 @@
         <div class="nav-group">Qorunma</div>
         <button class="nav-item" data-tab="jobs"><span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m10 8.5 5 3.5-5 3.5z"/></svg><span>Backup &amp; Bərpa</span></span><span class="nav-pill" id="navJobsCount">0</span></button>
         <button class="nav-item" data-tab="schedules"><span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Planlar &amp; Retention</span></span><span class="nav-pill" id="navSchedulesCount">0</span></button>
+        <button class="nav-item" data-tab="fileshares"><span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8"/></svg><span>File Share-lər</span></span><span class="nav-pill" id="navFsCount">0</span></button>
         <div class="nav-group">İnfrastruktur</div>
         <button class="nav-item" data-tab="targets"><span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span>Hypervisor / Cloud</span></span><span class="nav-pill" id="navTargetsCount">0</span></button>
         <button class="nav-item" data-tab="vms"><span class="nav-label"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>Virtual maşınlar</span></span><span class="nav-pill" id="navVmsCount">0</span></button>
@@ -485,6 +486,32 @@
             Hələ In-Guest Agent əlavə edilməyib. Maşında <code>dxvault-agent serve</code> işə salıb <strong>+ Agent Əlavə Et</strong> sıxın.
           </div>
         </div>
+      </section>
+
+      <!-- TAB: FILE SHARES -->
+      <section id="tab-fileshares" class="tab-panel">
+        <div class="note-box">
+          <b>Necə işləyir:</b> Windows fayl serverinə DXVault agent qoyulur → burada onun qovluqları <b>File Share</b> kimi əlavə olunur →
+          backup VSS snapshot ilə alınır və <b>yalnız dəyişən fayllar</b> oxunur (fayl kataloqu: ölçü + dəyişmə tarixi).
+        </div>
+        <div class="toolbar" style="align-items: center;">
+          <h3 class="section-title" style="margin: 0; margin-right: auto;">Qorunan file share-lər</h3>
+          <button class="btn btn-primary btn-sm" id="btnAddFileShare">+ File Share əlavə et</button>
+        </div>
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Paylaşım</th><th>Server (agent)</th><th>Həcm / fayl</th><th>Son backup</th><th>Dəyişən (son)</th><th>Status</th><th class="right">Əməliyyat</th></tr>
+              </thead>
+              <tbody id="fsBody"></tbody>
+            </table>
+          </div>
+          <div id="fsEmpty" class="empty hidden">
+            Hələ file share əlavə edilməyib. Fayl serverində <code>dxvault-agent serve</code> işləsin, sonra <strong>+ File Share əlavə et</strong> sıxın.
+          </div>
+        </div>
+        <div id="fsMenu" class="fs-menu hidden"></div>
       </section>
 
       <!-- TAB: CLOUD & OFFSITE COPY -->
@@ -1341,6 +1368,145 @@
     </div>
   </div>
 
+
+  <!-- MODAL: ADD FILE SHARE -->
+  <div id="fsAddModal" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <div class="modal-head"><h2 id="fsAddTitle">File Share əlavə et</h2><button class="icon-btn" onclick="closeModal('fsAddModal')">&times;</button></div>
+      <form id="fsAddForm">
+        <div class="grid-2">
+          <label><span>Fayl serveri (agent)</span><select id="fsAgent" required></select></label>
+          <label><span>Ad</span><input type="text" id="fsName" placeholder="FS01-Finance" /></label>
+        </div>
+        <div class="fs-field">
+          <div class="fs-field-head"><span>Qovluqlar</span><button type="button" class="btn btn-secondary btn-sm" id="btnFsDiscover">Paylaşımları tap</button></div>
+          <div id="fsShareList" class="fs-tree"><div class="muted small">Agent seçib "Paylaşımları tap" sıxın və ya yolu aşağıda yazın.</div></div>
+          <input type="text" id="fsManualPath" placeholder="və ya əl ilə: D:\Shares\Finance" />
+        </div>
+        <div class="grid-2">
+          <label><span>Daxil et (maska, boş = hamısı)</span><input type="text" id="fsInclude" placeholder="*.docx; *.xlsx; *.pdf" /></label>
+          <label><span>Çıxar (maska)</span><input type="text" id="fsExclude" value="~$*; *.tmp; Thumbs.db; *.lock" /></label>
+        </div>
+        <label class="checkbox"><input type="checkbox" id="fsVss" checked /><span><b>VSS snapshot istifadə et</b> — açıq Excel/Word faylları da düzgün götürülür</span></label>
+        <label class="checkbox"><input type="checkbox" id="fsAcl" checked /><span><b>NTFS icazələrini (ACL) və atributları saxla</b> — restore zamanı geri qaytarılır</span></label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('fsAddModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnFsSave">Əlavə et</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: FILE SHARE PLAN -->
+  <div id="fsPlanModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head"><h2>File Share backup planı</h2><button class="icon-btn" onclick="closeModal('fsPlanModal')">&times;</button></div>
+      <form id="fsPlanForm">
+        <div class="fs-chips" id="fsPlanShares"></div>
+        <div class="grid-2">
+          <label><span>Repository</span><select id="fsPlanRepo" required></select></label>
+          <label><span>Cədvəl</span><select id="fsPlanType"><option value="daily">Hər gün</option><option value="interval">Hər N saatdan bir</option></select></label>
+        </div>
+        <div class="grid-2">
+          <label id="fsPlanTimeWrap"><span>Vaxt</span><input type="time" id="fsPlanTime" value="01:00" /></label>
+          <label id="fsPlanIntWrap" class="hidden"><span>Interval (saat)</span><input type="number" id="fsPlanInterval" min="1" max="168" value="4" /></label>
+        </div>
+        <div class="muted small">Dəyişən fayllar fayl kataloqu ilə tapılır (ölçü + dəyişmə tarixi); dəyişməyən fayl oxunmur. Saxlama (GFS):</div>
+        <div class="grid-4">
+          <label><span>Son N</span><input type="number" id="fsKeepLast" min="1" value="7" /></label>
+          <label><span>Günlük</span><input type="number" id="fsKeepDaily" min="0" value="14" /></label>
+          <label><span>Həftəlik</span><input type="number" id="fsKeepWeekly" min="0" value="8" /></label>
+          <label><span>Aylıq</span><input type="number" id="fsKeepMonthly" min="0" value="12" /></label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('fsPlanModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary">Yadda saxla</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: FILES AND FOLDERS -->
+  <div id="fsFilesModal" class="modal-backdrop hidden">
+    <div class="modal modal-xl">
+      <div class="modal-head"><h2 id="fsFilesTitle">Files and folders</h2><button class="icon-btn" onclick="closeModal('fsFilesModal')">&times;</button></div>
+      <div class="fs-files">
+        <div class="fs-files-top">
+          <div class="muted small">Restore nöqtəsi</div>
+          <input type="search" id="fsSearch" placeholder="⌕ Fayl adı axtar (seçilmiş nöqtədə)" />
+        </div>
+        <div class="fs-timeline" id="fsFilesTimeline"></div>
+        <div class="fs-crumbs" id="fsCrumbs"></div>
+        <div class="table-wrap fs-list-wrap">
+          <table class="fs-list">
+            <thead><tr><th style="width:28px"><input type="checkbox" id="fsSelAll" /></th><th>Ad</th><th class="right">Ölçü</th><th>Dəyişib</th><th>Versiyalar</th></tr></thead>
+            <tbody id="fsFilesBody"></tbody>
+          </table>
+        </div>
+        <div class="fs-versions hidden" id="fsVersions"></div>
+        <div class="fs-files-foot">
+          <span class="muted small" id="fsSelInfo">Heç nə seçilməyib</span>
+          <span style="margin-left:auto"></span>
+          <button class="btn btn-secondary" id="btnFsZip" disabled>⬇ ZIP yüklə</button>
+          <button class="btn btn-secondary" id="btnFsOther" disabled>Başqa yerə restore…</button>
+          <button class="btn btn-primary" id="btnFsOrig" disabled>Orijinal yerə restore…</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: RESTORE OPTIONS (files / entire share) -->
+  <div id="fsRestoreModal" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <div class="modal-head"><h2 id="fsRestoreTitle">Restore</h2><button class="icon-btn" onclick="closeModal('fsRestoreModal')">&times;</button></div>
+      <form id="fsRestoreForm">
+        <div class="grid-2" id="fsRPointWrap">
+          <label><span>Restore nöqtəsi</span><select id="fsRPoint"></select></label>
+          <label><span>Hara</span><select id="fsRDest">
+            <option value="orig">Orijinal yerə</option>
+            <option value="folder">Başqa qovluğa (eyni server)</option>
+            <option value="agent">Başqa serverə (agent)</option>
+          </select></label>
+        </div>
+        <div class="grid-2" id="fsRTargetWrap">
+          <label id="fsRAgentWrap" class="hidden"><span>Hədəf agent</span><select id="fsRAgent"></select></label>
+          <label id="fsRRootWrap" class="hidden"><span>Hədəf qovluq</span><input type="text" id="fsRRoot" placeholder="E:\Restore\Finance" /></label>
+        </div>
+        <div class="muted small" style="margin-top:6px">Hədəfdə eyni adlı fayl varsa</div>
+        <div class="fs-cards" id="fsRConflict">
+          <div class="fs-card" data-v="overwrite"><b>Üzərinə yaz</b><small>Mövcud faylı backup-dakı ilə əvəz et (2FA)</small></div>
+          <div class="fs-card on" data-v="keepboth"><b>Hər ikisini saxla</b><small id="fsKeepBothHint">ad_RESTORED-tarix.ext</small></div>
+          <div class="fs-card" data-v="ifolder"><b>Yalnız köhnədirsə</b><small>Hədəfdəki daha yenidirsə toxunma</small></div>
+          <div class="fs-card" data-v="skip"><b>Keç</b><small>Yalnız hədəfdə olmayanları yaz</small></div>
+        </div>
+        <div class="muted small" id="fsRSummary"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('fsRestoreModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnFsRestoreGo">Restore et</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: ROLLBACK -->
+  <div id="fsRollbackModal" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <div class="modal-head"><h2 id="fsRbTitle">Rollback to a point in time</h2><button class="icon-btn" onclick="closeModal('fsRollbackModal')">&times;</button></div>
+      <form id="fsRollbackForm">
+        <div class="note-box"><b>Fidyə virusundan sonra:</b> paylaşım seçilmiş vaxtdakı vəziyyətə qaytarılır. Dəyişməyən fayllara toxunulmur — yalnız fərqlər yazılır.</div>
+        <div class="muted small">Hansı vaxta?</div>
+        <div class="fs-timeline" id="fsRbTimeline"></div>
+        <div class="fs-stats" id="fsRbStats"><div class="muted small">Restore nöqtəsi seçin — fərqlər hesablanacaq.</div></div>
+        <label class="checkbox"><input type="checkbox" id="fsRbDeleteNew" /><span><b>Bu tarixdən sonra yaranmış faylları sil</b> — əvvəlcə <code>.dxvault-rollback-&lt;tarix&gt;</code> qovluğuna köçürülür (geri qaytarmaq olar)</span></label>
+        <div class="fs-newlist hidden" id="fsRbNewList"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('fsRollbackModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-danger" id="btnFsRbGo" disabled>Rollback et (2FA təsdiqi)</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- MODAL: REMOTE PUSH-DEPLOY AGENT -->
   <div id="agentDeployModal" class="modal-backdrop hidden">
     <div class="modal">
@@ -1976,6 +2142,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=27"></script>
+  <script src="/app.js?v=28"></script>
+  <script src="/fileshare.js?v=28"></script>
 </body>
 </html>

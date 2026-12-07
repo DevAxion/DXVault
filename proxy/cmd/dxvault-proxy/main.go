@@ -78,6 +78,18 @@ func main() {
 		err = runAgentBackup(os.Args[2:])
 	case "agent-restore":
 		err = runAgentRestore(os.Args[2:])
+	case "fileshare-shares":
+		err = runFileShareShares(os.Args[2:])
+	case "fileshare-backup":
+		err = runFileShareBackup(os.Args[2:])
+	case "fileshare-browse":
+		err = runFileShareBrowse(os.Args[2:])
+	case "fileshare-versions":
+		err = runFileShareVersions(os.Args[2:])
+	case "fileshare-restore":
+		err = runFileShareRestore(os.Args[2:])
+	case "fileshare-zip":
+		err = runFileShareZip(os.Args[2:])
 	case "serve":
 		err = runServe(os.Args[2:])
 	case "install-service":
@@ -128,6 +140,12 @@ Usage:
   dxvault-proxy deploy-agent      --os <linux|windows> --host <ip> --user <u> --agent-bin <file> --token <t>
   dxvault-proxy agent-backup      --agent-url <url> --agent-token <t> --repo <dir> --scope <path|system|system-raw> [--path <dir>]
   dxvault-proxy agent-restore     --agent-url <url> --agent-token <t> --repo <dir> --backup-id <id> --out <dir>
+  dxvault-proxy fileshare-shares  --agent-url <url> --agent-token <t>
+  dxvault-proxy fileshare-backup  --agent-url <url> --repo <dir> --path <share dir> --share-key <id> [--include/--exclude masks] [--acl] [--json]
+  dxvault-proxy fileshare-browse  --repo <dir> --backup <id> [--dir <path>] [--search <text>]
+  dxvault-proxy fileshare-versions --repo <dir> --share-key <id> --path <file>
+  dxvault-proxy fileshare-restore --agent-url <url> --repo <dir> --backup <id> --mode files|share|rollback [--paths a,b] [--root dir] [--conflict overwrite|keepboth|ifolder|skip] [--delete-new] [--dry-run]
+  dxvault-proxy fileshare-zip     --repo <dir> --backup <id> [--paths a,b] --out <file|->
   dxvault-proxy serve             --listen :8443 --token <secret> [--tls-cert c --tls-key k]
   dxvault-proxy install-service   --listen :8443 --token <secret> [--service-name DXVaultProxy]
   dxvault-proxy uninstall-service [--service-name DXVaultProxy]

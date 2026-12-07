@@ -194,28 +194,13 @@ func (r *Repo) gcLocked() (GCStats, error) {
 	liveHashes := make(map[string]bool)
 	lockedHashes := make(map[string]bool)
 	for _, m := range manifests {
-		if isBackupLocked(m, now) {
-			for _, d := range m.Disks {
-				for _, ref := range d.Chunks {
-					lockedHashes[ref.Hash] = true
-				}
-				for _, ext := range d.Extents {
-					for _, ref := range ext.Chunks {
-						lockedHashes[ref.Hash] = true
-					}
-				}
+		locked := isBackupLocked(m, now)
+		forEachChunkRef(m, func(ref ManifestChunkRef) {
+			liveHashes[ref.Hash] = true
+			if locked {
+				lockedHashes[ref.Hash] = true
 			}
-		}
-		for _, d := range m.Disks {
-			for _, ref := range d.Chunks {
-				liveHashes[ref.Hash] = true
-			}
-			for _, ext := range d.Extents {
-				for _, ref := range ext.Chunks {
-					liveHashes[ref.Hash] = true
-				}
-			}
-		}
+		})
 	}
 
 	// Partition index entries by packID and detect packs with dead chunks.

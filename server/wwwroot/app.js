@@ -178,6 +178,7 @@ async function refreshAll() {
   populateProxySelector();
   await refreshVms();
   renderOverview();
+  window.fsRefresh?.();
 
   if (state.repos.length > 0 && $("restoreRepoSelect").value) {
     await loadRepoBackups();

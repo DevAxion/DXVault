@@ -81,6 +81,9 @@ type BackupManifest struct {
 	Controller     string         `json:"controller,omitempty"`
 	SnapshotName   string         `json:"snapshot_name"`
 	Disks          []ManifestDisk `json:"disks"`
+	// Files is the full file catalog of a "fileshare" backup (every file, unchanged ones reuse earlier chunk refs).
+	Files     []ManifestFile  `json:"files,omitempty"`
+	FileShare *FileShareStats `json:"fileshare,omitempty"`
 }
 
 // BackupStats summarizes deduplication, compression, entropy, and throughput for a backup run.

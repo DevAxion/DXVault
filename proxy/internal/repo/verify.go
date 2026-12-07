@@ -91,16 +91,7 @@ func (r *Repo) Verify(full bool, progress func(done, total int)) (VerifyResult, 
 		}
 	}
 	for _, m := range manifests {
-		for _, d := range m.Disks {
-			for _, c := range d.Chunks {
-				add(m, c)
-			}
-			for _, e := range d.Extents {
-				for _, c := range e.Chunks {
-					add(m, c)
-				}
-			}
-		}
+		forEachChunkRef(m, func(c ManifestChunkRef) { add(m, c) })
 	}
 	res.UniqueChunks = len(refs)
 

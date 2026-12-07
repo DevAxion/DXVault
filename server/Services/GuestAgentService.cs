@@ -21,6 +21,7 @@ public sealed class GuestAgentService
     private readonly VaultDatabase _db;
     private readonly EmailAlertService _alerts;
     private readonly IProxyRunner _proxy;
+    private readonly LocalCliProxyRunner _local;
     private readonly IHostEnvironment _env;
     private readonly ILogger<GuestAgentService> _logger;
     private readonly ConcurrentDictionary<string, ActiveAgentJobState> _active = new();
@@ -29,12 +30,14 @@ public sealed class GuestAgentService
         VaultDatabase db,
         EmailAlertService alerts,
         IProxyRunner proxy,
+        LocalCliProxyRunner local,
         IHostEnvironment env,
         ILogger<GuestAgentService> logger)
     {
         _db = db;
         _alerts = alerts;
         _proxy = proxy;
+        _local = local;
         _env = env;
         _logger = logger;
     }
@@ -57,20 +60,31 @@ public sealed class GuestAgentService
         {
             "system" => "system",
             "system-raw" => "system-raw",
+            "fileshare" => "fileshare",
             _ => "path"
         };
+        // File share plans carry the share id in SourcePath.
+        FileShareDto? share = null;
+        if (scope == "fileshare")
+        {
+            share = _db.GetFileShare(req.SourcePath ?? "")
+                ?? throw new InvalidOperationException("File share tapılmadı.");
+            if (!string.Equals(share.AgentId, agent.Id, StringComparison.Ordinal))
+                throw new InvalidOperationException("File share başqa agentə aiddir.");
+        }
         var labelPath = scope switch
         {
             "system" => "Tam Sistem (Bütün Disklər)",
             "system-raw" => "Tam Sistem (Raw Blok)",
+            "fileshare" => share!.Path,
             _ => req.SourcePath ?? ""
         };
 
         var job = _db.CreateBackupJob(
             targetId: $"agent:{agent.Id}",
             targetName: $"Agent: {agent.Name}",
-            vmMoRef: scope == "path" ? (req.SourcePath ?? "") : scope,
-            vmName: $"{agent.Name} ({labelPath})",
+            vmMoRef: share?.ManifestKey ?? (scope == "path" ? (req.SourcePath ?? "") : scope),
+            vmName: share is null ? $"{agent.Name} ({labelPath})" : $"{share.Name} ({agent.Name}: {labelPath})",
             repoId: repo.Id,
             repoName: repo.Name,
             backupType: scope == "path" ? "agent-tar" : scope);
@@ -82,7 +96,17 @@ public sealed class GuestAgentService
         {
             try
             {
-                var res = await _proxy.RunAgentBackupControlledAsync(
+                void OnProgress(ProxyProgressUpdate prog) => _db.UpdateBackupJobProgress(
+                    job.Id, prog.BytesProcessed, prog.TotalBytes, prog.Percent, prog.SpeedMbS);
+                void OnStarted(IProxyJobHandle handle)
+                {
+                    state.Handle = handle;
+                    if (state.CancelRequested)
+                        _ = handle.SendCommandAsync("cancel");
+                }
+                var res = share is not null
+                    ? await _local.RunFileShareBackupControlledAsync(agent, share, repo.Path, repo.PlainPassphrase, OnProgress, OnStarted, state.Cts.Token)
+                    : await _proxy.RunAgentBackupControlledAsync(
                     agent,
                     scope,
                     req.SourcePath ?? "",
