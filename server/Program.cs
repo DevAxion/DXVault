@@ -1301,9 +1301,10 @@ api.MapGet("/repositories/{id}/backups/{backupId}/flr/download", async (
     }
 });
 
-api.MapGet("/live-mounts", (LiveMountManager mounts) => Results.Ok(mounts.ListMounts()));
+api.MapGet("/live-mounts", (HttpContext httpCtx, LiveMountManager mounts) =>
+    Results.Ok(mounts.ListMounts(httpCtx.Request.Host.Host)));
 
-api.MapPost("/live-mounts/start", async (LiveMountStartRequest req, VaultDatabase db, LiveMountManager mounts, CancellationToken ct) =>
+api.MapPost("/live-mounts/start", async (LiveMountStartRequest req, HttpContext httpCtx, VaultDatabase db, LiveMountManager mounts, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(req.RepositoryId) || string.IsNullOrWhiteSpace(req.BackupId))
         return Results.BadRequest(new { error = "RepositoryId və BackupId vacibdir." });
@@ -1311,13 +1312,20 @@ api.MapPost("/live-mounts/start", async (LiveMountStartRequest req, VaultDatabas
     if (repo is null) return Results.NotFound(new { error = "Repository tapılmadı." });
     try
     {
-        var dto = await mounts.StartMountAsync(repo, req.BackupId, req.DiskIndex, ct);
+        var dto = await mounts.StartMountAsync(repo, req.BackupId, req.DiskIndex, req.ExposeLan, httpCtx.Request.Host.Host, ct);
         return Results.Ok(dto);
     }
     catch (Exception ex)
     {
         return Results.BadRequest(new { error = ex.Message });
     }
+});
+
+api.MapMethods("/live-mounts/{mountId}/stream/{*fileName}", new[] { "GET", "HEAD" }, async (string mountId, HttpContext httpCtx, LiveMountManager mounts, CancellationToken ct) =>
+{
+    var download = string.Equals(httpCtx.Request.Query["download"], "1", StringComparison.Ordinal);
+    await mounts.ProxyStreamAsync(mountId, httpCtx, download, ct);
+    return Results.Empty;
 });
 
 api.MapPost("/live-mounts/{mountId}/stop", (string mountId, LiveMountManager mounts) =>

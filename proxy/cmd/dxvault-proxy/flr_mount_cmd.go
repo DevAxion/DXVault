@@ -133,47 +133,71 @@ func runLiveMount(args []string) error {
 	}
 	defer vd.Close()
 
+	diskName := liveMountFileName(vd.DiskFormat())
+	if vd.DiskFormat() == "agent-tar" || vd.DiskFormat() == "agent-system" || vd.DiskFormat() == "proxmox-lxc" || strings.HasPrefix(vd.DiskFormat(), "db-") {
+		return fmt.Errorf("backup formatı (%s) fayl/arxiv formatındadır — blok disk Live Mount yerinə 'Fayllar (FLR)' istifadə edin", vd.DiskFormat())
+	}
+	if *httpAddr == "" && *nbdAddr == "" {
+		return errors.New("at least one of --listen-http or --listen-nbd must be set")
+	}
+
+	var httpLn net.Listener
+	if strings.TrimSpace(*httpAddr) != "" {
+		httpLn, err = net.Listen("tcp", *httpAddr)
+		if err != nil {
+			return fmt.Errorf("listen HTTP live mount: %w", err)
+		}
+	}
+
+	var nbdLn net.Listener
+	if strings.TrimSpace(*nbdAddr) != "" {
+		nbdLn, err = net.Listen("tcp", *nbdAddr)
+		if err != nil {
+			if httpLn != nil {
+				_ = httpLn.Close()
+			}
+			return fmt.Errorf("listen NBD live mount: %w", err)
+		}
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, 2)
 
-	if strings.TrimSpace(*httpAddr) != "" {
-		ln, err := net.Listen("tcp", *httpAddr)
-		if err != nil {
-			return fmt.Errorf("listen HTTP live mount: %w", err)
-		}
-		fmt.Printf("Instant Live Mount (HTTP Range): http://%s/disk.img (size=%s)\n", ln.Addr().String(), formatBytes(vd.Size()))
+	if httpLn != nil {
+		fmt.Printf("Instant Live Mount (HTTP Range): http://%s/%s (size=%s, format=%s)\n", httpLn.Addr().String(), diskName, formatBytes(vd.Size()), vd.DiskFormat())
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if sErr := repo.ServeHTTPRange(ctx, ln, "disk.img", vd); sErr != nil {
+			if sErr := repo.ServeHTTPRange(ctx, httpLn, diskName, vd); sErr != nil {
 				errCh <- sErr
 			}
 		}()
 	}
 
-	if strings.TrimSpace(*nbdAddr) != "" {
-		ln, err := net.Listen("tcp", *nbdAddr)
-		if err != nil {
-			stop()
-			wg.Wait()
-			return fmt.Errorf("listen NBD live mount: %w", err)
-		}
-		fmt.Printf("Instant Live Mount (NBD TCP):    nbd://%s (size=%s, read-only)\n", ln.Addr().String(), formatBytes(vd.Size()))
+	if nbdLn != nil {
+		fmt.Printf("Instant Live Mount (NBD TCP):    nbd://%s (size=%s, read-only)\n", nbdLn.Addr().String(), formatBytes(vd.Size()))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if sErr := repo.ServeNBD(ctx, ln, vd); sErr != nil {
+			if sErr := repo.ServeNBD(ctx, nbdLn, vd); sErr != nil {
 				errCh <- sErr
 			}
 		}()
 	}
 
-	if *httpAddr == "" && *nbdAddr == "" {
-		return errors.New("at least one of --listen-http or --listen-nbd must be set")
+	httpStr := ""
+	if httpLn != nil {
+		httpStr = httpLn.Addr().String()
 	}
+	nbdStr := ""
+	if nbdLn != nil {
+		nbdStr = nbdLn.Addr().String()
+	}
+	fmt.Printf("LIVE_MOUNT_READY http=%s nbd=%s file=%s format=%s size=%d\n", httpStr, nbdStr, diskName, vd.DiskFormat(), vd.Size())
+	_ = os.Stdout.Sync()
 
 	wg.Wait()
 	close(errCh)
@@ -183,4 +207,19 @@ func runLiveMount(args []string) error {
 		}
 	}
 	return nil
+}
+
+func liveMountFileName(diskFormat string) string {
+	switch diskFormat {
+	case "stream-vmdk", "":
+		return "disk.vmdk"
+	case "kvm-qcow2":
+		return "disk.qcow2"
+	case "hyperv-vhdx":
+		return "disk.vhdx"
+	case "proxmox-qemu":
+		return "disk.vma"
+	default:
+		return "disk.raw"
+	}
 }

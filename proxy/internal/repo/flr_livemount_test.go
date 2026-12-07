@@ -246,3 +246,114 @@ func TestFLRExtractSelectedToTar(t *testing.T) {
 		t.Fatalf("unselected file HR/salary.txt should not be present")
 	}
 }
+
+func TestLiveMountNBDOptListAndGo(t *testing.T) {
+	rp, err := Init(t.TempDir(), "nbd-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rp.Close()
+
+	diskImg := make([]byte, 64*1024)
+	copy(diskImg[4096:], []byte("HELLO-NBD-GO"))
+
+	s, _ := rp.BeginBackup("vm-nbd", "vm-99", "localhost", "snap-nbd")
+	s.SetChainMetadata("full", "", "raw-cbt")
+	md := ManifestDisk{Key: 0, Label: "Hard disk 1", FileName: "disk.raw", CapacityBytes: int64(len(diskImg))}
+	if _, err := s.WriteExtent(&md, 0, bytes.NewReader(diskImg)); err != nil {
+		t.Fatal(err)
+	}
+	s.AddDiskRecord(md)
+	man, _, err := s.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vd, err := rp.OpenVirtualDisk(man.BackupID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vd.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = ServeNBD(ctx, ln, vd) }()
+
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	var greet [18]byte
+	if _, err := io.ReadFull(conn, greet[:]); err != nil {
+		t.Fatal(err)
+	}
+	_ = binary.Write(conn, binary.BigEndian, uint32(3))
+
+	// NBD_OPT_LIST (3) -> expects NBD_REP_SERVER then NBD_REP_ACK
+	_ = binary.Write(conn, binary.BigEndian, nbdOptMagic)
+	_ = binary.Write(conn, binary.BigEndian, nbdOptList)
+	_ = binary.Write(conn, binary.BigEndian, uint32(0))
+	for i, wantRep := range []uint32{nbdRepServer, nbdRepAck} {
+		var rep [20]byte
+		if _, err := io.ReadFull(conn, rep[:]); err != nil {
+			t.Fatalf("list rep %d: %v", i, err)
+		}
+		if binary.BigEndian.Uint32(rep[12:16]) != wantRep {
+			t.Fatalf("list rep %d got %d want %d", i, binary.BigEndian.Uint32(rep[12:16]), wantRep)
+		}
+		if plen := binary.BigEndian.Uint32(rep[16:20]); plen > 0 {
+			skip := make([]byte, plen)
+			if _, err := io.ReadFull(conn, skip); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// NBD_OPT_GO (7) with minimal empty-name payload -> expects NBD_REP_INFO + NBD_REP_ACK
+	var goPayload [6]byte
+	_ = binary.Write(conn, binary.BigEndian, nbdOptMagic)
+	_ = binary.Write(conn, binary.BigEndian, nbdOptGo)
+	_ = binary.Write(conn, binary.BigEndian, uint32(len(goPayload)))
+	_, _ = conn.Write(goPayload[:])
+	for i, wantRep := range []uint32{nbdRepInfo, nbdRepAck} {
+		var rep [20]byte
+		if _, err := io.ReadFull(conn, rep[:]); err != nil {
+			t.Fatalf("go rep %d: %v", i, err)
+		}
+		if binary.BigEndian.Uint32(rep[12:16]) != wantRep {
+			t.Fatalf("go rep %d got %d want %d", i, binary.BigEndian.Uint32(rep[12:16]), wantRep)
+		}
+		if plen := binary.BigEndian.Uint32(rep[16:20]); plen > 0 {
+			skip := make([]byte, plen)
+			if _, err := io.ReadFull(conn, skip); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Read 12 bytes at 4096
+	_ = binary.Write(conn, binary.BigEndian, nbdReqMagic)
+	_ = binary.Write(conn, binary.BigEndian, uint16(0))
+	_ = binary.Write(conn, binary.BigEndian, nbdCmdRead)
+	_ = binary.Write(conn, binary.BigEndian, uint64(77))
+	_ = binary.Write(conn, binary.BigEndian, uint64(4096))
+	_ = binary.Write(conn, binary.BigEndian, uint32(12))
+	var rh [16]byte
+	if _, err := io.ReadFull(conn, rh[:]); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 12)
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "HELLO-NBD-GO" {
+		t.Fatalf("unexpected NBD_OPT_GO read: %q", string(got))
+	}
+}

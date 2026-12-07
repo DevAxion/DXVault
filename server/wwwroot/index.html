@@ -381,15 +381,18 @@
           </div>
         </div>
 
-        <div id="liveMountsCard" class="card hidden" style="margin-top: 14px;">
-          <h3 style="margin-top: 0;">Aktiv Instant Live Mount Endpoint-ləri (NBD / HTTP Range)</h3>
+        <div id="liveMountsCard" class="card hidden" style="margin-top: 16px;">
+          <div class="card-head">
+            <h3>Aktiv Instant Live Mount Endpoint-ləri (NBD / HTTP Range)</h3>
+            <div class="r">Fayl çıxartmadan birbaşa disk axını</div>
+          </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Backup / Disk</th>
-                  <th>HTTP Range URL</th>
-                  <th>NBD TCP URL</th>
+                  <th>Backup / Disk / Format</th>
+                  <th>HTTP Range / Endirmə</th>
+                  <th>NBD TCP Endpoint</th>
                   <th>Başlama</th>
                   <th class="right">Əməliyyat</th>
                 </tr>
@@ -1170,6 +1173,40 @@
     </div>
   </div>
 
+  <!-- MODAL: INSTANT LIVE MOUNT -->
+  <div id="liveMountModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Instant Live Mount (Disk Qoşma)</h2>
+        <button class="icon-btn" onclick="closeModal('liveMountModal')">&times;</button>
+      </div>
+      <form id="liveMountForm">
+        <input type="hidden" id="lmRepoId" />
+        <input type="hidden" id="lmBackupId" />
+        <input type="hidden" id="lmVmName" />
+        <div class="muted" id="lmInfo"></div>
+        <label>
+          <span>Restore Point (Tarix / Backup Nöqtəsi)</span>
+          <select id="lmBackupSelect"></select>
+        </label>
+        <label>
+          <span>Mount Ediləcək Disk</span>
+          <select id="lmDiskIndex"></select>
+        </label>
+        <label class="checkbox">
+          <input type="checkbox" id="lmExposeLan" />
+          <span>NBD portunu şəbəkəyə aç (<code>0.0.0.0</code>) — başqa KVM / Proxmox / Linux serverdən qoşulmaq üçün</span>
+        </label>
+        <div id="lmWarnBox" class="hidden" style="padding:10px 12px;border:1px solid var(--warn);border-radius:5px;background:var(--warn-bg);color:var(--warn-text);font-size:12px;"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary hidden" id="btnLmSwitchFlr">Fayllar (FLR) Aç</button>
+          <button type="button" class="btn btn-secondary" onclick="closeModal('liveMountModal')">Ləğv et</button>
+          <button type="submit" class="btn btn-primary" id="btnStartLiveMount">Live Mount Başlat</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- MODAL: ADD PROXY -->
   <div id="proxyModal" class="modal-backdrop hidden">
     <div class="modal">
@@ -1869,6 +1906,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=21"></script>
+  <script src="/app.js?v=22"></script>
 </body>
 </html>

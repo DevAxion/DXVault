@@ -3224,19 +3224,66 @@ applyTheme(document.documentElement.dataset.theme || localStorage.getItem("dxvau
 // === FLR, Live Mount & DB PITR Handlers ===
 let flrContext = { repoId: "", backupId: "" };
 
+function copyMountText(text, label) {
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(() => showToast(`${label} kopyalandı.`, "ok")).catch(() => prompt(label, text));
+  } else {
+    prompt(label, text);
+  }
+}
+window.copyMountText = copyMountText;
+
+function liveMountCmdHint(m) {
+  const nbdUri = m.nbdUrl || "";
+  const hp = nbdUri.replace(/^nbd:\/\//, "");
+  const [host, port] = hp.split(":");
+  const fmt = m.diskFormat || "";
+  if (fmt === "stream-vmdk" || fmt === "kvm-qcow2" || fmt === "hyperv-vhdx") {
+    const qfmt = fmt === "stream-vmdk" ? "vmdk" : fmt === "kvm-qcow2" ? "qcow2" : "vhdx";
+    return `qemu-nbd -r -f ${qfmt} -c /dev/nbd0 "${nbdUri}"`;
+  }
+  return `sudo modprobe nbd max_part=16 && sudo nbd-client ${host || "127.0.0.1"} ${port || "10809"} /dev/nbd0 -N ""`;
+}
+
 function renderLiveMounts() {
   const card = $("liveMountsCard");
   const body = $("liveMountsBody");
   card.classList.toggle("hidden", state.liveMounts.length === 0);
-  body.innerHTML = state.liveMounts.map((m) => `
-    <tr>
-      <td><code>${esc(m.backupId)}</code> (Disk #${m.diskIndex})</td>
-      <td><code>${esc(m.httpUrl)}</code></td>
-      <td><code>${esc(m.nbdUrl)}</code></td>
-      <td>${formatTime(m.startedUtc)}</td>
-      <td class="right"><button class="btn btn-danger btn-sm" onclick="stopLiveMount('${esc(m.mountId)}')">Dayandır</button></td>
-    </tr>
-  `).join("");
+  body.innerHTML = state.liveMounts.map((m) => {
+    const fullHttp = `${window.location.origin}${m.httpUrl}`;
+    const dlHttp = `${m.httpUrl}?download=1`;
+    const fmt = m.diskFormat || "disk";
+    const sizeTxt = m.sizeBytes ? ` · ${formatBytes(m.sizeBytes)}` : "";
+    const scopeBadge = m.exposeLan
+      ? `<span class="badge badge-warn">Şəbəkə (0.0.0.0)</span>`
+      : `<span class="badge badge-muted">Lokal (127.0.0.1)</span>`;
+    const cmd = liveMountCmdHint(m);
+    return `
+      <tr>
+        <td>
+          <div class="cell-title"><code>${esc(m.backupId)}</code> · Disk #${m.diskIndex}</div>
+          <div class="cell-sub" style="max-width:none"><span class="badge badge-muted">${esc(fmt)}</span>${esc(sizeTxt)}</div>
+        </td>
+        <td>
+          <div class="action-row" style="justify-content:flex-start">
+            <a class="btn btn-secondary btn-sm" href="${esc(dlHttp)}" download="${esc(m.fileName || "disk.img")}">Endir (${esc(m.fileName || "disk")})</a>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copyMountText('${esc(fullHttp)}', 'HTTP Range URL')">URL Kopyala</button>
+          </div>
+          <div class="cell-sub" style="max-width:340px" title="${esc(fullHttp)}">${esc(m.httpUrl)}</div>
+        </td>
+        <td>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <code>${esc(m.nbdUrl)}</code>
+            ${scopeBadge}
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copyMountText('${esc(cmd)}', 'Mount əmri')">Əmr Kopyala</button>
+          </div>
+          <div class="cell-sub" style="max-width:440px" title="${esc(cmd)}">${esc(cmd)}</div>
+        </td>
+        <td class="nowrap">${formatTime(m.startedUtc)}</td>
+        <td class="right"><button class="btn btn-danger btn-sm" onclick="stopLiveMount('${esc(m.mountId)}')">Dayandır</button></td>
+      </tr>
+    `;
+  }).join("");
 }
 
 let flrSelectedPaths = new Set();
@@ -3386,21 +3433,76 @@ $("btnFlrRestoreAgent")?.addEventListener("click", async () => {
   }
 });
 
-window.startLiveMount = async (backupId) => {
+window.startLiveMount = (backupId) => {
   const repositoryId = $("restoreRepoSelect").value;
+  const b = state.repoBackups.find((x) => x.backup_id === backupId);
+  const vmName = b?.vm_name || backupId;
+  $("lmRepoId").value = repositoryId;
+  $("lmVmName").value = vmName;
+
+  const applySelection = (selId) => {
+    const man = state.repoBackups.find((x) => x.backup_id === selId) || b;
+    $("lmBackupId").value = selId;
+    const fmt = man?.disk_format || "disk";
+    $("lmInfo").textContent = `VM: ${vmName} · Format: ${fmt}`;
+
+    const disks = man?.disks || [];
+    $("lmDiskIndex").innerHTML = disks.length > 0
+      ? disks.map((d, idx) => `<option value="${idx}">Disk #${idx} — ${esc(d.label || d.file_name || "Disk")} (${formatBytes(d.capacity_bytes || d.stream_bytes)})</option>`).join("")
+      : `<option value="0">Disk #0</option>`;
+
+    const isArchive = fmt === "agent-tar" || fmt === "agent-system" || fmt === "proxmox-lxc" || fmt.startsWith("db-");
+    const warnEl = $("lmWarnBox");
+    const flrBtn = $("btnLmSwitchFlr");
+    const startBtn = $("btnStartLiveMount");
+    if (isArchive) {
+      warnEl.textContent = `Bu backup (${fmt}) blok disk deyil, fayl/arxiv formatındadır. Faylları çıxarmaq üçün 'Fayllar (FLR)' istifadə edin.`;
+      warnEl.classList.remove("hidden");
+      flrBtn.classList.remove("hidden");
+      flrBtn.onclick = () => { closeModal("liveMountModal"); openFlrModal(selId, vmName); };
+      startBtn.disabled = true;
+    } else if (fmt === "stream-vmdk" || fmt === "kvm-qcow2" || fmt === "hyperv-vhdx") {
+      warnEl.textContent = `Qeyd: Bu Full backup (${fmt}) konteyner formatındadır. Birbaşa Linux blok cihazı kimi qoşmaq üçün 'CBT Incremental' (raw-cbt) backup və ya qemu-nbd / HTTP endirmə istifadə edin.`;
+      warnEl.classList.remove("hidden");
+      flrBtn.classList.add("hidden");
+      startBtn.disabled = false;
+    } else {
+      warnEl.classList.add("hidden");
+      flrBtn.classList.add("hidden");
+      startBtn.disabled = false;
+    }
+  };
+
+  populateRestorePointSelect($("lmBackupSelect"), backupId, vmName, applySelection);
+  applySelection($("lmBackupSelect").value || backupId);
+  $("liveMountModal").classList.remove("hidden");
+};
+
+$("liveMountForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("btnStartLiveMount");
+  btn.disabled = true;
   try {
     showToast("Instant Live Mount açılır (NBD + HTTP Range)...");
     const m = await api("/api/live-mounts/start", {
       method: "POST",
-      body: JSON.stringify({ repositoryId, backupId, diskIndex: 0 }),
+      body: JSON.stringify({
+        repositoryId: $("lmRepoId").value,
+        backupId: $("lmBackupId").value,
+        diskIndex: parseInt($("lmDiskIndex").value, 10) || 0,
+        exposeLan: $("lmExposeLan").checked,
+      }),
     });
     state.liveMounts = await api("/api/live-mounts");
     renderLiveMounts();
+    closeModal("liveMountModal");
     showToast(`Live Mount hazırdır: ${m.nbdUrl}`, "ok");
   } catch (err) {
     showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
   }
-};
+});
 
 window.stopLiveMount = async (mountId) => {
   try {

@@ -659,7 +659,8 @@ public sealed record FlrListResponseDto(
 public sealed record LiveMountStartRequest(
     string RepositoryId,
     string BackupId,
-    int DiskIndex = 0
+    int DiskIndex = 0,
+    bool ExposeLan = false
 );
 
 public sealed record LiveMountDto(
@@ -669,7 +670,12 @@ public sealed record LiveMountDto(
     int DiskIndex,
     string HttpUrl,
     string NbdUrl,
-    string StartedUtc
+    string StartedUtc,
+    string? DiskFormat = null,
+    string? FileName = null,
+    long SizeBytes = 0,
+    bool ExposeLan = false,
+    int NbdPort = 0
 );
 
 public sealed record AgentPitrArchiveRequest(

@@ -25,10 +25,11 @@ type extentLayer struct {
 // VirtualDisk provides lock-free-friendly, LRU-cached random-access ReadAt over any backed-up disk
 // (both sequential FastCDC chunk streams and sparse CBT/EBS incremental extent chains) with zero full extraction.
 type VirtualDisk struct {
-	repo      *Repo
-	size      int64
-	layers    []extentLayer // ordered chronologically; later extents override earlier ones at overlapping offsets
-	openPacks map[string]*os.File
+	repo       *Repo
+	diskFormat string
+	size       int64
+	layers     []extentLayer // ordered chronologically; later extents override earlier ones at overlapping offsets
+	openPacks  map[string]*os.File
 
 	mu      sync.Mutex
 	lruList *list.List
@@ -40,6 +41,9 @@ type cachedChunk struct {
 	hash string
 	data []byte
 }
+
+// DiskFormat returns the underlying backup disk format (e.g. raw-cbt, stream-vmdk, kvm-qcow2).
+func (v *VirtualDisk) DiskFormat() string { return v.diskFormat }
 
 // OpenVirtualDisk opens an instant random-access reader over backupID[diskIdx].
 func (r *Repo) OpenVirtualDisk(backupID string, diskIdx int) (*VirtualDisk, error) {
@@ -55,7 +59,7 @@ func (r *Repo) OpenVirtualDisk(backupID string, diskIdx int) (*VirtualDisk, erro
 	if m.ParentBackupID != "" || len(m.Disks[diskIdx].Extents) > 0 {
 		chain, err = r.ResolveChain(backupID)
 		if err != nil {
-			chain = []BackupManifest{m}
+			return nil, fmt.Errorf("resolve backup chain: %w", err)
 		}
 	} else {
 		chain = []BackupManifest{m}
@@ -111,14 +115,19 @@ func (r *Repo) OpenVirtualDisk(backupID string, diskIdx int) (*VirtualDisk, erro
 		}
 	}
 
+	if totalSize <= 0 {
+		return nil, fmt.Errorf("backup %s disk #%d has 0 bytes (empty)", backupID, diskIdx)
+	}
+
 	return &VirtualDisk{
-		repo:      r,
-		size:      totalSize,
-		layers:    layers,
-		openPacks: make(map[string]*os.File),
-		lruList:   list.New(),
-		lruMap:    make(map[string]*list.Element),
-		maxLRU:    32,
+		repo:       r,
+		diskFormat: m.DiskFormat,
+		size:       totalSize,
+		layers:     layers,
+		openPacks:  make(map[string]*os.File),
+		lruList:    list.New(),
+		lruMap:     make(map[string]*list.Element),
+		maxLRU:     32,
 	}, nil
 }
 
@@ -300,8 +309,11 @@ const (
 
 	nbdOptExportName uint32 = 1
 	nbdOptAbort      uint32 = 2
+	nbdOptList       uint32 = 3
+	nbdOptInfo       uint32 = 6
 	nbdOptGo         uint32 = 7
 	nbdRepAck        uint32 = 1
+	nbdRepServer     uint32 = 2
 	nbdRepInfo       uint32 = 3
 	nbdInfoExport    uint16 = 0
 
@@ -381,7 +393,17 @@ func handleNBDConn(ctx context.Context, conn net.Conn, vd *VirtualDisk) {
 				_, _ = conn.Write(zeros[:])
 			}
 			enteredTransmission = true
-		case nbdOptGo:
+		case nbdOptList:
+			// Advertise single unnamed default export so `nbd-client -l` works cleanly.
+			var srv [4]byte
+			binary.BigEndian.PutUint32(srv[0:4], 0)
+			if err := writeNBDOptReply(conn, hdr.Option, nbdRepServer, srv[:]); err != nil {
+				return
+			}
+			if err := writeNBDOptReply(conn, hdr.Option, nbdRepAck, nil); err != nil {
+				return
+			}
+		case nbdOptInfo, nbdOptGo:
 			// Send NBD_REP_INFO (NBD_INFO_EXPORT) + NBD_REP_ACK
 			var infoPayload [12]byte
 			binary.BigEndian.PutUint16(infoPayload[0:2], nbdInfoExport)
@@ -393,7 +415,9 @@ func handleNBDConn(ctx context.Context, conn net.Conn, vd *VirtualDisk) {
 			if err := writeNBDOptReply(conn, hdr.Option, nbdRepAck, nil); err != nil {
 				return
 			}
-			enteredTransmission = true
+			if hdr.Option == nbdOptGo {
+				enteredTransmission = true
+			}
 		case nbdOptAbort:
 			_ = writeNBDOptReply(conn, hdr.Option, nbdRepAck, nil)
 			return
