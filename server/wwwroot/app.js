@@ -1663,6 +1663,12 @@ function applyRecommendedDailySynthFull() {
 }
 window.applyRecommendedDailySynthFull = applyRecommendedDailySynthFull;
 
+/** Azure VM backups are always full (snapshot + SAS copy); periodic synthetic/active full does not apply. */
+function isAzureTargetId(targetId) {
+  const t = (state.targets || []).find((x) => x.id === targetId);
+  return Boolean(t && (t.apiType === "AzureRM" || (t.targetType || "").toLowerCase() === "azure"));
+}
+
 function updateScheduleValidationUI() {
   const pfSel = $("sPeriodicFull");
   const advice = $("sPlanAdvice");
@@ -1679,7 +1685,8 @@ function updateScheduleValidationUI() {
   const kw = parseInt($("sKeepWeekly").value || "0", 10) || 0;
   const km = parseInt($("sKeepMonthly").value || "0", 10) || 0;
 
-  const isAlwaysFullVm = !isAgent && (vmMode === "full" || vmMode === "ssh");
+  const isAzureVm = !isAgent && isAzureTargetId(($("sVmKey")?.value || "").split("|")[0]);
+  const isAlwaysFullVm = !isAgent && (vmMode === "full" || vmMode === "ssh" || isAzureVm);
   const isAgentTar = isAgent && agentScope !== "system-raw";
   const isAgentRaw = isAgent && agentScope === "system-raw";
 
@@ -1699,6 +1706,7 @@ function updateScheduleValidationUI() {
   if ($("sPeriodicFullTimeWrap")) {
     $("sPeriodicFullTimeWrap").classList.toggle("hidden", !pfSel.value);
   }
+  pfSel.title = isAzureVm ? "Azure VM backup-ları hər dəfə tam alınır — dövri full lazım deyil." : "";
 
   let level = ""; // "", "err", "warn", "info"
   let html = "";
@@ -2764,6 +2772,7 @@ $("sSourceKind").addEventListener("change", toggleScheduleSourceUI);
 $("sAgentScope").addEventListener("change", toggleScheduleSourceUI);
 $("sType").addEventListener("change", syncScheduleTimingUI);
 if ($("sPeriodicFull")) $("sPeriodicFull").addEventListener("change", syncScheduleTimingUI);
+$("sVmKey")?.addEventListener("change", updateScheduleValidationUI);
 ["sMode", "sIntervalHours", "sKeepLast", "sKeepDaily", "sKeepWeekly", "sKeepMonthly"].forEach((id) => {
   const el = $(id);
   if (el) el.addEventListener("input", updateScheduleValidationUI);

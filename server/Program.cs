@@ -733,8 +733,19 @@ api.MapPost("/repositories/{id}/gc", async (string id, VaultDatabase db, IProxyR
 
 api.MapGet("/schedules", (VaultDatabase db) => Results.Ok(db.ListSchedules()));
 
+static ScheduleCreateRequest WithoutPeriodicFullForAzure(ScheduleCreateRequest req, VaultDatabase db)
+{
+    // Azure VM backups are always full; a periodic synthetic/active full would only fail every period.
+    var isAgent = string.Equals(req.SourceKind, "agent", StringComparison.OrdinalIgnoreCase);
+    return !isAgent && !string.IsNullOrWhiteSpace(req.PeriodicFullMode)
+        && string.Equals(db.GetTargetSecret(req.TargetId ?? "")?.TargetType, "azure", StringComparison.OrdinalIgnoreCase)
+        ? req with { PeriodicFullMode = "" }
+        : req;
+}
+
 api.MapPost("/schedules", (ScheduleCreateRequest req, VaultDatabase db) =>
 {
+    req = WithoutPeriodicFullForAzure(req, db);
     if (VaultDatabase.ValidateScheduleRequest(req) is { } valErr)
     {
         return Results.BadRequest(new { error = valErr });
@@ -752,6 +763,7 @@ api.MapPost("/schedules", (ScheduleCreateRequest req, VaultDatabase db) =>
 
 api.MapPut("/schedules/{id}", (string id, ScheduleCreateRequest req, VaultDatabase db) =>
 {
+    req = WithoutPeriodicFullForAzure(req, db);
     if (VaultDatabase.ValidateScheduleRequest(req) is { } valErr)
     {
         return Results.BadRequest(new { error = valErr });

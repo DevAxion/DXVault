@@ -67,8 +67,9 @@ public sealed class ScheduleBackgroundService : BackgroundService
         try
         {
             _db.MarkScheduleExecuted(sched, utcNow);
-            var periodicDue = VaultDatabase.ShouldTriggerPeriodicFull(sched, utcNow);
             var isAgent = string.Equals(sched.SourceKind, "agent", StringComparison.OrdinalIgnoreCase);
+            // Azure VM backups are always standalone fulls (azure-vhd): synthetic/active periodic full does not apply.
+            var periodicDue = !(!isAgent && IsAzureTarget(sched.TargetId)) && VaultDatabase.ShouldTriggerPeriodicFull(sched, utcNow);
             var effectiveMode = (!isAgent && periodicDue && sched.PeriodicFullMode is "daily_active" or "weekly_active")
                 ? (string.Equals(sched.Mode, "full", StringComparison.OrdinalIgnoreCase) ? "full" : "cbt-full")
                 : sched.Mode;
@@ -142,6 +143,9 @@ public sealed class ScheduleBackgroundService : BackgroundService
             throw;
         }
     }
+
+    private bool IsAzureTarget(string targetId) =>
+        string.Equals(_db.GetTargetSecret(targetId)?.TargetType, "azure", StringComparison.OrdinalIgnoreCase);
 
     private async Task RunScheduleSyntheticFullAsync(ScheduleDto sched, string sourceBackupId, CancellationToken ct)
     {
