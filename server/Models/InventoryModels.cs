@@ -344,12 +344,14 @@ public sealed record ProxyTargetDatastore(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("type")] string Type,
     [property: JsonPropertyName("capacity_bytes")] long CapacityBytes,
-    [property: JsonPropertyName("free_bytes")] long FreeBytes
+    [property: JsonPropertyName("free_bytes")] long FreeBytes,
+    [property: JsonPropertyName("hosts")] List<string>? Hosts = null
 );
 
 public sealed record ProxyTargetResources(
     [property: JsonPropertyName("datastores")] List<ProxyTargetDatastore>? Datastores,
-    [property: JsonPropertyName("networks")] List<string>? Networks
+    [property: JsonPropertyName("networks")] List<string>? Networks,
+    [property: JsonPropertyName("hosts")] List<string>? Hosts = null
 );
 
 public sealed record RestoreToEsxiRequest(
@@ -361,7 +363,8 @@ public sealed record RestoreToEsxiRequest(
     string? NetworkName = null,
     int NumCpus = 2,
     long MemoryMb = 4096,
-    bool PowerOn = false
+    bool PowerOn = false,
+    string? HostName = null
 );
 
 public sealed record DirectRestoreResult(

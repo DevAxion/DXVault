@@ -505,6 +505,11 @@ public sealed class LocalCliProxyRunner : IProxyRunner
             psi.ArgumentList.Add("--network");
             psi.ArgumentList.Add(req.NetworkName);
         }
+        if (!string.IsNullOrWhiteSpace(req.HostName))
+        {
+            psi.ArgumentList.Add("--host");
+            psi.ArgumentList.Add(req.HostName);
+        }
         if (target.InsecureTls) psi.ArgumentList.Add("--insecure");
         if (req.PowerOn) psi.ArgumentList.Add("--power-on");
         psi.ArgumentList.Add("--json");

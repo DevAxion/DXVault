@@ -489,6 +489,7 @@ type restoreEsxiReq struct {
 	Passphrase    string `json:"passphrase"`
 	BackupID      string `json:"backup_id"`
 	VMName        string `json:"vm_name"`
+	HostName      string `json:"host_name,omitempty"`
 	DatastoreName string `json:"datastore_name"`
 	NetworkName   string `json:"network_name"`
 	NumCPUs       int32  `json:"num_cpus"`
@@ -521,7 +522,7 @@ func (d *proxyDaemon) handleRestoreESXi(w http.ResponseWriter, r *http.Request) 
 	res, err := restoreHypervisorByDriver(ctx, req.Driver, 22, driver.ConnectionConfig{
 		Endpoint: req.Endpoint, Username: req.Username, Password: req.Password, Insecure: req.Insecure,
 	}, rp, man, vadp.DirectRestoreSpec{
-		VMName: req.VMName, DatastoreName: req.DatastoreName, NetworkName: req.NetworkName,
+		VMName: req.VMName, HostName: req.HostName, DatastoreName: req.DatastoreName, NetworkName: req.NetworkName,
 		NumCPUs: req.NumCPUs, MemoryMB: req.MemoryMB, PowerOn: req.PowerOn,
 	})
 	if err != nil {

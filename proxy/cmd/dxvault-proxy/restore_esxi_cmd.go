@@ -77,6 +77,7 @@ func runRestoreESXi(args []string) error {
 	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository passphrase")
 	backupID := fs.String("backup-id", "", "backup ID to restore")
 	vmName := fs.String("vm-name", "", "new VM name on ESXi")
+	hostName := fs.String("host", "", "optional target ESXi host name")
 	datastore := fs.String("datastore", "", "target ESXi datastore name")
 	network := fs.String("network", "", "optional target network name")
 	cpus := fs.Int("cpus", 2, "vCPU count")
@@ -117,6 +118,7 @@ func runRestoreESXi(args []string) error {
 		Insecure: *insecure,
 	}, r, manifest, vadp.DirectRestoreSpec{
 		VMName:        *vmName,
+		HostName:      *hostName,
 		DatastoreName: *datastore,
 		NetworkName:   *network,
 		NumCPUs:       int32(*cpus),

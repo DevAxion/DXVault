@@ -25,21 +25,24 @@ import (
 
 // TargetDatastore describes an accessible datastore on the target ESXi/vCenter.
 type TargetDatastore struct {
-	Name          string `json:"name"`
-	Type          string `json:"type"`
-	CapacityBytes int64  `json:"capacity_bytes"`
-	FreeBytes     int64  `json:"free_bytes"`
+	Name          string   `json:"name"`
+	Type          string   `json:"type"`
+	CapacityBytes int64    `json:"capacity_bytes"`
+	FreeBytes     int64    `json:"free_bytes"`
+	Hosts         []string `json:"hosts,omitempty"`
 }
 
-// TargetResources aggregates datastores and networks available for direct restore.
+// TargetResources aggregates datastores, networks, and compute hosts available for direct restore.
 type TargetResources struct {
 	Datastores []TargetDatastore `json:"datastores"`
 	Networks   []string          `json:"networks"`
+	Hosts      []string          `json:"hosts,omitempty"`
 }
 
 // DirectRestoreSpec configures creating and restoring a VM directly onto ESXi/vCenter.
 type DirectRestoreSpec struct {
 	VMName        string
+	HostName      string
 	DatastoreName string
 	NetworkName   string
 	NumCPUs       int32
@@ -66,6 +69,39 @@ func (d *Driver) ListTargetResources(ctx context.Context) (TargetResources, erro
 
 	m := view.NewManager(d.client.Client)
 
+	hostView, err := m.CreateContainerView(ctx, d.client.ServiceContent.RootFolder, []string{"HostSystem"}, true)
+	if err != nil {
+		return TargetResources{}, fmt.Errorf("create HostSystem view: %w", err)
+	}
+	defer hostView.Destroy(ctx)
+
+	var hostMOs []mo.HostSystem
+	if err := hostView.Retrieve(ctx, []string{"HostSystem"}, []string{"name", "runtime.connectionState"}, &hostMOs); err != nil {
+		return TargetResources{}, fmt.Errorf("retrieve hosts: %w", err)
+	}
+
+	hostByID := make(map[string]string, len(hostMOs))
+	var hosts []string
+	for _, h := range hostMOs {
+		if h.Name == "" {
+			continue
+		}
+		if h.Runtime.ConnectionState == types.HostSystemConnectionStateConnected || h.Runtime.ConnectionState == "" {
+			hostByID[h.Self.Value] = h.Name
+			hosts = append(hosts, h.Name)
+		}
+	}
+	// Fallback if ConnectionState checks above filtered everything (e.g. grey/yellow connected states).
+	if len(hosts) == 0 {
+		for _, h := range hostMOs {
+			if h.Name != "" {
+				hostByID[h.Self.Value] = h.Name
+				hosts = append(hosts, h.Name)
+			}
+		}
+	}
+	sort.Slice(hosts, func(i, j int) bool { return strings.ToLower(hosts[i]) < strings.ToLower(hosts[j]) })
+
 	dsView, err := m.CreateContainerView(ctx, d.client.ServiceContent.RootFolder, []string{"Datastore"}, true)
 	if err != nil {
 		return TargetResources{}, fmt.Errorf("create Datastore view: %w", err)
@@ -73,7 +109,7 @@ func (d *Driver) ListTargetResources(ctx context.Context) (TargetResources, erro
 	defer dsView.Destroy(ctx)
 
 	var dsMOs []mo.Datastore
-	if err := dsView.Retrieve(ctx, []string{"Datastore"}, []string{"name", "summary"}, &dsMOs); err != nil {
+	if err := dsView.Retrieve(ctx, []string{"Datastore"}, []string{"name", "summary", "host"}, &dsMOs); err != nil {
 		return TargetResources{}, fmt.Errorf("retrieve datastores: %w", err)
 	}
 
@@ -82,11 +118,22 @@ func (d *Driver) ListTargetResources(ctx context.Context) (TargetResources, erro
 		if !ds.Summary.Accessible {
 			continue
 		}
+		var dsHosts []string
+		for _, hm := range ds.Host {
+			if hm.MountInfo.Accessible != nil && !*hm.MountInfo.Accessible {
+				continue
+			}
+			if hn, ok := hostByID[hm.Key.Value]; ok {
+				dsHosts = append(dsHosts, hn)
+			}
+		}
+		sort.Slice(dsHosts, func(i, j int) bool { return strings.ToLower(dsHosts[i]) < strings.ToLower(dsHosts[j]) })
 		datastores = append(datastores, TargetDatastore{
 			Name:          ds.Name,
 			Type:          ds.Summary.Type,
 			CapacityBytes: ds.Summary.Capacity,
 			FreeBytes:     ds.Summary.FreeSpace,
+			Hosts:         dsHosts,
 		})
 	}
 	sort.Slice(datastores, func(i, j int) bool {
@@ -117,6 +164,7 @@ func (d *Driver) ListTargetResources(ctx context.Context) (TargetResources, erro
 	return TargetResources{
 		Datastores: datastores,
 		Networks:   networks,
+		Hosts:      hosts,
 	}, nil
 }
 
@@ -161,7 +209,7 @@ func (d *Driver) RestoreBackupToESXi(
 	if err != nil {
 		return DirectRestoreResult{}, fmt.Errorf("find datastore %q: %w", spec.DatastoreName, err)
 	}
-	rp, host, err := d.resolvePlacementForDatastore(ctx, finder, ds)
+	rp, host, err := d.resolvePlacementForHostAndDatastore(ctx, finder, ds, spec.HostName)
 	if err != nil {
 		return DirectRestoreResult{}, err
 	}
@@ -513,14 +561,69 @@ func formatBytesSimple(b int64) string {
 }
 
 // resolvePlacementForDatastore selects a host that mounts the target datastore and its resource pool.
-// On multi-host vCenters this avoids DefaultResourcePool/DefaultHostSystem ambiguity errors.
 func (d *Driver) resolvePlacementForDatastore(
 	ctx context.Context,
 	finder *find.Finder,
 	ds *object.Datastore,
 ) (*object.ResourcePool, *object.HostSystem, error) {
+	return d.resolvePlacementForHostAndDatastore(ctx, finder, ds, "")
+}
+
+// resolvePlacementForHostAndDatastore selects the requested ESXi host (when specified) or a host
+// that mounts the target datastore, along with its resource pool.
+func (d *Driver) resolvePlacementForHostAndDatastore(
+	ctx context.Context,
+	finder *find.Finder,
+	ds *object.Datastore,
+	preferredHost string,
+) (*object.ResourcePool, *object.HostSystem, error) {
 	var dsMO mo.Datastore
-	if err := d.client.RetrieveOne(ctx, ds.Reference(), []string{"host"}, &dsMO); err == nil && len(dsMO.Host) > 0 {
+	_ = d.client.RetrieveOne(ctx, ds.Reference(), []string{"host"}, &dsMO)
+
+	if targetHost := strings.TrimSpace(preferredHost); targetHost != "" {
+		m := view.NewManager(d.client.Client)
+		hv, err := m.CreateContainerView(ctx, d.client.ServiceContent.RootFolder, []string{"HostSystem"}, true)
+		if err != nil {
+			return nil, nil, fmt.Errorf("create HostSystem view: %w", err)
+		}
+		defer hv.Destroy(ctx)
+
+		var hostMOs []mo.HostSystem
+		if err := hv.Retrieve(ctx, []string{"HostSystem"}, []string{"name"}, &hostMOs); err != nil {
+			return nil, nil, fmt.Errorf("retrieve hosts: %w", err)
+		}
+		var matched *object.HostSystem
+		for _, h := range hostMOs {
+			if strings.EqualFold(h.Name, targetHost) {
+				matched = object.NewHostSystem(d.client.Client, h.Self)
+				break
+			}
+		}
+		if matched == nil {
+			return nil, nil, fmt.Errorf("target ESXi host %q tapılmadı", targetHost)
+		}
+		if len(dsMO.Host) > 0 {
+			accessible := false
+			for _, hm := range dsMO.Host {
+				if hm.Key.Value == matched.Reference().Value {
+					if hm.MountInfo.Accessible == nil || *hm.MountInfo.Accessible {
+						accessible = true
+					}
+					break
+				}
+			}
+			if !accessible {
+				return nil, nil, fmt.Errorf("ESXi host %q seçilmiş datastore-a (%s) çıxışı yoxdur", targetHost, ds.Name())
+			}
+		}
+		rp, err := matched.ResourcePool(ctx)
+		if err != nil || rp == nil {
+			return nil, nil, fmt.Errorf("resolve resource pool for host %q: %w", targetHost, err)
+		}
+		return rp, matched, nil
+	}
+
+	if len(dsMO.Host) > 0 {
 		for _, hm := range dsMO.Host {
 			if hm.Key.Type != "HostSystem" {
 				continue

@@ -1833,23 +1833,52 @@ window.openRestoreModal = (backupId, vmName) => {
   $("restoreModal").classList.remove("hidden");
 };
 
+let _reResources = { hosts: [], datastores: [], networks: [] };
+
+function renderRestoreDatastores() {
+  const selHost = $("reHost")?.value || "";
+  const all = _reResources.datastores || [];
+  const filtered = selHost
+    ? all.filter((d) => !Array.isArray(d.hosts) || d.hosts.length === 0 || d.hosts.includes(selHost))
+    : all;
+  $("reDatastore").innerHTML = filtered.length > 0
+    ? filtered.map((d) => {
+        const hostHint = !selHost && Array.isArray(d.hosts) && d.hosts.length > 0 ? ` · ${d.hosts.length} host` : "";
+        return `<option value="${esc(d.name)}">${esc(d.name)} (${formatBytes(d.free_bytes)} boş${esc(hostHint)})</option>`;
+      }).join("")
+    : `<option value="">${selHost ? `${esc(selHost)} hostunda aktiv datastore tapılmadı` : "Datastore tapılmadı"}</option>`;
+}
+
 async function loadEsxiTargetResources() {
   const targetId = $("reTargetId").value;
   if (!targetId) return;
   const target = state.targets.find((t) => t.id === targetId);
   $("reProxyInfo").textContent = `İdarəedici Proxy: ${target?.proxyName || "Lokal Proxy (Bu server)"}`;
+  $("reHost").innerHTML = `<option value="">Yüklənir...</option>`;
   $("reDatastore").innerHTML = `<option value="">Yüklənir...</option>`;
   $("reNetwork").innerHTML = `<option value="">Yüklənir...</option>`;
   try {
     const res = await api(`/api/targets/${targetId}/resources`);
-    const dsList = res.datastores || [];
-    const netList = res.networks || [];
-    $("reDatastore").innerHTML = dsList.length > 0
-      ? dsList.map((d) => `<option value="${esc(d.name)}">${esc(d.name)} (${formatBytes(d.free_bytes)} boş)</option>`).join("")
-      : `<option value="">Datastore tapılmadı</option>`;
+    _reResources = {
+      hosts: res.hosts || [],
+      datastores: res.datastores || [],
+      networks: res.networks || [],
+    };
+    const hosts = _reResources.hosts;
+    if (hosts.length > 0) {
+      $("reHostWrap")?.classList.remove("hidden");
+      const autoOpt = hosts.length > 1 ? `<option value="">Avtomatik (Datastore üzrə seç)</option>` : "";
+      $("reHost").innerHTML = autoOpt + hosts.map((h) => `<option value="${esc(h)}">${esc(h)}</option>`).join("");
+    } else {
+      $("reHostWrap")?.classList.add("hidden");
+      $("reHost").innerHTML = `<option value="">Avtomatik</option>`;
+    }
+    renderRestoreDatastores();
+    const netList = _reResources.networks;
     $("reNetwork").innerHTML = `<option value="">(Şəbəkə əlavə etmə)</option>` +
       netList.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
   } catch (err) {
+    $("reHost").innerHTML = `<option value="">Xəta</option>`;
     $("reDatastore").innerHTML = `<option value="">Xəta</option>`;
     showToast(err.message, "err");
   }
@@ -2288,6 +2317,7 @@ $("proxyForm").addEventListener("submit", async (e) => {
   }
 });
 $("reTargetId").addEventListener("change", loadEsxiTargetResources);
+$("reHost")?.addEventListener("change", renderRestoreDatastores);
 $("restoreEsxiForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("btnRunRestoreEsxi");
@@ -2298,6 +2328,7 @@ $("restoreEsxiForm").addEventListener("submit", async (e) => {
       repositoryId: $("reRepoId").value,
       backupId: $("reBackupId").value,
       targetId: $("reTargetId").value,
+      hostName: $("reHost")?.value || null,
       vmName: $("reVmName").value.trim(),
       datastoreName: $("reDatastore").value,
       networkName: $("reNetwork").value || null,

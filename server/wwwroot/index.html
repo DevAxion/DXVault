@@ -1122,10 +1122,16 @@
           <span>Restore Point (Tarix / Backup Nöqtəsi)</span>
           <select id="reBackupSelect"></select>
         </label>
-        <label>
-          <span>Hədəf vCenter / ESXi</span>
-          <select id="reTargetId" required></select>
-        </label>
+        <div class="grid-2">
+          <label>
+            <span>Hədəf vCenter / ESXi</span>
+            <select id="reTargetId" required></select>
+          </label>
+          <label id="reHostWrap">
+            <span>Hədəf ESXi Host</span>
+            <select id="reHost"></select>
+          </label>
+        </div>
         <label>
           <span>Yeni VM Adı</span>
           <input type="text" id="reVmName" required placeholder="Win10-Restored" />
@@ -1863,6 +1869,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=20"></script>
+  <script src="/app.js?v=21"></script>
 </body>
 </html>

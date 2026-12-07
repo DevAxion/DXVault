@@ -175,8 +175,8 @@ public sealed class BackupExecutionService
             long lastBytes = 0;
             try
             {
-                _logger.LogInformation("Starting direct restore job {JobId}: {BackupId} -> {TargetName}/{VmName}",
-                    job.Id, req.BackupId, target.Name, req.VmName);
+                _logger.LogInformation("Starting direct restore job {JobId}: {BackupId} -> {TargetName}/{HostName}/{VmName}",
+                    job.Id, req.BackupId, target.Name, string.IsNullOrWhiteSpace(req.HostName) ? "auto" : req.HostName, req.VmName);
 
                 var res = await _proxy.RestoreToEsxiAsync(
                     target,

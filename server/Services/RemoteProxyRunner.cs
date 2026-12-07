@@ -68,6 +68,7 @@ public sealed class RemoteProxyClient
             passphrase = repoPassphrase,
             backup_id = req.BackupId,
             vm_name = req.VmName,
+            host_name = req.HostName ?? "",
             datastore_name = req.DatastoreName,
             network_name = req.NetworkName ?? "",
             num_cpus = Math.Max(1, req.NumCpus),
