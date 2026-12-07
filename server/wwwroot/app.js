@@ -3546,6 +3546,7 @@ window.startLiveMount = async (backupId) => {
 
   populateRestorePointSelect($("lmBackupSelect"), backupId, vmName, applySelection);
   applySelection($("lmBackupSelect").value || backupId);
+  $("lmStatus")?.classList.add("hidden");
   $("liveMountModal").classList.remove("hidden");
   if (vmwareTargets.length > 0) {
     await loadLiveMountTargetResources();
@@ -3556,6 +3557,8 @@ $("liveMountForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("btnStartLiveMount");
   const mode = $("lmMode").value || "esxi";
+  const stEl = $("lmStatus");
+  stEl?.classList.add("hidden");
   btn.disabled = true;
   try {
     showToast(mode === "esxi"
@@ -3586,7 +3589,11 @@ $("liveMountForm")?.addEventListener("submit", async (e) => {
       ? `ESXi-yə Instant Mount edildi: ${m.vmName} (${m.datastoreName})`
       : `Live Mount hazırdır: ${m.nbdUrl}`, "ok");
   } catch (err) {
-    showToast(err.message, "err");
+    if (stEl) {
+      stEl.textContent = `Live Mount xətası: ${err.message}`;
+      stEl.classList.remove("hidden");
+    }
+    showToast(err.message.split("\n")[0], "err");
   } finally {
     btn.disabled = false;
   }

@@ -132,10 +132,16 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 
 	poweredOn := false
 	if spec.PowerOn {
+		d.waitVmReadyForPowerOn(ctx, vmRef)
 		if err := powerOnWithStateRetry(ctx, vm); err != nil {
-			_ = vm.Unregister(ctx)
+			for i := 0; i < 3; i++ {
+				if uErr := vm.Unregister(ctx); uErr == nil || isNotFoundErr(uErr) {
+					break
+				}
+				time.Sleep(time.Second)
+			}
 			_ = dsSys.Remove(ctx, ds)
-			return InstantMountResult{}, fmt.Errorf("PowerOn instant VM: %w", err)
+			return InstantMountResult{}, fmt.Errorf("PowerOn instant VM (%s hostunda): %w", hostName, err)
 		}
 		poweredOn = true
 	}
@@ -213,6 +219,24 @@ func (d *Driver) UnmountInstantNFS(ctx context.Context, hostName, datastoreName,
 	return nil
 }
 
+func (d *Driver) waitVmReadyForPowerOn(ctx context.Context, vmRef types.ManagedObjectReference) {
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		var vmMO mo.VirtualMachine
+		if err := d.client.RetrieveOne(ctx, vmRef, []string{"runtime.connectionState", "runtime.powerState"}, &vmMO); err == nil {
+			if vmMO.Runtime.ConnectionState == types.VirtualMachineConnectionStateConnected &&
+				vmMO.Runtime.PowerState == types.VirtualMachinePowerStatePoweredOff {
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(1 * time.Second):
+		}
+	}
+}
+
 func (d *Driver) resolveHostAndPool(ctx context.Context, preferredHost string) (*object.HostSystem, string, *object.ResourcePool, error) {
 	m := view.NewManager(d.client.Client)
 	hv, err := m.CreateContainerView(ctx, d.client.ServiceContent.RootFolder, []string{"HostSystem"}, true)
@@ -222,7 +246,7 @@ func (d *Driver) resolveHostAndPool(ctx context.Context, preferredHost string) (
 	defer hv.Destroy(ctx)
 
 	var hostMOs []mo.HostSystem
-	if err := hv.Retrieve(ctx, []string{"HostSystem"}, []string{"name", "runtime.connectionState"}, &hostMOs); err != nil {
+	if err := hv.Retrieve(ctx, []string{"HostSystem"}, []string{"name", "runtime.connectionState", "runtime.inMaintenanceMode", "runtime.powerState"}, &hostMOs); err != nil {
 		return nil, "", nil, fmt.Errorf("retrieve hosts: %w", err)
 	}
 	if len(hostMOs) == 0 {
@@ -240,7 +264,9 @@ func (d *Driver) resolveHostAndPool(ctx context.Context, preferredHost string) (
 			}
 			continue
 		}
-		if h.Runtime.ConnectionState == types.HostSystemConnectionStateConnected || h.Runtime.ConnectionState == "" {
+		connOK := h.Runtime.ConnectionState == types.HostSystemConnectionStateConnected || h.Runtime.ConnectionState == ""
+		pwrOK := h.Runtime.PowerState == types.HostSystemPowerStatePoweredOn || h.Runtime.PowerState == ""
+		if connOK && pwrOK && !h.Runtime.InMaintenanceMode {
 			chosen = h
 			break
 		}
@@ -250,6 +276,9 @@ func (d *Driver) resolveHostAndPool(ctx context.Context, preferredHost string) (
 	}
 	if chosen == nil {
 		return nil, "", nil, fmt.Errorf("target ESXi host %q tapılmadı", preferredHost)
+	}
+	if chosen.Runtime.InMaintenanceMode {
+		return nil, "", nil, fmt.Errorf("seçilmiş ESXi host (%s) Maintenance Mode-dadır — başqa aktiv host seçin", chosen.Name)
 	}
 
 	hostObj := object.NewHostSystem(d.client.Client, chosen.Self)

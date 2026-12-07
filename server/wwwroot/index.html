@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DXVault — VM Backup Control Plane</title>
   <script>document.documentElement.dataset.theme=localStorage.getItem("dxvault_theme")||"dark";</script>
-  <link rel="stylesheet" href="/styles.css?v=20" />
+  <link rel="stylesheet" href="/styles.css?v=21" />
 </head>
 <body>
   <div class="shell">
@@ -1175,7 +1175,7 @@
 
   <!-- MODAL: INSTANT LIVE MOUNT -->
   <div id="liveMountModal" class="modal-backdrop hidden">
-    <div class="modal">
+    <div class="modal modal-wide">
       <div class="modal-head">
         <h2>Instant Live Mount (Veeam vPower NFS / NBD)</h2>
         <button class="icon-btn" onclick="closeModal('liveMountModal')">&times;</button>
@@ -1185,19 +1185,17 @@
         <input type="hidden" id="lmBackupId" />
         <input type="hidden" id="lmVmName" />
         <div class="muted" id="lmInfo"></div>
-        <div class="grid-2">
-          <label>
-            <span>Restore Point (Backup Nöqtəsi)</span>
-            <select id="lmBackupSelect"></select>
-          </label>
-          <label>
-            <span>Mount Rejimi</span>
-            <select id="lmMode">
-              <option value="esxi">ESXi-yə Instant VM Mount (vPower NFS)</option>
-              <option value="nbd">Linux NBD / HTTP Range (Manual)</option>
-            </select>
-          </label>
-        </div>
+        <label>
+          <span>Restore Point (Backup Nöqtəsi)</span>
+          <select id="lmBackupSelect"></select>
+        </label>
+        <label>
+          <span>Mount Rejimi</span>
+          <select id="lmMode">
+            <option value="esxi">ESXi-yə Instant VM Mount (vPower NFS)</option>
+            <option value="nbd">Linux NBD / HTTP Range (Manual)</option>
+          </select>
+        </label>
 
         <div id="lmEsxiWrap">
           <div class="grid-2">
@@ -1210,7 +1208,7 @@
               <select id="lmHost"></select>
             </label>
           </div>
-          <div class="grid-2">
+          <div class="grid-2" style="margin-top:10px;">
             <label>
               <span>ESXi-də Müvəqqəti VM Adı</span>
               <input type="text" id="lmVmNameInput" placeholder="VM-live" />
@@ -1220,20 +1218,21 @@
               <select id="lmNetwork"></select>
             </label>
           </div>
-          <div class="grid-2">
+          <div class="grid-2" style="margin-top:10px;">
             <label>
-              <span>vCPU / RAM (MiB)</span>
-              <div class="grid-2">
-                <input type="number" id="lmCpus" value="2" min="1" max="64" />
-                <input type="number" id="lmMem" value="4096" min="256" step="256" />
-              </div>
+              <span>vCPU</span>
+              <input type="number" id="lmCpus" value="2" min="1" max="64" />
             </label>
             <label>
-              <span>DXVault Server IP (NFS — İstəyə bağlı)</span>
-              <input type="text" id="lmNfsIp" placeholder="Avtomatik aşkarlanır" />
+              <span>RAM (MiB)</span>
+              <input type="number" id="lmMem" value="4096" min="256" step="256" />
             </label>
           </div>
-          <label class="checkbox" style="margin-top:6px;">
+          <label style="margin-top:10px;">
+            <span>DXVault Server IP (NFS — İstəyə bağlı)</span>
+            <input type="text" id="lmNfsIp" placeholder="Avtomatik aşkarlanır" />
+          </label>
+          <label class="checkbox" style="margin-top:10px;">
             <input type="checkbox" id="lmPowerOn" checked />
             <span>Mount edildikdən sonra VM-i ESXi-də dərhal işə sal (Power On)</span>
           </label>
@@ -1244,13 +1243,14 @@
             <span>Mount Ediləcək Disk</span>
             <select id="lmDiskIndex"></select>
           </label>
-          <label class="checkbox" style="margin-top:6px;">
+          <label class="checkbox" style="margin-top:8px;">
             <input type="checkbox" id="lmExposeLan" />
             <span>NBD portunu şəbəkəyə aç (<code>0.0.0.0</code>)</span>
           </label>
         </div>
 
         <div id="lmWarnBox" class="hidden" style="padding:10px 12px;border:1px solid var(--warn);border-radius:5px;background:var(--warn-bg);color:var(--warn-text);font-size:12px;"></div>
+        <div id="lmStatus" class="hidden" style="padding:10px 12px;border:1px solid var(--err);border-radius:5px;background:var(--err-bg);color:var(--err-text);font-size:12px;white-space:pre-wrap;"></div>
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary hidden" id="btnLmSwitchFlr">Fayllar (FLR) Aç</button>
           <button type="button" class="btn btn-secondary" onclick="closeModal('liveMountModal')">Ləğv et</button>
@@ -1959,6 +1959,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=23"></script>
+  <script src="/app.js?v=24"></script>
 </body>
 </html>

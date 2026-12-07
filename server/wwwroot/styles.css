@@ -710,9 +710,10 @@ td.right > .btn { margin: 2px 0 2px 4px; }
 }
 .modal {
   width: 100%;
-  max-width: 560px;
+  max-width: 640px;
   max-height: 92vh;
   overflow-y: auto;
+  overflow-x: hidden;
   background: var(--panel-solid);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -749,9 +750,15 @@ td.right > .btn { margin: 2px 0 2px 4px; }
 }
 .icon-btn:hover { color: var(--text); border-color: var(--primary); }
 
-form { display: flex; flex-direction: column; gap: 11px; }
-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
-.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+form { display: flex; flex-direction: column; gap: 11px; min-width: 0; }
+form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted); min-width: 0; }
+form input[type="text"], form input[type="password"], form input[type="number"], form input[type="email"], form select, form textarea {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .checkbox { flex-direction: row !important; align-items: center; gap: 8px !important; color: var(--text) !important; font-weight: 500 !important; cursor: pointer; }
 input[type="checkbox"] { accent-color: var(--primary); }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
