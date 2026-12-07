@@ -1453,6 +1453,60 @@ public sealed class VaultDatabase
         return fallback;
     }
 
+    public static bool IsValidHHmm(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return true; // blank falls back to default
+        return System.Text.RegularExpressions.Regex.IsMatch(raw.Trim(), @"^([01]\d|2[0-3]):[0-5]\d$");
+    }
+
+    public static string? ValidateScheduleRequest(ScheduleCreateRequest req)
+    {
+        var isAgent = string.Equals(req.SourceKind, "agent", StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.TargetId) ||
+            string.IsNullOrWhiteSpace(req.RepositoryId) || (!isAgent && string.IsNullOrWhiteSpace(req.VmMoRef)))
+        {
+            return "Ad, Mənbə (VM/Agent) və Repository vacibdir.";
+        }
+        if (req.KeepLast <= 0 && req.KeepDaily <= 0 && req.KeepWeekly <= 0 && req.KeepMonthly <= 0)
+        {
+            return "Retention üçün ən azı bir limit (Keep Last / Daily / Weekly / Monthly) 0-dan böyük olmalıdır.";
+        }
+        var schedType = req.ScheduleType?.Trim().ToLowerInvariant() ?? "daily";
+        if (schedType == "daily" && !IsValidHHmm(req.RunTimeLocal))
+        {
+            return "Gündəlik işləmə saatı HH:MM formatında olmalıdır (məs. 02:00).";
+        }
+        if (schedType == "interval" && req.IntervalHours < 1)
+        {
+            return "İnterval saatı ən azı 1 olmalıdır.";
+        }
+        var pfMode = NormalizePeriodicFullMode(req.PeriodicFullMode);
+        if (!string.IsNullOrEmpty(pfMode) && !IsValidHHmm(req.PeriodicFullTimeLocal))
+        {
+            return "Dövri Full saatı HH:MM formatında olmalıdır (məs. 20:00).";
+        }
+        if (!string.IsNullOrEmpty(pfMode))
+        {
+            var mode = req.Mode?.Trim().ToLowerInvariant() ?? "";
+            if (isAgent)
+            {
+                if (mode != "system-raw")
+                {
+                    return "In-Guest Agent fayl/tar rejimində (system / path) Dövri Full dəstəklənmir; 'Yoxdur' seçin və ya 'system-raw' istifadə edin.";
+                }
+                if (pfMode is "daily_active" or "weekly_active")
+                {
+                    return "In-Guest Agent üçün 'Active CBT Full' mövcud deyil; 'Synthetic Full' və ya 'Yoxdur' seçin.";
+                }
+            }
+            else if (mode is "full" or "ssh")
+            {
+                return "'Tam Stream (Full)' və 'Free ESXi (SSH)' rejimləri hər işdə onsuz da tam backup alır; 'Dövri Full Backup' olaraq 'Yoxdur' seçin.";
+            }
+        }
+        return null;
+    }
+
     public ScheduleDto CreateSchedule(ScheduleCreateRequest req)
     {
         var src = ResolveScheduleSource(req);

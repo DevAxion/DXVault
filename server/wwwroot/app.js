@@ -1640,6 +1640,7 @@ function toggleScheduleSourceUI() {
   const isPath = isAgent && $("sAgentScope").value === "path";
   $("sAgentPathWrap").classList.toggle("hidden", !isPath);
   $("sSourcePath").required = isPath;
+  updateScheduleValidationUI();
 }
 
 function syncScheduleTimingUI() {
@@ -1650,6 +1651,95 @@ function syncScheduleTimingUI() {
   if ($("sPeriodicFullTimeWrap")) $("sPeriodicFullTimeWrap").classList.toggle("hidden", !($("sPeriodicFull")?.value));
   if (typ === "cdp" && !$("sEditId").value && $("sKeepLast").value === "3") {
     $("sKeepLast").value = "24";
+  }
+  updateScheduleValidationUI();
+}
+
+function applyRecommendedDailySynthFull() {
+  const sel = $("sPeriodicFull");
+  if (!sel || sel.disabled) return;
+  sel.value = "daily_synthetic";
+  syncScheduleTimingUI();
+}
+window.applyRecommendedDailySynthFull = applyRecommendedDailySynthFull;
+
+function updateScheduleValidationUI() {
+  const pfSel = $("sPeriodicFull");
+  const advice = $("sPlanAdvice");
+  const saveBtn = $("btnSaveSchedule");
+  if (!pfSel || !advice) return;
+
+  const isAgent = $("sSourceKind").value === "agent";
+  const vmMode = $("sMode").value;
+  const agentScope = $("sAgentScope").value;
+  const schedType = $("sType").value;
+  const intHours = parseInt($("sIntervalHours").value || "0", 10) || 0;
+  const kl = parseInt($("sKeepLast").value || "0", 10) || 0;
+  const kd = parseInt($("sKeepDaily").value || "0", 10) || 0;
+  const kw = parseInt($("sKeepWeekly").value || "0", 10) || 0;
+  const km = parseInt($("sKeepMonthly").value || "0", 10) || 0;
+
+  const isAlwaysFullVm = !isAgent && (vmMode === "full" || vmMode === "ssh");
+  const isAgentTar = isAgent && agentScope !== "system-raw";
+  const isAgentRaw = isAgent && agentScope === "system-raw";
+
+  pfSel.disabled = isAlwaysFullVm || isAgentTar;
+  for (const opt of pfSel.options) {
+    if (isAlwaysFullVm || isAgentTar) {
+      opt.disabled = opt.value !== "";
+    } else if (isAgentRaw) {
+      opt.disabled = opt.value === "daily_active" || opt.value === "weekly_active";
+    } else {
+      opt.disabled = false;
+    }
+  }
+  if (pfSel.options[pfSel.selectedIndex]?.disabled) {
+    pfSel.value = "";
+  }
+  if ($("sPeriodicFullTimeWrap")) {
+    $("sPeriodicFullTimeWrap").classList.toggle("hidden", !pfSel.value);
+  }
+
+  let level = ""; // "", "err", "warn", "info"
+  let html = "";
+  if (kl <= 0 && kd <= 0 && kw <= 0 && km <= 0) {
+    level = "err";
+    html = "<strong>Retention xətası:</strong> Ən azı bir limit (Keep Last / Daily / Weekly / Monthly) 0-dan böyük olmalıdır.";
+  } else if (isAlwaysFullVm) {
+    level = "info";
+    html = "Seçilmiş rejim (<strong>" + esc(vmMode.toUpperCase()) + "</strong>) hər işdə onsuz da müstəqil Full backup yaradır; Dövri Full tələb olunmur.";
+  } else if (isAgentTar) {
+    level = "info";
+    html = "In-Guest Agent fayl/tar rejimi (<code>" + esc(agentScope) + "</code>) Dövri Synthetic Full tələb etmir.";
+  } else if (!pfSel.value && (kd > 0 || kw > 0 || km > 0)) {
+    level = "warn";
+    html = "<strong>Diqqət (Sonsuz Incremental Zəncir Riski):</strong> Dövri Full <em>Yoxdur</em> seçilib. CBT incremental zənciri qırılmadığı üçün GFS köhnə günlük/həftəlik/aylıq nöqtələri silə bilməyəcək və fayllar yığılacaq. "
+      + "<button type=\"button\" class=\"btn btn-secondary btn-sm\" style=\"margin-left:6px;padding:2px 8px;\" onclick=\"applyRecommendedDailySynthFull()\">Gündəlik Synthetic Full Seç</button>";
+  } else if ((pfSel.value === "weekly_synthetic" || pfSel.value === "weekly_active") && kd > 0 && (schedType === "cdp" || (schedType === "interval" && intHours < 24))) {
+    level = "warn";
+    html = "<strong>Qeyd:</strong> Tez-tez incremental + Həftəlik Full seçildikdə son <strong>" + kd + "</strong> günün incremental zəncirləri Bazar gününə qədər qorunur. Gündəlik təmizlik və minimal yer üçün <strong>Gündəlik Synthetic Full</strong> daha uyğundur.";
+  }
+
+  if (saveBtn) saveBtn.disabled = level === "err";
+  if (!html) {
+    advice.classList.add("hidden");
+    advice.innerHTML = "";
+  } else {
+    advice.classList.remove("hidden");
+    if (level === "err") {
+      advice.style.borderColor = "var(--err)";
+      advice.style.background = "var(--err-bg)";
+      advice.style.color = "var(--err-text)";
+    } else if (level === "info") {
+      advice.style.borderColor = "var(--border)";
+      advice.style.background = "var(--surface-2, rgba(148,163,184,0.1))";
+      advice.style.color = "var(--text-muted)";
+    } else {
+      advice.style.borderColor = "var(--warn)";
+      advice.style.background = "var(--warn-bg)";
+      advice.style.color = "var(--warn-text)";
+    }
+    advice.innerHTML = html;
   }
 }
 
@@ -1730,6 +1820,7 @@ async function openScheduleModal(existing = null) {
 
   toggleScheduleSourceUI();
   syncScheduleTimingUI();
+  updateScheduleValidationUI();
   $("scheduleModal").classList.remove("hidden");
 }
 
@@ -2673,6 +2764,11 @@ $("sSourceKind").addEventListener("change", toggleScheduleSourceUI);
 $("sAgentScope").addEventListener("change", toggleScheduleSourceUI);
 $("sType").addEventListener("change", syncScheduleTimingUI);
 if ($("sPeriodicFull")) $("sPeriodicFull").addEventListener("change", syncScheduleTimingUI);
+["sMode", "sIntervalHours", "sKeepLast", "sKeepDaily", "sKeepWeekly", "sKeepMonthly"].forEach((id) => {
+  const el = $(id);
+  if (el) el.addEventListener("input", updateScheduleValidationUI);
+  if (el) el.addEventListener("change", updateScheduleValidationUI);
+});
 
 $("scheduleForm").addEventListener("submit", async (e) => {
   e.preventDefault();

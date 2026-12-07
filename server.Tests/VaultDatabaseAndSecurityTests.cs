@@ -562,6 +562,42 @@ public sealed class VaultDatabaseAndSecurityTests : IDisposable
         Assert.True(VaultDatabase.ShouldTriggerPeriodicFull(updated, new DateTime(2026, 12, 13, 20, 5, 0, DateTimeKind.Utc), TimeZoneInfo.Utc));
     }
 
+    [Fact]
+    public void ValidateScheduleRequest_RejectsIllogicalCombinations()
+    {
+        // Reject VM Full/SSH + PeriodicFull
+        Assert.NotNull(VaultDatabase.ValidateScheduleRequest(new ScheduleCreateRequest(
+            Name: "BadFull", TargetId: "t1", VmMoRef: "vm-1", RepositoryId: "r1",
+            Mode: "full", PeriodicFullMode: "daily_synthetic")));
+        Assert.NotNull(VaultDatabase.ValidateScheduleRequest(new ScheduleCreateRequest(
+            Name: "BadSsh", TargetId: "t1", VmMoRef: "vm-1", RepositoryId: "r1",
+            Mode: "ssh", PeriodicFullMode: "weekly_active")));
+
+        // Reject Agent tar/path + PeriodicFull, and Agent raw + active CBT full
+        Assert.NotNull(VaultDatabase.ValidateScheduleRequest(new ScheduleCreateRequest(
+            Name: "BadAgentTar", TargetId: "a1", VmMoRef: null, RepositoryId: "r1",
+            SourceKind: "agent", Mode: "system", PeriodicFullMode: "daily_synthetic")));
+        Assert.NotNull(VaultDatabase.ValidateScheduleRequest(new ScheduleCreateRequest(
+            Name: "BadAgentActive", TargetId: "a1", VmMoRef: null, RepositoryId: "r1",
+            SourceKind: "agent", Mode: "system-raw", PeriodicFullMode: "daily_active")));
+
+        // Reject zero retention across all buckets and invalid HH:mm
+        Assert.NotNull(VaultDatabase.ValidateScheduleRequest(new ScheduleCreateRequest(
+            Name: "BadRet", TargetId: "t1", VmMoRef: "vm-1", RepositoryId: "r1",
+            KeepLast: 0, KeepDaily: 0, KeepWeekly: 0, KeepMonthly: 0)));
+        Assert.NotNull(VaultDatabase.ValidateScheduleRequest(new ScheduleCreateRequest(
+            Name: "BadTime", TargetId: "t1", VmMoRef: "vm-1", RepositoryId: "r1",
+            Mode: "cbt", PeriodicFullMode: "daily_synthetic", PeriodicFullTimeLocal: "29:99")));
+
+        // Valid combinations pass
+        Assert.Null(VaultDatabase.ValidateScheduleRequest(new ScheduleCreateRequest(
+            Name: "GoodCBT", TargetId: "t1", VmMoRef: "vm-1", RepositoryId: "r1",
+            Mode: "cbt", ScheduleType: "interval", IntervalHours: 4, PeriodicFullMode: "daily_synthetic", PeriodicFullTimeLocal: "20:00")));
+        Assert.Null(VaultDatabase.ValidateScheduleRequest(new ScheduleCreateRequest(
+            Name: "GoodAgentRaw", TargetId: "a1", VmMoRef: null, RepositoryId: "r1",
+            SourceKind: "agent", Mode: "system-raw", PeriodicFullMode: "weekly_synthetic")));
+    }
+
     private static string ComputeCurrentTotp(string base32)
     {
         const string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

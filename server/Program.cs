@@ -733,20 +733,9 @@ api.MapPost("/repositories/{id}/gc", async (string id, VaultDatabase db, IProxyR
 
 api.MapGet("/schedules", (VaultDatabase db) => Results.Ok(db.ListSchedules()));
 
-static string? ValidateScheduleRequest(ScheduleCreateRequest req)
-{
-    var isAgent = string.Equals(req.SourceKind, "agent", StringComparison.OrdinalIgnoreCase);
-    if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.TargetId) ||
-        string.IsNullOrWhiteSpace(req.RepositoryId) || (!isAgent && string.IsNullOrWhiteSpace(req.VmMoRef)))
-    {
-        return "Ad, Mənbə (VM/Agent) və Repository vacibdir.";
-    }
-    return null;
-}
-
 api.MapPost("/schedules", (ScheduleCreateRequest req, VaultDatabase db) =>
 {
-    if (ValidateScheduleRequest(req) is { } valErr)
+    if (VaultDatabase.ValidateScheduleRequest(req) is { } valErr)
     {
         return Results.BadRequest(new { error = valErr });
     }
@@ -763,7 +752,7 @@ api.MapPost("/schedules", (ScheduleCreateRequest req, VaultDatabase db) =>
 
 api.MapPut("/schedules/{id}", (string id, ScheduleCreateRequest req, VaultDatabase db) =>
 {
-    if (ValidateScheduleRequest(req) is { } valErr)
+    if (VaultDatabase.ValidateScheduleRequest(req) is { } valErr)
     {
         return Results.BadRequest(new { error = valErr });
     }
