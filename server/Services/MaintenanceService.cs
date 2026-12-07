@@ -8,7 +8,7 @@ namespace DXVault.Server.Services;
 ///  * repository disk-fill alerts (80% warning, 90% critical; once per level per day),
 ///  * daily consistent backup of the control-plane database + data-protection keys,
 ///  * repository integrity verification jobs,
-///  * orphan DXVault snapshot cleanup after failed / cancelled VM backups.
+///  * orphan DXVault snapshot cleanup after failed / cancelled VM backups (VMware + Azure).
 /// </summary>
 public sealed class MaintenanceService(
     VaultDatabase db,
@@ -171,7 +171,7 @@ public sealed class MaintenanceService(
     // ---------- Orphan snapshot cleanup ----------
 
     private static readonly HashSet<string> NonVsphereTypes = new(StringComparer.OrdinalIgnoreCase)
-        { "proxmox", "azure", "aws", "kvm", "hyperv", "ssh" };
+        { "proxmox", "aws", "kvm", "hyperv", "ssh" };
 
     public static bool SupportsSnapshotCleanup(TargetSecretRecord target, string? mode) =>
         !NonVsphereTypes.Contains(target.TargetType ?? "") && !string.Equals(mode, "ssh", StringComparison.OrdinalIgnoreCase);

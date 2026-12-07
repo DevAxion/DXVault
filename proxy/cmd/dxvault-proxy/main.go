@@ -112,7 +112,7 @@ Usage:
   dxvault-proxy retention     --repo <dir> --keep-last 3 --keep-daily 7 --keep-weekly 4 --keep-monthly 6
   dxvault-proxy gc            --repo <dir>
   dxvault-proxy verify        --repo <dir> [--quick] [--json]
-  dxvault-proxy cleanup-vm    --endpoint <host> --user <u> --vm <name|moref>
+  dxvault-proxy cleanup-vm    --endpoint <host|subscription> --user <u|tenant/client> --vm <name|moref> [--driver azure]
   dxvault-proxy cloud-sync    --repo <dir> [--json]   (reads DXVAULT_CLOUD_CONFIG)
   dxvault-proxy cloud-pull    --repo <dir> [--json]   (reads DXVAULT_CLOUD_CONFIG)
   dxvault-proxy flr-list      --repo <dir> --backup-id <id> [--disk-index 0] [--json]

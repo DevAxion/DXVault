@@ -435,7 +435,8 @@ public sealed class LocalCliProxyRunner : IProxyRunner
     public async Task<List<string>> CleanupVmSnapshotsAsync(TargetSecretRecord target, string vmMoRef, CancellationToken ct)
     {
         var env = new Dictionary<string, string> { ["DXVAULT_PASSWORD"] = target.PlainPassword };
-        var args = new List<string> { "cleanup-vm", "--endpoint", target.Endpoint, "--user", target.Username, "--vm", vmMoRef, "--timeout", "10m" };
+        var args = new List<string> { "cleanup-vm", "--endpoint", target.Endpoint, "--user", target.Username, "--vm", vmMoRef, "--timeout", "10m",
+            "--driver", string.IsNullOrWhiteSpace(target.TargetType) ? "auto" : target.TargetType };
         if (target.InsecureTls) args.Add("--insecure");
         var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(11), ct);
         return stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();

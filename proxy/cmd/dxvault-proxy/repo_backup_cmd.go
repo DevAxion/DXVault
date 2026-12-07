@@ -802,10 +802,11 @@ func envBool(key string) bool {
 
 func runCleanupVM(args []string) error {
 	fs := flag.NewFlagSet("cleanup-vm", flag.ContinueOnError)
-	endpoint := fs.String("endpoint", os.Getenv("DXVAULT_ENDPOINT"), "vCenter/ESXi endpoint")
-	user := fs.String("user", os.Getenv("DXVAULT_USER"), "vSphere username")
-	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "vSphere password")
+	endpoint := fs.String("endpoint", os.Getenv("DXVAULT_ENDPOINT"), "vCenter/ESXi endpoint, or Azure subscription ID")
+	user := fs.String("user", os.Getenv("DXVAULT_USER"), "vSphere username, or Azure '<tenantId>/<clientId>'")
+	password := fs.String("password", os.Getenv("DXVAULT_PASSWORD"), "vSphere password or Azure client secret")
 	insecure := fs.Bool("insecure", envBool("DXVAULT_INSECURE"), "skip TLS verification")
+	drvFlag := fs.String("driver", "auto", "auto | vmware | azure")
 	vmIdent := fs.String("vm", "", "VM name or MoRef")
 	timeout := fs.Duration("timeout", 2*time.Minute, "cleanup timeout")
 	if err := fs.Parse(args); err != nil {
@@ -817,14 +818,25 @@ func runCleanupVM(args []string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
+	cfg := driver.ConnectionConfig{Endpoint: *endpoint, Username: *user, Password: *password, Insecure: *insecure}
+
+	var actions []string
+	if azure.IsAzureConfig(*drvFlag, *endpoint, *user) {
+		az := azure.New()
+		if err := az.Connect(ctx, cfg); err != nil {
+			return err
+		}
+		defer func() { _ = az.Close(context.Background()) }()
+		var err error
+		actions, err = az.CleanupVM(ctx, *vmIdent)
+		for _, a := range actions {
+			fmt.Println(a)
+		}
+		return err
+	}
 
 	drv := vadp.New()
-	if err := drv.Connect(ctx, driver.ConnectionConfig{
-		Endpoint: *endpoint,
-		Username: *user,
-		Password: *password,
-		Insecure: *insecure,
-	}); err != nil {
+	if err := drv.Connect(ctx, cfg); err != nil {
 		return err
 	}
 	defer func() { _ = drv.Close(context.Background()) }()
@@ -834,7 +846,7 @@ func runCleanupVM(args []string) error {
 		return err
 	}
 
-	actions, err := drv.CleanupVM(ctx, vmInfo.MoRef)
+	actions, err = drv.CleanupVM(ctx, vmInfo.MoRef)
 	for _, a := range actions {
 		fmt.Println(a)
 	}

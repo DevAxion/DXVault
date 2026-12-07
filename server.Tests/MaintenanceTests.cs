@@ -17,6 +17,7 @@ public sealed class MaintenanceTests
     [Theory]
     [InlineData("auto", "cbt", true)]
     [InlineData("vmware", "full", true)]
+    [InlineData("azure", "cbt", true)]
     [InlineData("proxmox", "cbt", false)]
     [InlineData("hyperv", "cbt", false)]
     [InlineData("auto", "ssh", false)]

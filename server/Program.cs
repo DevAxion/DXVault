@@ -695,7 +695,7 @@ api.MapPost("/jobs/{id}/cleanup-snapshots", async (string id, VaultDatabase db, 
         return Results.Conflict(new { error = "Bu VM üçün backup hazırda gedir — onun snapshot-una toxunulmur. Bitdikdən sonra yenidən cəhd edin." });
     var target = db.GetTargetSecret(job.TargetId);
     if (target is null || !MaintenanceService.SupportsSnapshotCleanup(target, null))
-        return Results.BadRequest(new { error = "Snapshot təmizliyi yalnız VMware (ESXi / vCenter) hədəfləri üçündür." });
+        return Results.BadRequest(new { error = "Snapshot təmizliyi yalnız VMware (ESXi / vCenter) və Azure hədəfləri üçündür." });
     try
     {
         var actions = await m.CleanupOrphanSnapshotsAsync(target, job.VmMoRef, job.VmName, ct);
