@@ -1279,6 +1279,24 @@ public sealed partial class VaultDatabase
         cmd.ExecuteNonQuery();
     }
 
+    /// <summary>
+    /// The job still running, paused or cancelling for the same source (target + VM/share/path),
+    /// or null. Stale rows are reset to Interrupted on startup, so the DB state is reliable.
+    /// </summary>
+    public BackupJobDto? GetActiveBackupJob(string targetId, string vmMoRef)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id FROM backup_jobs
+            WHERE target_id = $tid AND vm_moref = $vref AND status IN ('Running', 'Paused', 'Cancelling')
+            ORDER BY started_utc DESC LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$tid", targetId);
+        cmd.Parameters.AddWithValue("$vref", vmMoRef);
+        return cmd.ExecuteScalar() is string id ? GetBackupJob(id) : null;
+    }
+
     public List<BackupJobDto> ListBackupJobs(int limit = 50)
     {
         using var conn = OpenConnection();

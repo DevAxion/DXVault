@@ -41,6 +41,10 @@ public sealed class ScheduleBackgroundService : BackgroundService
                 {
                     if (_inFlightSchedules.ContainsKey(sched.Id))
                         continue;
+                    // The previous run (scheduled or started by hand) has not finished:
+                    // do not start a second one. The plan stays due and runs as soon as it ends.
+                    if (PreviousRunStillActive(sched))
+                        continue;
                     await TriggerScheduleAsync(sched, now, stoppingToken);
                 }
             }
@@ -142,6 +146,42 @@ public sealed class ScheduleBackgroundService : BackgroundService
             _inFlightSchedules.TryRemove(sched.Id, out _);
             throw;
         }
+    }
+
+    private readonly ConcurrentDictionary<string, string> _skipLogged = new();
+
+    private bool PreviousRunStillActive(ScheduleDto sched)
+    {
+        var isAgent = string.Equals(sched.SourceKind, "agent", StringComparison.OrdinalIgnoreCase);
+        string targetId, key;
+        if (isAgent)
+        {
+            targetId = $"agent:{sched.TargetId}";
+            key = sched.Mode switch
+            {
+                "fileshare" => sched.VmMoRef,
+                "system" or "system-raw" => sched.Mode,
+                _ => sched.SourcePath ?? "",
+            };
+        }
+        else
+        {
+            targetId = sched.TargetId;
+            key = sched.VmMoRef;
+        }
+        var active = _db.GetActiveBackupJob(targetId, key);
+        if (active is null)
+        {
+            _skipLogged.TryRemove(sched.Id, out _);
+            return false;
+        }
+        if (_skipLogged.TryAdd(sched.Id, active.Id))
+        {
+            _logger.LogInformation(
+                "Schedule {Name}: previous job {JobId} is still {Status}; next run waits until it finishes.",
+                sched.Name, active.Id, active.Status);
+        }
+        return true;
     }
 
     private bool IsAzureTarget(string targetId) =>

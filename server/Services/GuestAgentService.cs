@@ -80,10 +80,15 @@ public sealed class GuestAgentService
             _ => req.SourcePath ?? ""
         };
 
+        var jobKey = share?.ManifestKey ?? (scope == "path" ? (req.SourcePath ?? "") : scope);
+        var running = _db.GetActiveBackupJob($"agent:{agent.Id}", jobKey);
+        if (running is not null)
+            throw new InvalidOperationException($"{running.VmName} üçün əvvəlki backup hələ bitməyib ({running.Status}). Yenisi başladılmadı.");
+
         var job = _db.CreateBackupJob(
             targetId: $"agent:{agent.Id}",
             targetName: $"Agent: {agent.Name}",
-            vmMoRef: share?.ManifestKey ?? (scope == "path" ? (req.SourcePath ?? "") : scope),
+            vmMoRef: jobKey,
             vmName: share is null ? $"{agent.Name} ({labelPath})" : $"{share.Name} ({agent.Name}: {labelPath})",
             repoId: repo.Id,
             repoName: repo.Name,

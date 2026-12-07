@@ -52,7 +52,8 @@ public sealed class BackupExecutionService
         var vm = _db.GetVmByTargetAndMoRef(req.TargetId, req.VmMoRef)
             ?? throw new InvalidOperationException("VM tapılmadı. Əvvəlcə target-i sinxronlaşdırın.");
 
-        if (_active.Values.Any(s => s.TargetId == target.Id && s.VmMoRef == vm.MoRef))
+        if (_active.Values.Any(s => s.TargetId == target.Id && s.VmMoRef == vm.MoRef)
+            || _db.GetActiveBackupJob(target.Id, vm.MoRef) is not null)
         {
             throw new InvalidOperationException($"{vm.Name} üçün artıq aktiv backup gedir.");
         }
