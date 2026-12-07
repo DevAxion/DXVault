@@ -265,13 +265,16 @@ func (s *BackupSession) SetChainMetadata(backupType, parentBackupID, diskFormat 
 	}
 }
 
-// SetVMHardwareMetadata records original hypervisor guestId and firmware ("bios"|"efi") in the manifest.
-func (s *BackupSession) SetVMHardwareMetadata(guestID, firmware string) {
+// SetVMHardwareMetadata records original hypervisor guestId, firmware ("bios"|"efi"), and primary disk controller.
+func (s *BackupSession) SetVMHardwareMetadata(guestID, firmware, controller string) {
 	if guestID != "" {
 		s.manifest.GuestID = guestID
 	}
 	if firmware != "" {
 		s.manifest.Firmware = firmware
+	}
+	if controller != "" {
+		s.manifest.Controller = controller
 	}
 }
 

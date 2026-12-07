@@ -86,6 +86,9 @@ func runVPowerNFS(args []string) error {
 			NumCPUs        int32  `json:"num_cpus"`
 			MemoryMB       int64  `json:"memory_mb"`
 			TargetEndpoint string `json:"target_endpoint"`
+			TargetUser     string `json:"target_user"`
+			TargetPassword string `json:"target_password"`
+			TargetInsecure bool   `json:"target_insecure"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -139,6 +142,39 @@ func runVPowerNFS(args []string) error {
 			}
 			vmName = base + "-live"
 		}
+
+		guestID := strings.TrimSpace(man.GuestID)
+		firmware := strings.TrimSpace(man.Firmware)
+		controller := strings.TrimSpace(man.Controller)
+		if (controller == "" || firmware == "" || guestID == "") &&
+			strings.TrimSpace(req.TargetEndpoint) != "" && strings.TrimSpace(req.TargetUser) != "" && strings.TrimSpace(man.VMMoRef) != "" {
+			inspectCtx, inspectCancel := context.WithTimeout(r.Context(), 15*time.Second)
+			srcDrv := vadp.New()
+			if cErr := srcDrv.Connect(inspectCtx, driver.ConnectionConfig{
+				Endpoint: req.TargetEndpoint,
+				Username: req.TargetUser,
+				Password: req.TargetPassword,
+				Insecure: req.TargetInsecure,
+			}); cErr == nil {
+				sg, sf, sc := srcDrv.InspectSourceVMHardware(inspectCtx, man.VMMoRef)
+				if guestID == "" {
+					guestID = sg
+				}
+				if firmware == "" {
+					firmware = sf
+				}
+				if controller == "" {
+					controller = sc
+				}
+				_ = srcDrv.Close(context.Background())
+			}
+			inspectCancel()
+		}
+		if firmware == "" && len(vdisks) > 0 {
+			firmware = vdisks[0].DetectBootFirmware()
+		}
+		ctrlType, vmdkAdapter := vadp.NormalizeController(controller, guestID)
+
 		exportPath := "/dxvault/" + req.MountID
 		overlayDir := filepath.Join(*overlayRoot, req.MountID)
 
@@ -149,6 +185,7 @@ func runVPowerNFS(args []string) error {
 			NetworkName: req.NetworkName,
 			NumCPUs:     req.NumCPUs,
 			MemoryMB:    req.MemoryMB,
+			AdapterType: vmdkAdapter,
 			OverlayDir:  overlayDir,
 			Repo:        rp,
 			Disks:       vdisks,
@@ -160,11 +197,6 @@ func runVPowerNFS(args []string) error {
 			_ = rp.Close()
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
-		}
-
-		firmware := strings.TrimSpace(man.Firmware)
-		if firmware == "" && len(vdisks) > 0 {
-			firmware = vdisks[0].DetectBootFirmware()
 		}
 
 		suggestedIP := ""
@@ -183,7 +215,9 @@ func runVPowerNFS(args []string) error {
 			"disk_count":       len(vdisks),
 			"disk_sizes":       diskSizes,
 			"firmware":         firmware,
-			"guest_id":         man.GuestID,
+			"guest_id":         guestID,
+			"controller":       ctrlType,
+			"source_vm_moref":  man.VMMoRef,
 			"total_bytes":      totalSize,
 			"suggested_nfs_ip": suggestedIP,
 		})
@@ -235,6 +269,8 @@ func runEsxiLiveMount(args []string) error {
 	memMB := fs.Int64("memory-mb", 4096, "Memory in MiB")
 	guestID := fs.String("guest-id", "", "Optional VMware guestId")
 	firmware := fs.String("firmware", "", "Optional VM firmware (bios|efi)")
+	controller := fs.String("controller", "", "Optional storage controller (lsisas1068|pvscsi|lsilogic|sata|nvme)")
+	sourceVmMoRef := fs.String("source-vm-moref", "", "Optional source VM MoRef")
 	diskSizesCSV := fs.String("disk-sizes", "", "Comma-separated disk byte sizes")
 	vmMoRef := fs.String("vm-moref", "", "Registered VM MoRef for unmount")
 	powerOn := fs.Bool("power-on", false, "Power on registered instant VM")
@@ -279,6 +315,8 @@ func runEsxiLiveMount(args []string) error {
 			MemoryMB:      *memMB,
 			GuestID:       *guestID,
 			Firmware:      *firmware,
+			Controller:    *controller,
+			SourceVMMoRef: *sourceVmMoRef,
 			DiskSizes:     diskSizes,
 			PowerOn:       *powerOn,
 		})

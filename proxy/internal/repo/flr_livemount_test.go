@@ -375,7 +375,7 @@ func TestDetectBootFirmwareGPTAndMBR(t *testing.T) {
 
 	s1, _ := rp.BeginBackup("efi-vm", "vm-1", "vc", "snap-1")
 	s1.SetChainMetadata("full", "", "raw-cbt")
-	s1.SetVMHardwareMetadata("ubuntu64Guest", "efi")
+	s1.SetVMHardwareMetadata("ubuntu64Guest", "efi", "pvscsi")
 	d1 := ManifestDisk{Key: 0, Label: "Hard disk 1", FileName: "disk.raw", CapacityBytes: int64(len(efiDisk))}
 	_, _ = s1.WriteExtent(&d1, 0, bytes.NewReader(efiDisk))
 	s1.AddDiskRecord(d1)
@@ -383,8 +383,8 @@ func TestDetectBootFirmwareGPTAndMBR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m1.Firmware != "efi" || m1.GuestID != "ubuntu64Guest" {
-		t.Fatalf("expected manifest hardware metadata saved, got fw=%s gid=%s", m1.Firmware, m1.GuestID)
+	if m1.Firmware != "efi" || m1.GuestID != "ubuntu64Guest" || m1.Controller != "pvscsi" {
+		t.Fatalf("expected manifest hardware metadata saved, got fw=%s gid=%s ctrl=%s", m1.Firmware, m1.GuestID, m1.Controller)
 	}
 	vd1, err := rp.OpenVirtualDisk(m1.BackupID, 0)
 	if err != nil {

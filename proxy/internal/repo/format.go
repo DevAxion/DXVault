@@ -78,6 +78,7 @@ type BackupManifest struct {
 	VMMoRef        string         `json:"vm_moref"`
 	GuestID        string         `json:"guest_id,omitempty"`
 	Firmware       string         `json:"firmware,omitempty"`
+	Controller     string         `json:"controller,omitempty"`
 	SnapshotName   string         `json:"snapshot_name"`
 	Disks          []ManifestDisk `json:"disks"`
 }

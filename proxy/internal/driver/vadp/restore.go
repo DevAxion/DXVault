@@ -48,6 +48,7 @@ type DirectRestoreSpec struct {
 	MemoryMB      int64
 	GuestID       string
 	Firmware      string
+	Controller    string
 	PowerOn       bool
 	OnProgress    func(diskIdx int, label string, doneBytes, totalBytes int64)
 }
@@ -381,12 +382,27 @@ func (d *Driver) restoreRawDisksViaCreateVM(
 		spec.GuestID = manifest.GuestID
 	}
 	if spec.Firmware == "" {
-		if manifest.Firmware != "" {
-			spec.Firmware = manifest.Firmware
-		} else if len(vdisks) > 0 {
-			spec.Firmware = vdisks[0].DetectBootFirmware()
+		spec.Firmware = manifest.Firmware
+	}
+	if spec.Controller == "" {
+		spec.Controller = manifest.Controller
+	}
+	if (spec.Controller == "" || spec.Firmware == "" || spec.GuestID == "" || spec.GuestID == "otherGuest64") && manifest.VMMoRef != "" {
+		srcGuest, srcFw, srcCtrl := d.InspectSourceVMHardware(ctx, manifest.VMMoRef)
+		if (spec.GuestID == "" || spec.GuestID == "otherGuest64") && srcGuest != "" {
+			spec.GuestID = srcGuest
+		}
+		if spec.Firmware == "" && srcFw != "" {
+			spec.Firmware = srcFw
+		}
+		if spec.Controller == "" && srcCtrl != "" {
+			spec.Controller = srcCtrl
 		}
 	}
+	if spec.Firmware == "" && len(vdisks) > 0 {
+		spec.Firmware = vdisks[0].DetectBootFirmware()
+	}
+	spec.Controller, _ = NormalizeController(spec.Controller, spec.GuestID)
 
 	cfgSpec, _ := buildVMConfigSpec(ctx, manifest, spec, ds.Reference(), netObj)
 
@@ -478,27 +494,23 @@ func buildVMConfigSpec(
 	netObj object.NetworkReference,
 ) (types.VirtualMachineConfigSpec, []types.OvfFileItem) {
 	const scsiKey int32 = 1000
+	ctrlType, _ := NormalizeController(spec.Controller, spec.GuestID)
+	ctrlDev, isSCSI := BuildControllerDevice(ctrlType, scsiKey)
 
 	devices := []types.BaseVirtualDeviceConfigSpec{
 		&types.VirtualDeviceConfigSpec{
 			Operation: types.VirtualDeviceConfigSpecOperationAdd,
-			Device: &types.VirtualLsiLogicController{
-				VirtualSCSIController: types.VirtualSCSIController{
-					VirtualController: types.VirtualController{
-						VirtualDevice: types.VirtualDevice{
-							Key: scsiKey,
-						},
-						BusNumber: 0,
-					},
-					SharedBus: types.VirtualSCSISharingNoSharing,
-				},
-			},
+			Device:    ctrlDev,
 		},
 	}
 
 	ovfItems := make([]types.OvfFileItem, 0, len(manifest.Disks))
 	for i, dsk := range manifest.Disks {
 		diskKey := int32(2000 + i)
+		unit := int32(i)
+		if isSCSI && unit >= 7 {
+			unit++
+		}
 		capKB := max(dsk.CapacityBytes/1024, 1024)
 		backing := &types.VirtualDiskFlatVer2BackingInfo{
 			DiskMode:        "persistent",
@@ -513,7 +525,7 @@ func buildVMConfigSpec(
 				VirtualDevice: types.VirtualDevice{
 					Key:           diskKey,
 					ControllerKey: scsiKey,
-					UnitNumber:    types.NewInt32(int32(i)),
+					UnitNumber:    types.NewInt32(unit),
 					Backing:       backing,
 				},
 				CapacityInKB: capKB,

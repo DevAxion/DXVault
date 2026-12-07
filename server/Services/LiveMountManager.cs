@@ -42,6 +42,8 @@ public sealed class LiveMountManager : IDisposable
         [property: JsonPropertyName("disk_sizes")] List<long>? DiskSizes,
         [property: JsonPropertyName("firmware")] string? Firmware,
         [property: JsonPropertyName("guest_id")] string? GuestId,
+        [property: JsonPropertyName("controller")] string? Controller,
+        [property: JsonPropertyName("source_vm_moref")] string? SourceVmMoRef,
         [property: JsonPropertyName("total_bytes")] long TotalBytes,
         [property: JsonPropertyName("suggested_nfs_ip")] string? SuggestedNfsIp
     );
@@ -116,7 +118,10 @@ public sealed class LiveMountManager : IDisposable
                 network_name = req.NetworkName ?? "",
                 num_cpus = Math.Max(1, req.NumCpus),
                 memory_mb = Math.Max(256, req.MemoryMb),
-                target_endpoint = target.Endpoint
+                target_endpoint = target.Endpoint,
+                target_user = target.Username,
+                target_password = target.PlainPassword,
+                target_insecure = target.InsecureTls
             })
         };
         addReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", daemon.CtrlToken);
@@ -175,6 +180,16 @@ public sealed class LiveMountManager : IDisposable
             {
                 args.Add("--guest-id");
                 args.Add(expInfo.GuestId);
+            }
+            if (!string.IsNullOrWhiteSpace(expInfo.Controller))
+            {
+                args.Add("--controller");
+                args.Add(expInfo.Controller);
+            }
+            if (!string.IsNullOrWhiteSpace(expInfo.SourceVmMoRef))
+            {
+                args.Add("--source-vm-moref");
+                args.Add(expInfo.SourceVmMoRef);
             }
             if (!string.IsNullOrWhiteSpace(req.HostName))
             {

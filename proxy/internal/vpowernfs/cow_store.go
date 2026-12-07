@@ -23,6 +23,7 @@ type ExportSpec struct {
 	NumCPUs     int32
 	MemoryMB    int64
 	GuestOS     string // optional VMware guestOS (default otherGuest64)
+	AdapterType string // VMDK ddb.adapterType ("lsilogic", "lsisas1068", "pvscsi", "buslogic")
 	OverlayDir  string // temporary host directory deleted on unmount
 	Repo        *repo.Repo
 	Disks       []*repo.VirtualDisk
@@ -248,6 +249,10 @@ func NewVirtualExport(id uint64, spec ExportSpec) (*VirtualExport, error) {
 			sectors = 2048
 		}
 		cyl := max(sectors/(255*63), 1)
+		adapter := strings.TrimSpace(spec.AdapterType)
+		if adapter == "" {
+			adapter = "lsilogic"
+		}
 		vmdkDesc := fmt.Sprintf(`# Disk DescriptorFile
 version=1
 encoding="UTF-8"
@@ -263,8 +268,8 @@ ddb.virtualHWVersion = "13"
 ddb.geometry.cylinders = "%d"
 ddb.geometry.heads = "255"
 ddb.geometry.sectors = "63"
-ddb.adapterType = "lsilogic"
-`, sectors, flatName, cyl)
+ddb.adapterType = "%s"
+`, sectors, flatName, cyl, adapter)
 		if err := os.WriteFile(filepath.Join(disksDir, descName), []byte(vmdkDesc), 0o644); err != nil {
 			exp.Close()
 			return nil, err

@@ -29,6 +29,8 @@ type InstantMountSpec struct {
 	MemoryMB      int64   // RAM in MiB
 	GuestID       string  // VMware guestId (default otherGuest64)
 	Firmware      string  // "bios" or "efi"
+	Controller    string  // "lsisas1068", "pvscsi", "lsilogic", "sata", "nvme"
+	SourceVMMoRef string  // original VM MoRef for fallback hardware detection
 	DiskSizes     []int64 // byte sizes of disks/disk-<i>.vmdk
 	PowerOn       bool
 }
@@ -141,19 +143,26 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 		}
 	}
 
+	if (spec.Controller == "" || spec.Firmware == "" || spec.GuestID == "" || spec.GuestID == "otherGuest64") && spec.SourceVMMoRef != "" {
+		srcGuest, srcFw, srcCtrl := d.InspectSourceVMHardware(ctx, spec.SourceVMMoRef)
+		if (spec.GuestID == "" || spec.GuestID == "otherGuest64") && srcGuest != "" {
+			spec.GuestID = srcGuest
+		}
+		if spec.Firmware == "" && srcFw != "" {
+			spec.Firmware = srcFw
+		}
+		if spec.Controller == "" && srcCtrl != "" {
+			spec.Controller = srcCtrl
+		}
+	}
+	ctrlType, _ := NormalizeController(spec.Controller, spec.GuestID)
+	ctrlDev, isSCSI := BuildControllerDevice(ctrlType, 1000)
+
 	const scsiKey int32 = 1000
 	devices := []types.BaseVirtualDeviceConfigSpec{
 		&types.VirtualDeviceConfigSpec{
 			Operation: types.VirtualDeviceConfigSpecOperationAdd,
-			Device: &types.VirtualLsiLogicController{
-				VirtualSCSIController: types.VirtualSCSIController{
-					VirtualController: types.VirtualController{
-						VirtualDevice: types.VirtualDevice{Key: scsiKey},
-						BusNumber:     0,
-					},
-					SharedBus: types.VirtualSCSISharingNoSharing,
-				},
-			},
+			Device:    ctrlDev,
 		},
 	}
 
@@ -165,7 +174,7 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 	}
 	for i, sz := range diskSizes {
 		unit := int32(i)
-		if unit >= 7 {
+		if isSCSI && unit >= 7 {
 			unit++
 		}
 		capKB := max(sz/1024, 1024)

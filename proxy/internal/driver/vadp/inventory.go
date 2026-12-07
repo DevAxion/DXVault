@@ -326,6 +326,7 @@ func (d *Driver) fetchVMs(ctx context.Context) ([]driver.VMInfo, error) {
 			info.GuestOS = vm.Config.GuestFullName
 			info.GuestID = vm.Config.GuestId
 			info.Firmware = vm.Config.Firmware
+			info.Controller = DetectPrimaryController(vm.Config.Hardware.Device)
 			if vm.Config.ChangeTrackingEnabled != nil {
 				info.CBTEnabled = *vm.Config.ChangeTrackingEnabled
 			}
