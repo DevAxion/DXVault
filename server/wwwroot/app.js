@@ -1764,6 +1764,7 @@ function updateScheduleValidationUI() {
   const kw = parseInt($("sKeepWeekly").value || "0", 10) || 0;
   const km = parseInt($("sKeepMonthly").value || "0", 10) || 0;
   const ky = parseInt($("sKeepYearly")?.value || "0", 10) || 0;
+  const kwd = parseInt($("sKeepWithin")?.value || "0", 10) || 0;
 
   const isAzureVm = !isAgent && isAzureTargetId(($("sVmKey")?.value || "").split("|")[0]);
   const isAlwaysFullVm = !isAgent && (vmMode === "full" || vmMode === "ssh" || isAzureVm);
@@ -1790,7 +1791,7 @@ function updateScheduleValidationUI() {
 
   let level = ""; // "", "err", "warn", "info"
   let html = "";
-  if (kl <= 0 && kd <= 0 && kw <= 0 && km <= 0 && ky <= 0) {
+  if (kl <= 0 && kd <= 0 && kw <= 0 && km <= 0 && ky <= 0 && kwd <= 0) {
     level = "err";
     html = "<strong>Retention xətası:</strong> Ən azı bir limit (Keep Last / Daily / Weekly / Monthly / Yearly) 0-dan böyük olmalıdır.";
   } else if (isAlwaysFullVm) {
@@ -1882,6 +1883,7 @@ async function openScheduleModal(existing = null) {
     $("sKeepWeekly").value = String(existing.keepWeekly ?? 4);
     $("sKeepMonthly").value = String(existing.keepMonthly ?? 6);
     $("sKeepYearly").value = String(existing.keepYearly ?? 0);
+    $("sKeepWithin").value = String(existing.keepWithinDays ?? 0);
     if ($("sPeriodicFull")) $("sPeriodicFull").value = existing.periodicFullMode || "";
     if ($("sPeriodicFullTime")) $("sPeriodicFullTime").value = existing.periodicFullTimeLocal || "20:00";
   } else {
@@ -1904,6 +1906,7 @@ async function openScheduleModal(existing = null) {
     $("sKeepWeekly").value = "4";
     $("sKeepMonthly").value = "6";
     $("sKeepYearly").value = "0";
+    $("sKeepWithin").value = "0";
     if ($("sPeriodicFull")) $("sPeriodicFull").value = "";
     if ($("sPeriodicFullTime")) $("sPeriodicFullTime").value = "20:00";
   }
@@ -2855,7 +2858,7 @@ $("sAgentScope").addEventListener("change", toggleScheduleSourceUI);
 $("sType").addEventListener("change", syncScheduleTimingUI);
 if ($("sPeriodicFull")) $("sPeriodicFull").addEventListener("change", syncScheduleTimingUI);
 $("sVmKey")?.addEventListener("change", updateScheduleValidationUI);
-["sMode", "sIntervalHours", "sKeepLast", "sKeepDaily", "sKeepWeekly", "sKeepMonthly", "sKeepYearly"].forEach((id) => {
+["sMode", "sIntervalHours", "sKeepLast", "sKeepDaily", "sKeepWeekly", "sKeepMonthly", "sKeepYearly", "sKeepWithin"].forEach((id) => {
   const el = $(id);
   if (el) el.addEventListener("input", updateScheduleValidationUI);
   if (el) el.addEventListener("change", updateScheduleValidationUI);
@@ -2912,6 +2915,7 @@ $("scheduleForm").addEventListener("submit", async (e) => {
       keepWeekly: intOr($("sKeepWeekly").value, 0),
       keepMonthly: intOr($("sKeepMonthly").value, 0),
       keepYearly: intOr($("sKeepYearly").value, 0),
+      keepWithinDays: intOr($("sKeepWithin").value, 0),
       periodicFullMode: $("sPeriodicFull")?.value || "",
       periodicFullTimeLocal: $("sPeriodicFullTime")?.value.trim() || "20:00",
       enabled: existing ? existing.enabled : true,

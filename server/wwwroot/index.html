@@ -1152,7 +1152,10 @@
             <span>İllik (Keep Yearly)</span>
             <input type="text" id="sKeepYearly" value="0" title="Hər ilin ən son backup-ı saxlanır. 0 = illik saxlama yoxdur." />
           </label>
-          <div class="muted small" style="align-self:end;padding-bottom:8px">İllik: hər ilin son backup-ı (məs. 3 = son 3 il). 0 = söndürülüb.</div>
+          <label>
+            <span>Bütün backup-lar saxlansın (gün)</span>
+            <input type="text" id="sKeepWithin" value="0" title="Bu müddət ərzində alınan bütün backup-lar qalır (məs. 60 = 2 ay). Günlük/həftəlik/aylıq/illik saxlamadan əlavədir. 0 = söndürülüb." />
+          </label>
         </div>
         <div id="sPlanAdvice" class="hidden" style="margin:10px 0 4px;padding:10px 12px;border-radius:8px;font-size:12.5px;line-height:1.45;border:1px solid var(--warn);background:var(--warn-bg);color:var(--warn-text);"></div>
         <div class="modal-actions">
@@ -2154,7 +2157,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=31"></script>
+  <script src="/app.js?v=32"></script>
   <script src="/fileshare.js?v=31"></script>
 </body>
 </html>
