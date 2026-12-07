@@ -330,6 +330,7 @@ func runBackup(args []string) error {
 	if err != nil {
 		return err
 	}
+	session.SetVMHardwareMetadata(vmInfo.GuestID, vmInfo.Firmware)
 	committed := false
 	defer func() {
 		if !committed {
@@ -436,6 +437,7 @@ func runSSHBackup(
 		return repo.BackupManifest{}, repo.BackupStats{}, err
 	}
 	session.SetChainMetadata("full", "", "raw-ssh")
+	session.SetVMHardwareMetadata(vmInfo.GuestID, vmInfo.Firmware)
 	committed := false
 	defer func() {
 		if !committed {

@@ -40,6 +40,8 @@ public sealed class LiveMountManager : IDisposable
         [property: JsonPropertyName("disk_format")] string? DiskFormat,
         [property: JsonPropertyName("disk_count")] int DiskCount,
         [property: JsonPropertyName("disk_sizes")] List<long>? DiskSizes,
+        [property: JsonPropertyName("firmware")] string? Firmware,
+        [property: JsonPropertyName("guest_id")] string? GuestId,
         [property: JsonPropertyName("total_bytes")] long TotalBytes,
         [property: JsonPropertyName("suggested_nfs_ip")] string? SuggestedNfsIp
     );
@@ -163,6 +165,16 @@ public sealed class LiveMountManager : IDisposable
             {
                 args.Add("--disk-sizes");
                 args.Add(string.Join(",", expInfo.DiskSizes));
+            }
+            if (!string.IsNullOrWhiteSpace(expInfo.Firmware))
+            {
+                args.Add("--firmware");
+                args.Add(expInfo.Firmware);
+            }
+            if (!string.IsNullOrWhiteSpace(expInfo.GuestId))
+            {
+                args.Add("--guest-id");
+                args.Add(expInfo.GuestId);
             }
             if (!string.IsNullOrWhiteSpace(req.HostName))
             {

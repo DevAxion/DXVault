@@ -162,6 +162,11 @@ func runVPowerNFS(args []string) error {
 			return
 		}
 
+		firmware := strings.TrimSpace(man.Firmware)
+		if firmware == "" && len(vdisks) > 0 {
+			firmware = vdisks[0].DetectBootFirmware()
+		}
+
 		suggestedIP := ""
 		if strings.TrimSpace(req.TargetEndpoint) != "" {
 			if ip, ipErr := vadp.ResolveOutboundIP(req.TargetEndpoint); ipErr == nil {
@@ -177,6 +182,8 @@ func runVPowerNFS(args []string) error {
 			"disk_format":      man.DiskFormat,
 			"disk_count":       len(vdisks),
 			"disk_sizes":       diskSizes,
+			"firmware":         firmware,
+			"guest_id":         man.GuestID,
 			"total_bytes":      totalSize,
 			"suggested_nfs_ip": suggestedIP,
 		})
@@ -226,6 +233,8 @@ func runEsxiLiveMount(args []string) error {
 	networkName := fs.String("network", "", "Optional target ESXi network")
 	cpus := fs.Int("cpus", 2, "vCPU count")
 	memMB := fs.Int64("memory-mb", 4096, "Memory in MiB")
+	guestID := fs.String("guest-id", "", "Optional VMware guestId")
+	firmware := fs.String("firmware", "", "Optional VM firmware (bios|efi)")
 	diskSizesCSV := fs.String("disk-sizes", "", "Comma-separated disk byte sizes")
 	vmMoRef := fs.String("vm-moref", "", "Registered VM MoRef for unmount")
 	powerOn := fs.Bool("power-on", false, "Power on registered instant VM")
@@ -268,6 +277,8 @@ func runEsxiLiveMount(args []string) error {
 			NetworkName:   *networkName,
 			NumCPUs:       int32(*cpus),
 			MemoryMB:      *memMB,
+			GuestID:       *guestID,
+			Firmware:      *firmware,
 			DiskSizes:     diskSizes,
 			PowerOn:       *powerOn,
 		})

@@ -357,3 +357,62 @@ func TestLiveMountNBDOptListAndGo(t *testing.T) {
 		t.Fatalf("unexpected NBD_OPT_GO read: %q", string(got))
 	}
 }
+
+func TestDetectBootFirmwareGPTAndMBR(t *testing.T) {
+	rp, err := Init(t.TempDir(), "fw-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rp.Close()
+
+	efiDisk := make([]byte, 64*1024)
+	copy(efiDisk[512:], []byte("EFI PART"))
+	binary.LittleEndian.PutUint32(efiDisk[512+80:512+84], 4)
+	binary.LittleEndian.PutUint32(efiDisk[512+84:512+88], 128)
+	// Put EFI System Partition GUID at entry 0 (offset 1024)
+	espGUID := []byte{0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b}
+	copy(efiDisk[1024:], espGUID)
+
+	s1, _ := rp.BeginBackup("efi-vm", "vm-1", "vc", "snap-1")
+	s1.SetChainMetadata("full", "", "raw-cbt")
+	s1.SetVMHardwareMetadata("ubuntu64Guest", "efi")
+	d1 := ManifestDisk{Key: 0, Label: "Hard disk 1", FileName: "disk.raw", CapacityBytes: int64(len(efiDisk))}
+	_, _ = s1.WriteExtent(&d1, 0, bytes.NewReader(efiDisk))
+	s1.AddDiskRecord(d1)
+	m1, _, err := s1.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m1.Firmware != "efi" || m1.GuestID != "ubuntu64Guest" {
+		t.Fatalf("expected manifest hardware metadata saved, got fw=%s gid=%s", m1.Firmware, m1.GuestID)
+	}
+	vd1, err := rp.OpenVirtualDisk(m1.BackupID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vd1.Close()
+	if fw := vd1.DetectBootFirmware(); fw != "efi" {
+		t.Fatalf("expected efi, got %s", fw)
+	}
+
+	mbrDisk := make([]byte, 64*1024)
+	mbrDisk[510] = 0x55
+	mbrDisk[511] = 0xAA
+	s2, _ := rp.BeginBackup("bios-vm", "vm-2", "vc", "snap-2")
+	s2.SetChainMetadata("full", "", "raw-cbt")
+	d2 := ManifestDisk{Key: 0, Label: "Hard disk 1", FileName: "disk.raw", CapacityBytes: int64(len(mbrDisk))}
+	_, _ = s2.WriteExtent(&d2, 0, bytes.NewReader(mbrDisk))
+	s2.AddDiskRecord(d2)
+	m2, _, err := s2.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vd2, err := rp.OpenVirtualDisk(m2.BackupID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vd2.Close()
+	if fw := vd2.DetectBootFirmware(); fw != "bios" {
+		t.Fatalf("expected bios, got %s", fw)
+	}
+}

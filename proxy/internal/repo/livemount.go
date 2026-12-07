@@ -2,6 +2,7 @@ package repo
 
 import (
 	"bufio"
+	"bytes"
 	"container/list"
 	"context"
 	"encoding/binary"
@@ -44,6 +45,35 @@ type cachedChunk struct {
 
 // DiskFormat returns the underlying backup disk format (e.g. raw-cbt, stream-vmdk, kvm-qcow2).
 func (v *VirtualDisk) DiskFormat() string { return v.diskFormat }
+
+// DetectBootFirmware inspects GPT partition table LBA 1..63 of a raw virtual disk for an EFI System Partition.
+func (v *VirtualDisk) DetectBootFirmware() string {
+	if v == nil || v.size < 4096 {
+		return "bios"
+	}
+	var hdr [32768]byte
+	n, _ := v.ReadAt(hdr[:], 0)
+	if n < 1024 || string(hdr[512:520]) != "EFI PART" {
+		return "bios"
+	}
+	// GPT EFI System Partition GUID C12A7328-F81F-11D2-BA4B-00A0C93EC93B (little-endian mixed bytes)
+	espGUID := []byte{0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b}
+	numEntries := int(binary.LittleEndian.Uint32(hdr[512+80 : 512+84]))
+	entrySize := int(binary.LittleEndian.Uint32(hdr[512+84 : 512+88]))
+	if entrySize < 128 || entrySize > 512 || numEntries <= 0 {
+		return "bios"
+	}
+	for i := 0; i < numEntries; i++ {
+		off := 1024 + i*entrySize
+		if off+16 > n {
+			break
+		}
+		if bytes.Equal(hdr[off:off+16], espGUID) {
+			return "efi"
+		}
+	}
+	return "bios"
+}
 
 // OpenVirtualDisk opens an instant random-access reader over backupID[diskIdx].
 func (r *Repo) OpenVirtualDisk(backupID string, diskIdx int) (*VirtualDisk, error) {

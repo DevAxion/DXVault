@@ -28,6 +28,7 @@ type InstantMountSpec struct {
 	NumCPUs       int32   // vCPU count
 	MemoryMB      int64   // RAM in MiB
 	GuestID       string  // VMware guestId (default otherGuest64)
+	Firmware      string  // "bios" or "efi"
 	DiskSizes     []int64 // byte sizes of disks/disk-<i>.vmdk
 	PowerOn       bool
 }
@@ -203,6 +204,7 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 	cfgSpec := types.VirtualMachineConfigSpec{
 		Name:     spec.VmName,
 		GuestId:  spec.GuestID,
+		Firmware: spec.Firmware,
 		NumCPUs:  spec.NumCPUs,
 		MemoryMB: spec.MemoryMB,
 		Files: &types.VirtualMachineFileInfo{

@@ -265,6 +265,16 @@ func (s *BackupSession) SetChainMetadata(backupType, parentBackupID, diskFormat 
 	}
 }
 
+// SetVMHardwareMetadata records original hypervisor guestId and firmware ("bios"|"efi") in the manifest.
+func (s *BackupSession) SetVMHardwareMetadata(guestID, firmware string) {
+	if guestID != "" {
+		s.manifest.GuestID = guestID
+	}
+	if firmware != "" {
+		s.manifest.Firmware = firmware
+	}
+}
+
 // WriteExtent ingests a single CBT byte range at offset, deduplicating and encrypting its chunks.
 func (s *BackupSession) WriteExtent(disk *ManifestDisk, offset int64, src io.Reader) (int64, error) {
 	if s.closed {

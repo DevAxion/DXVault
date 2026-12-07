@@ -60,6 +60,8 @@ type VMInfo struct {
 	Name         string     `json:"name"`
 	InstanceUUID string     `json:"instance_uuid,omitempty"`
 	GuestOS      string     `json:"guest_os,omitempty"`
+	GuestID      string     `json:"guest_id,omitempty"`
+	Firmware     string     `json:"firmware,omitempty"`
 	PowerState   string     `json:"power_state"`
 	CBTEnabled   bool       `json:"cbt_enabled"`
 	HasSnapshot  bool       `json:"has_snapshot"`

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,6 +47,7 @@ type DirectRestoreSpec struct {
 	NumCPUs       int32
 	MemoryMB      int64
 	GuestID       string
+	Firmware      string
 	PowerOn       bool
 	OnProgress    func(diskIdx int, label string, doneBytes, totalBytes int64)
 }
@@ -359,9 +359,38 @@ func (d *Driver) restoreRawDisksViaCreateVM(
 	host *object.HostSystem,
 	netObj object.NetworkReference,
 ) (DirectRestoreResult, error) {
+	vdisks := make([]*repo.VirtualDisk, 0, len(manifest.Disks))
+	closeAll := func() {
+		for _, vd := range vdisks {
+			_ = vd.Close()
+		}
+	}
+	defer closeAll()
+
+	var totalSize int64
+	for i := range manifest.Disks {
+		vd, err := r.OpenVirtualDisk(manifest.BackupID, i)
+		if err != nil {
+			return DirectRestoreResult{}, fmt.Errorf("open virtual disk #%d: %w", i, err)
+		}
+		vdisks = append(vdisks, vd)
+		totalSize += vd.Size()
+	}
+
+	if (spec.GuestID == "" || spec.GuestID == "otherGuest64") && manifest.GuestID != "" {
+		spec.GuestID = manifest.GuestID
+	}
+	if spec.Firmware == "" {
+		if manifest.Firmware != "" {
+			spec.Firmware = manifest.Firmware
+		} else if len(vdisks) > 0 {
+			spec.Firmware = vdisks[0].DetectBootFirmware()
+		}
+	}
+
 	cfgSpec, _ := buildVMConfigSpec(ctx, manifest, spec, ds.Reference(), netObj)
 
-	fmt.Fprintf(os.Stderr, "[1/3] Creating VM %q on datastore %q...\n", spec.VMName, spec.DatastoreName)
+	fmt.Fprintf(os.Stderr, "[1/3] Creating VM %q (firmware=%s) on datastore %q...\n", spec.VMName, spec.Firmware, spec.DatastoreName)
 	task, err := vmFolder.CreateVM(ctx, cfgSpec, rp, host)
 	if err != nil {
 		return DirectRestoreResult{}, fmt.Errorf("start CreateVM: %w", err)
@@ -397,38 +426,13 @@ func (d *Driver) restoreRawDisksViaCreateVM(
 		return DirectRestoreResult{}, fmt.Errorf("created VM has %d disk(s), expected %d", len(createdFlatPaths), len(manifest.Disks))
 	}
 
-	tmpDir, err := os.MkdirTemp("", "dxvault-esxi-restore-*")
-	if err != nil {
-		return DirectRestoreResult{}, err
-	}
-	defer os.RemoveAll(tmpDir)
-
-	var totalCap int64
-	for _, dsk := range manifest.Disks {
-		totalCap += dsk.CapacityBytes
-	}
 	var uploadedBase int64
-
-	fmt.Fprintf(os.Stderr, "[2/3] Reconstructing & uploading %d disk(s) to datastore...\n", len(manifest.Disks))
+	fmt.Fprintf(os.Stderr, "[2/3] Streaming %d encrypted disk(s) directly to datastore (0 temp space)...\n", len(manifest.Disks))
 	for i, dsk := range manifest.Disks {
-		tmpFlat := filepath.Join(tmpDir, fmt.Sprintf("disk-%d-flat.vmdk", i))
-		fmt.Fprintf(os.Stderr, "  -> Restoring %s locally for upload...\n", dsk.Label)
-		if _, err := r.RestoreDiskToFile(manifest.BackupID, i, tmpFlat); err != nil {
-			return DirectRestoreResult{}, err
-		}
-
-		fmt.Fprintf(os.Stderr, "  -> Uploading %s -> [%s] %s...\n", dsk.Label, spec.DatastoreName, createdFlatPaths[i])
-		f, openErr := os.Open(tmpFlat)
-		if openErr != nil {
-			return DirectRestoreResult{}, openErr
-		}
-		st, statErr := f.Stat()
-		if statErr != nil {
-			_ = f.Close()
-			return DirectRestoreResult{}, statErr
-		}
-		fileSize := st.Size()
-		reader := newRestoreProgressReader(f, i, dsk.Label, uploadedBase, max(totalCap, uploadedBase+fileSize), spec.OnProgress)
+		vd := vdisks[i]
+		fileSize := vd.Size()
+		fmt.Fprintf(os.Stderr, "  -> Streaming %s (%s) -> [%s] %s...\n", dsk.Label, formatBytesSimple(fileSize), spec.DatastoreName, createdFlatPaths[i])
+		reader := newRestoreProgressReader(vd.NewStreamReader(), i, dsk.Label, uploadedBase, max(totalSize, uploadedBase+fileSize), spec.OnProgress)
 		upErr := ds.Upload(ctx, reader, createdFlatPaths[i], &soap.Upload{
 			Method:        http.MethodPut,
 			ContentLength: fileSize,
@@ -437,9 +441,11 @@ func (d *Driver) restoreRawDisksViaCreateVM(
 			},
 		})
 		reader.Flush()
-		_ = f.Close()
-		_ = os.Remove(tmpFlat)
 		if upErr != nil {
+			vm := object.NewVirtualMachine(d.client.Client, vmRef)
+			if dt, dErr := vm.Destroy(context.Background()); dErr == nil {
+				_ = dt.Wait(context.Background())
+			}
 			return DirectRestoreResult{}, fmt.Errorf("upload %s to datastore: %w", createdFlatPaths[i], upErr)
 		}
 		uploadedBase += fileSize
@@ -537,6 +543,7 @@ func buildVMConfigSpec(
 	cfg := types.VirtualMachineConfigSpec{
 		Name:     spec.VMName,
 		GuestId:  spec.GuestID,
+		Firmware: spec.Firmware,
 		NumCPUs:  spec.NumCPUs,
 		MemoryMB: spec.MemoryMB,
 		Files: &types.VirtualMachineFileInfo{

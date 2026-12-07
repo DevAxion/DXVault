@@ -295,6 +295,8 @@ func (d *Driver) fetchVMs(ctx context.Context) ([]driver.VMInfo, error) {
 		"runtime.host",
 		"config.instanceUuid",
 		"config.guestFullName",
+		"config.guestId",
+		"config.firmware",
 		"config.changeTrackingEnabled",
 		"config.hardware.device",
 		"summary.storage",
@@ -322,6 +324,8 @@ func (d *Driver) fetchVMs(ctx context.Context) ([]driver.VMInfo, error) {
 		if vm.Config != nil {
 			info.InstanceUUID = vm.Config.InstanceUuid
 			info.GuestOS = vm.Config.GuestFullName
+			info.GuestID = vm.Config.GuestId
+			info.Firmware = vm.Config.Firmware
 			if vm.Config.ChangeTrackingEnabled != nil {
 				info.CBTEnabled = *vm.Config.ChangeTrackingEnabled
 			}
