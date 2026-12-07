@@ -157,6 +157,11 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 	}
 
 	dsRef := ds.Reference()
+	dsName := spec.DatastoreName
+	var createdDS mo.Datastore
+	if rErr := d.client.RetrieveOne(ctx, dsRef, []string{"name"}, &createdDS); rErr == nil && strings.TrimSpace(createdDS.Name) != "" {
+		dsName = createdDS.Name
+	}
 	for i, sz := range diskSizes {
 		unit := int32(i)
 		if unit >= 7 {
@@ -167,7 +172,7 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 			DiskMode: "persistent",
 		}
 		backing.Datastore = &dsRef
-		backing.FileName = fmt.Sprintf("[%s] disks/disk-%d.vmdk", ds.Name(), i)
+		backing.FileName = fmt.Sprintf("[%s] disks/disk-%d.vmdk", dsName, i)
 		devices = append(devices, &types.VirtualDeviceConfigSpec{
 			Operation: types.VirtualDeviceConfigSpecOperationAdd,
 			Device: &types.VirtualDisk{
@@ -201,7 +206,7 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 		NumCPUs:  spec.NumCPUs,
 		MemoryMB: spec.MemoryMB,
 		Files: &types.VirtualMachineFileInfo{
-			VmPathName: fmt.Sprintf("[%s]", ds.Name()),
+			VmPathName: fmt.Sprintf("[%s]", dsName),
 		},
 		DeviceChange: devices,
 	}
@@ -239,7 +244,7 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 	}
 
 	return InstantMountResult{
-		DatastoreName:  spec.DatastoreName,
+		DatastoreName:  dsName,
 		DatastoreMoRef: ds.Reference().Value,
 		HostName:       hostName,
 		VMMoRef:        vmRef.Value,
