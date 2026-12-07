@@ -239,6 +239,13 @@ function renderSummary(s) {
   $("navProxiesCount").textContent = state.proxies.length + 1;
   $("navAgentsCount").textContent = state.agents.length;
   $("navCloudCount").textContent = state.cloudTargets.length;
+
+  const activeJobs = (state.jobs || []).filter(isJobActive).length;
+  if ($("topTelTargets")) $("topTelTargets").textContent = `${s.connectedTargets}/${s.totalTargets}`;
+  if ($("topTelVms")) $("topTelVms").textContent = s.totalVms;
+  if ($("topTelRepos")) $("topTelRepos").textContent = state.repos.length;
+  if ($("topTelRunning")) $("topTelRunning").textContent = activeJobs;
+  if ($("topTelLed")) $("topTelLed").classList.toggle("busy", activeJobs > 0);
 }
 
 // ---------- Overview (İcmal) ----------
@@ -363,10 +370,12 @@ function renderOverview() {
   drawSpark("ovProtectedSpark", sp.map((d) => d.vms.size), "var(--primary)");
   drawSpark("ovSuccessSpark", sp.map((d) => (d.all ? (d.ok / d.all) * 100 : null)), "var(--ok)", 100);
   drawSpark("ovStoredSpark", sp.map((d) => d.stored), "var(--warn)");
-  drawSpark("ovLastSpark", sp.map((d) => d.ok), "#22d3ee");
+  drawSpark("ovLastSpark", sp.map((d) => d.ok), "var(--cyan)");
 
   // Running jobs
   const running = jobs.filter(isJobActive);
+  if ($("topTelRunning")) $("topTelRunning").textContent = running.length;
+  if ($("topTelLed")) $("topTelLed").classList.toggle("busy", running.length > 0);
   $("ovRunningCount").innerHTML = running.length ? `<span class="badge badge-warn">${running.length} aktiv</span>` : "";
   $("ovRunning").innerHTML = running.length
     ? running.map((j) => {
