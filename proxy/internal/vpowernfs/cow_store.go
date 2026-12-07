@@ -205,8 +205,8 @@ func NewVirtualExport(id uint64, spec ExportSpec) (*VirtualExport, error) {
 	}
 
 	fsRoot := filepath.Join(spec.OverlayDir, "fs")
-	vmDir := filepath.Join(fsRoot, vmName)
-	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+	disksDir := filepath.Join(fsRoot, "disks")
+	if err := os.MkdirAll(disksDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create overlay dir: %w", err)
 	}
 
@@ -236,12 +236,12 @@ func NewVirtualExport(id uint64, spec ExportSpec) (*VirtualExport, error) {
 
 		flatName := fmt.Sprintf("disk-%d-flat.vmdk", i)
 		descName := fmt.Sprintf("disk-%d.vmdk", i)
-		flatFull := filepath.Join(vmDir, flatName)
+		flatFull := filepath.Join(disksDir, flatName)
 		if err := os.WriteFile(flatFull, nil, 0o600); err != nil {
 			exp.Close()
 			return nil, err
 		}
-		exp.attachDiskNode(filepath.ToSlash(filepath.Join(vmName, flatName)), cow)
+		exp.attachDiskNode("disks/"+flatName, cow)
 
 		sectors := cow.size / 512
 		if sectors <= 0 {
@@ -265,40 +265,10 @@ ddb.geometry.heads = "255"
 ddb.geometry.sectors = "63"
 ddb.adapterType = "lsilogic"
 `, sectors, flatName, cyl)
-		if err := os.WriteFile(filepath.Join(vmDir, descName), []byte(vmdkDesc), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(disksDir, descName), []byte(vmdkDesc), 0o644); err != nil {
 			exp.Close()
 			return nil, err
 		}
-	}
-
-	var vmx strings.Builder
-	vmx.WriteString(`.encoding = "UTF-8"` + "\n")
-	vmx.WriteString(`config.version = "8"` + "\n")
-	vmx.WriteString(`virtualHW.version = "13"` + "\n")
-	vmx.WriteString(fmt.Sprintf(`displayName = "%s"`+"\n", vmName))
-	vmx.WriteString(fmt.Sprintf(`guestOS = "%s"`+"\n", spec.GuestOS))
-	vmx.WriteString(fmt.Sprintf(`numvcpus = "%d"`+"\n", spec.NumCPUs))
-	vmx.WriteString(fmt.Sprintf(`memSize = "%d"`+"\n", spec.MemoryMB))
-	vmx.WriteString(`scsi0.present = "TRUE"` + "\n")
-	vmx.WriteString(`scsi0.virtualDev = "lsilogic"` + "\n")
-	for i := range exp.disks {
-		slot := i
-		if slot >= 7 {
-			slot++ // reserve SCSI ID 7 for host adapter
-		}
-		vmx.WriteString(fmt.Sprintf(`scsi0:%d.present = "TRUE"`+"\n", slot))
-		vmx.WriteString(fmt.Sprintf(`scsi0:%d.fileName = "disk-%d.vmdk"`+"\n", slot, i))
-	}
-	if strings.TrimSpace(spec.NetworkName) != "" {
-		vmx.WriteString(`ethernet0.present = "TRUE"` + "\n")
-		vmx.WriteString(`ethernet0.virtualDev = "vmxnet3"` + "\n")
-		vmx.WriteString(fmt.Sprintf(`ethernet0.networkName = "%s"`+"\n", spec.NetworkName))
-		vmx.WriteString(`ethernet0.addressType = "generated"` + "\n")
-		vmx.WriteString(`ethernet0.startConnected = "TRUE"` + "\n")
-	}
-	if err := os.WriteFile(filepath.Join(vmDir, vmName+".vmx"), []byte(vmx.String()), 0o744); err != nil {
-		exp.Close()
-		return nil, err
 	}
 
 	return exp, nil

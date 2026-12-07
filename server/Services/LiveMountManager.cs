@@ -39,6 +39,7 @@ public sealed class LiveMountManager : IDisposable
         [property: JsonPropertyName("vm_name")] string VmName,
         [property: JsonPropertyName("disk_format")] string? DiskFormat,
         [property: JsonPropertyName("disk_count")] int DiskCount,
+        [property: JsonPropertyName("disk_sizes")] List<long>? DiskSizes,
         [property: JsonPropertyName("total_bytes")] long TotalBytes,
         [property: JsonPropertyName("suggested_nfs_ip")] string? SuggestedNfsIp
     );
@@ -149,8 +150,20 @@ public sealed class LiveMountManager : IDisposable
                 "--datastore", datastoreName,
                 "--vm-dir", expInfo.VmDirName,
                 "--vm-name", expInfo.VmName,
+                "--cpus", Math.Max(1, req.NumCpus).ToString(),
+                "--memory-mb", Math.Max(256, req.MemoryMb).ToString(),
                 "--json"
             };
+            if (!string.IsNullOrWhiteSpace(req.NetworkName))
+            {
+                args.Add("--network");
+                args.Add(req.NetworkName.Trim());
+            }
+            if (expInfo.DiskSizes is { Count: > 0 })
+            {
+                args.Add("--disk-sizes");
+                args.Add(string.Join(",", expInfo.DiskSizes));
+            }
             if (!string.IsNullOrWhiteSpace(req.HostName))
             {
                 args.Add("--host");

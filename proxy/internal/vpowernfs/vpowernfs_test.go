@@ -143,7 +143,7 @@ func TestVPowerNFSExportReadCoWWriteAndDelete(t *testing.T) {
 		return fh
 	}
 
-	vmDirFH := lookup(rootFH, "TINDA-TEST-live")
+	vmDirFH := lookup(rootFH, "disks")
 	vmdkFH := lookup(vmDirFH, "disk-0.vmdk")
 	flatFH := lookup(vmDirFH, "disk-0-flat.vmdk")
 

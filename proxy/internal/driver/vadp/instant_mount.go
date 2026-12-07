@@ -18,12 +18,17 @@ import (
 
 // InstantMountSpec defines parameters for mounting a DXVault vPower NFS datastore on ESXi.
 type InstantMountSpec struct {
-	HostName      string // optional target ESXi host name
-	NfsServerIP   string // IP of DXVault server reachable by ESXi
-	NfsExportPath string // e.g. /dxvault/<mountId>
-	DatastoreName string // e.g. DXVault-Live-<id>
-	VmDirName     string // directory & .vmx base name inside export
-	VmName        string // registered display name on ESXi
+	HostName      string  // optional target ESXi host name
+	NfsServerIP   string  // IP of DXVault server reachable by ESXi
+	NfsExportPath string  // e.g. /dxvault/<mountId>
+	DatastoreName string  // e.g. DXVault-Live-<id>
+	VmDirName     string  // directory base name (unused by CreateVM, kept for compat)
+	VmName        string  // registered display name on ESXi
+	NetworkName   string  // optional ESXi portgroup name
+	NumCPUs       int32   // vCPU count
+	MemoryMB      int64   // RAM in MiB
+	GuestID       string  // VMware guestId (default otherGuest64)
+	DiskSizes     []int64 // byte sizes of disks/disk-<i>.vmdk
 	PowerOn       bool
 }
 
@@ -112,21 +117,109 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 		return InstantMountResult{}, fmt.Errorf("ESXi NFS datastore mount (%s:%s -> %s): %w", spec.NfsServerIP, spec.NfsExportPath, hostName, err)
 	}
 
-	vmxPath := fmt.Sprintf("[%s] %s/%s.vmx", spec.DatastoreName, spec.VmDirName, spec.VmDirName)
-	task, err := folders.VmFolder.RegisterVM(ctx, vmxPath, spec.VmName, false, rp, host)
+	if spec.NumCPUs <= 0 {
+		spec.NumCPUs = 2
+	}
+	if spec.MemoryMB <= 0 {
+		spec.MemoryMB = 4096
+	}
+	if strings.TrimSpace(spec.GuestID) == "" {
+		spec.GuestID = "otherGuest64"
+	}
+	diskSizes := spec.DiskSizes
+	if len(diskSizes) == 0 {
+		diskSizes = []int64{10 * 1024 * 1024}
+	}
+
+	var netObj object.NetworkReference
+	if strings.TrimSpace(spec.NetworkName) != "" {
+		netObj, err = finder.Network(ctx, spec.NetworkName)
+		if err != nil {
+			_ = dsSys.Remove(ctx, ds)
+			return InstantMountResult{}, fmt.Errorf("find network %q: %w", spec.NetworkName, err)
+		}
+	}
+
+	const scsiKey int32 = 1000
+	devices := []types.BaseVirtualDeviceConfigSpec{
+		&types.VirtualDeviceConfigSpec{
+			Operation: types.VirtualDeviceConfigSpecOperationAdd,
+			Device: &types.VirtualLsiLogicController{
+				VirtualSCSIController: types.VirtualSCSIController{
+					VirtualController: types.VirtualController{
+						VirtualDevice: types.VirtualDevice{Key: scsiKey},
+						BusNumber:     0,
+					},
+					SharedBus: types.VirtualSCSISharingNoSharing,
+				},
+			},
+		},
+	}
+
+	dsRef := ds.Reference()
+	for i, sz := range diskSizes {
+		unit := int32(i)
+		if unit >= 7 {
+			unit++
+		}
+		capKB := max(sz/1024, 1024)
+		backing := &types.VirtualDiskFlatVer2BackingInfo{
+			DiskMode: "persistent",
+		}
+		backing.Datastore = &dsRef
+		backing.FileName = fmt.Sprintf("[%s] disks/disk-%d.vmdk", ds.Name(), i)
+		devices = append(devices, &types.VirtualDeviceConfigSpec{
+			Operation: types.VirtualDeviceConfigSpecOperationAdd,
+			Device: &types.VirtualDisk{
+				VirtualDevice: types.VirtualDevice{
+					Key:           int32(2000 + i),
+					ControllerKey: scsiKey,
+					UnitNumber:    types.NewInt32(unit),
+					Backing:       backing,
+				},
+				CapacityInKB: capKB,
+			},
+		})
+	}
+
+	if netObj != nil {
+		if nBacking, nErr := netObj.EthernetCardBackingInfo(ctx); nErr == nil {
+			nic := &types.VirtualVmxnet3{}
+			nic.Key = 4000
+			nic.Backing = nBacking
+			nic.AddressType = "generated"
+			devices = append(devices, &types.VirtualDeviceConfigSpec{
+				Operation: types.VirtualDeviceConfigSpecOperationAdd,
+				Device:    nic,
+			})
+		}
+	}
+
+	cfgSpec := types.VirtualMachineConfigSpec{
+		Name:     spec.VmName,
+		GuestId:  spec.GuestID,
+		NumCPUs:  spec.NumCPUs,
+		MemoryMB: spec.MemoryMB,
+		Files: &types.VirtualMachineFileInfo{
+			VmPathName: fmt.Sprintf("[%s]", ds.Name()),
+		},
+		DeviceChange: devices,
+	}
+
+	task, err := folders.VmFolder.CreateVM(ctx, cfgSpec, rp, host)
 	if err != nil {
 		_ = dsSys.Remove(ctx, ds)
-		return InstantMountResult{}, fmt.Errorf("start RegisterVM (%s): %w", vmxPath, err)
+		return InstantMountResult{}, fmt.Errorf("start CreateVM (%s): %w", spec.VmName, err)
 	}
 	info, err := task.WaitForResult(ctx, nil)
 	if err != nil {
 		_ = dsSys.Remove(ctx, ds)
-		return InstantMountResult{}, fmt.Errorf("RegisterVM (%s): %w", vmxPath, err)
+		return InstantMountResult{}, fmt.Errorf("CreateVM (%s): %w", spec.VmName, err)
 	}
 	vmRef, ok := info.Result.(types.ManagedObjectReference)
 	if !ok {
 		_ = dsSys.Remove(ctx, ds)
-		return InstantMountResult{}, errors.New("RegisterVM did not return VirtualMachine ManagedObjectReference")
+		return InstantMountResult{}, errors.New("CreateVM did not return VirtualMachine ManagedObjectReference")
 	}
 	vm := object.NewVirtualMachine(d.client.Client, vmRef)
 
@@ -138,12 +231,7 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 			if diagAfter == "" {
 				diagAfter = diag
 			}
-			for i := 0; i < 3; i++ {
-				if uErr := vm.Unregister(ctx); uErr == nil || isNotFoundErr(uErr) {
-					break
-				}
-				time.Sleep(time.Second)
-			}
+			d.cleanupInstantVM(ctx, vm)
 			_ = dsSys.Remove(ctx, ds)
 			return InstantMountResult{}, fmt.Errorf("PowerOn instant VM (%s hostunda): %w [%s]", hostName, pErr, diagAfter)
 		}
@@ -177,9 +265,7 @@ func (d *Driver) UnmountInstantNFS(ctx context.Context, hostName, datastoreName,
 					_ = task.Wait(ctx)
 				}
 			}
-			if uErr := vm.Unregister(ctx); uErr != nil && !isNotFoundErr(uErr) {
-				return fmt.Errorf("unregister instant VM: %w", uErr)
-			}
+			d.cleanupInstantVM(ctx, vm)
 		}
 	}
 
@@ -320,6 +406,20 @@ func (d *Driver) resolveHostAndPool(ctx context.Context, preferredHost string) (
 		return nil, "", nil, fmt.Errorf("resolve ResourcePool for host %q: %w", chosen.Name, err)
 	}
 	return hostObj, chosen.Name, rp, nil
+}
+
+func (d *Driver) cleanupInstantVM(ctx context.Context, vm *object.VirtualMachine) {
+	if dt, err := vm.Destroy(ctx); err == nil {
+		if wErr := dt.Wait(ctx); wErr == nil {
+			return
+		}
+	}
+	for i := 0; i < 3; i++ {
+		if uErr := vm.Unregister(ctx); uErr == nil || isNotFoundErr(uErr) {
+			return
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 func isNotFoundErr(err error) bool {

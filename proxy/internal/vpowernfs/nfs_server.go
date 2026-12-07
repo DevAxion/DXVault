@@ -1022,6 +1022,10 @@ func (s *Server) nfsRename(call rpcCall) []byte {
 		return buildRPCReply(call.XID, acceptSuccess, w.bytes())
 	}
 	exp.mu.Lock()
+	if prevDest, exists := exp.byRel[toRel]; exists {
+		delete(exp.byID, prevDest.id)
+		delete(exp.byRel, toRel)
+	}
 	if n, exists := exp.byRel[fromRel]; exists {
 		delete(exp.byRel, fromRel)
 		n.rel = toRel

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -113,6 +114,7 @@ func runVPowerNFS(args []string) error {
 		}
 
 		var vdisks []*repo.VirtualDisk
+		var diskSizes []int64
 		var totalSize int64
 		for idx := range man.Disks {
 			vd, vErr := rp.OpenVirtualDisk(req.BackupID, idx)
@@ -125,6 +127,7 @@ func runVPowerNFS(args []string) error {
 				return
 			}
 			vdisks = append(vdisks, vd)
+			diskSizes = append(diskSizes, vd.Size())
 			totalSize += vd.Size()
 		}
 
@@ -173,6 +176,7 @@ func runVPowerNFS(args []string) error {
 			"vm_name":          vmName,
 			"disk_format":      man.DiskFormat,
 			"disk_count":       len(vdisks),
+			"disk_sizes":       diskSizes,
 			"total_bytes":      totalSize,
 			"suggested_nfs_ip": suggestedIP,
 		})
@@ -219,6 +223,10 @@ func runEsxiLiveMount(args []string) error {
 	datastore := fs.String("datastore", "", "ESXi temporary datastore name")
 	vmDir := fs.String("vm-dir", "", "VM directory inside NFS export")
 	vmName := fs.String("vm-name", "", "Registered VM display name")
+	networkName := fs.String("network", "", "Optional target ESXi network")
+	cpus := fs.Int("cpus", 2, "vCPU count")
+	memMB := fs.Int64("memory-mb", 4096, "Memory in MiB")
+	diskSizesCSV := fs.String("disk-sizes", "", "Comma-separated disk byte sizes")
 	vmMoRef := fs.String("vm-moref", "", "Registered VM MoRef for unmount")
 	powerOn := fs.Bool("power-on", false, "Power on registered instant VM")
 	asJSON := fs.Bool("json", true, "output JSON")
@@ -240,6 +248,16 @@ func runEsxiLiveMount(args []string) error {
 
 	switch strings.ToLower(strings.TrimSpace(*action)) {
 	case "mount":
+		var diskSizes []int64
+		for _, tok := range strings.Split(*diskSizesCSV, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			if sz, pErr := strconv.ParseInt(tok, 10, 64); pErr == nil && sz > 0 {
+				diskSizes = append(diskSizes, sz)
+			}
+		}
 		res, err := drv.MountInstantNFS(ctx, vadp.InstantMountSpec{
 			HostName:      *hostName,
 			NfsServerIP:   *nfsIP,
@@ -247,6 +265,10 @@ func runEsxiLiveMount(args []string) error {
 			DatastoreName: *datastore,
 			VmDirName:     *vmDir,
 			VmName:        *vmName,
+			NetworkName:   *networkName,
+			NumCPUs:       int32(*cpus),
+			MemoryMB:      *memMB,
+			DiskSizes:     diskSizes,
 			PowerOn:       *powerOn,
 		})
 		if err != nil {
