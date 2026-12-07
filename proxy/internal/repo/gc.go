@@ -16,6 +16,7 @@ type RetentionPolicy struct {
 	KeepDaily   int `json:"keep_daily"`
 	KeepWeekly  int `json:"keep_weekly"`
 	KeepMonthly int `json:"keep_monthly"`
+	KeepYearly  int `json:"keep_yearly,omitempty"`
 }
 
 // RetentionResult summarizes expired manifests deleted and optional GC stats.
@@ -79,7 +80,7 @@ func (r *Repo) DeleteBackup(backupID string) error {
 // ApplyRetention deletes expired backup manifests according to policy while preserving incremental chains.
 // If vmMoRef is empty, retention is evaluated per VM across all VMs in the repository.
 func (r *Repo) ApplyRetention(policy RetentionPolicy, vmMoRef string, runGC bool) (RetentionResult, error) {
-	if policy.KeepLast <= 0 && policy.KeepDaily <= 0 && policy.KeepWeekly <= 0 && policy.KeepMonthly <= 0 {
+	if policy.KeepLast <= 0 && policy.KeepDaily <= 0 && policy.KeepWeekly <= 0 && policy.KeepMonthly <= 0 && policy.KeepYearly <= 0 {
 		policy.KeepLast = 1
 	}
 
@@ -394,6 +395,7 @@ func selectGFSKeptIDs(backups []BackupManifest, policy RetentionPolicy) []string
 	dailyBuckets := make(map[string]bool)
 	weeklyBuckets := make(map[string]bool)
 	monthlyBuckets := make(map[string]bool)
+	yearlyBuckets := make(map[string]bool)
 
 	for _, b := range sorted {
 		t := b.CreatedUTC.Local()
@@ -413,6 +415,12 @@ func selectGFSKeptIDs(backups []BackupManifest, policy RetentionPolicy) []string
 		monthKey := t.Format("2006-01")
 		if len(monthlyBuckets) < policy.KeepMonthly && !monthlyBuckets[monthKey] {
 			monthlyBuckets[monthKey] = true
+			kept[b.BackupID] = true
+		}
+
+		yearKey := t.Format("2006")
+		if len(yearlyBuckets) < policy.KeepYearly && !yearlyBuckets[yearKey] {
+			yearlyBuckets[yearKey] = true
 			kept[b.BackupID] = true
 		}
 	}

@@ -916,6 +916,7 @@ func runRetention(args []string) error {
 	keepDaily := fs.Int("keep-daily", 7, "keep daily backups")
 	keepWeekly := fs.Int("keep-weekly", 4, "keep weekly backups")
 	keepMonthly := fs.Int("keep-monthly", 6, "keep monthly backups")
+	keepYearly := fs.Int("keep-yearly", 0, "keep yearly backups (newest backup of each year)")
 	runGC := fs.Bool("gc", true, "run GC after deleting expired backups")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
@@ -936,6 +937,7 @@ func runRetention(args []string) error {
 		KeepDaily:   *keepDaily,
 		KeepWeekly:  *keepWeekly,
 		KeepMonthly: *keepMonthly,
+		KeepYearly:  *keepYearly,
 	}, *vmMoRef, *runGC)
 	if err != nil {
 		return err

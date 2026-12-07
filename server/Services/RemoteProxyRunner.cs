@@ -308,8 +308,8 @@ public sealed class RoutingProxyRunner(
     public Task<ProxyBackupResult> SynthesizeFullAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct) =>
         local.SynthesizeFullAsync(repoPath, repoPassphrase, backupId, ct);
 
-    public Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct) =>
-        local.ApplyRetentionAndGCAsync(repoPath, repoPassphrase, vmMoRef, keepLast, keepDaily, keepWeekly, keepMonthly, ct);
+    public Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct, int keepYearly = 0) =>
+        local.ApplyRetentionAndGCAsync(repoPath, repoPassphrase, vmMoRef, keepLast, keepDaily, keepWeekly, keepMonthly, ct, keepYearly);
 
     public Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct) =>
         local.RunGCAsync(repoPath, repoPassphrase, ct);

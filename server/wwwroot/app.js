@@ -1292,7 +1292,7 @@ function renderSchedules() {
         <td><div class="cell-title">${esc(s.vmName)}</div><div class="cell-sub" title="${esc(s.targetName)}">${esc(s.targetName)}</div></td>
         <td><div class="status-stack"><span class="nowrap">${esc(s.repositoryName)}</span> <span class="badge badge-muted">${esc(s.mode)}</span> ${transBadge} ${fullBadge} ${syncBadge}</div></td>
         <td><span class="nowrap">${schedDesc}</span></td>
-        <td><code>L:${s.keepLast} D:${s.keepDaily} W:${s.keepWeekly} M:${s.keepMonthly}</code></td>
+        <td><code>L:${s.keepLast} D:${s.keepDaily} W:${s.keepWeekly} M:${s.keepMonthly}${s.keepYearly ? ` Y:${s.keepYearly}` : ""}</code></td>
         <td><span class="nowrap" title="${esc(formatTimeFull(s.nextRunUtc))}">${formatTime(s.nextRunUtc)}</span></td>
         <td>${badge}</td>
         <td class="right"><div class="action-row">
@@ -1685,6 +1685,7 @@ function updateScheduleValidationUI() {
   const kd = parseInt($("sKeepDaily").value || "0", 10) || 0;
   const kw = parseInt($("sKeepWeekly").value || "0", 10) || 0;
   const km = parseInt($("sKeepMonthly").value || "0", 10) || 0;
+  const ky = parseInt($("sKeepYearly")?.value || "0", 10) || 0;
 
   const isAzureVm = !isAgent && isAzureTargetId(($("sVmKey")?.value || "").split("|")[0]);
   const isAlwaysFullVm = !isAgent && (vmMode === "full" || vmMode === "ssh" || isAzureVm);
@@ -1711,18 +1712,18 @@ function updateScheduleValidationUI() {
 
   let level = ""; // "", "err", "warn", "info"
   let html = "";
-  if (kl <= 0 && kd <= 0 && kw <= 0 && km <= 0) {
+  if (kl <= 0 && kd <= 0 && kw <= 0 && km <= 0 && ky <= 0) {
     level = "err";
-    html = "<strong>Retention xətası:</strong> Ən azı bir limit (Keep Last / Daily / Weekly / Monthly) 0-dan böyük olmalıdır.";
+    html = "<strong>Retention xətası:</strong> Ən azı bir limit (Keep Last / Daily / Weekly / Monthly / Yearly) 0-dan böyük olmalıdır.";
   } else if (isAlwaysFullVm) {
     level = "info";
     html = "Seçilmiş rejim (<strong>" + esc(vmMode.toUpperCase()) + "</strong>) hər işdə onsuz da müstəqil Full backup yaradır; Dövri Full tələb olunmur.";
   } else if (isAgentTar) {
     level = "info";
     html = "In-Guest Agent fayl/tar rejimi (<code>" + esc(agentScope) + "</code>) Dövri Synthetic Full tələb etmir.";
-  } else if (!pfSel.value && (kd > 0 || kw > 0 || km > 0)) {
+  } else if (!pfSel.value && (kd > 0 || kw > 0 || km > 0 || ky > 0)) {
     level = "warn";
-    html = "<strong>Diqqət (Sonsuz Incremental Zəncir Riski):</strong> Dövri Full <em>Yoxdur</em> seçilib. CBT incremental zənciri qırılmadığı üçün GFS köhnə günlük/həftəlik/aylıq nöqtələri silə bilməyəcək və fayllar yığılacaq. "
+    html = "<strong>Diqqət (Sonsuz Incremental Zəncir Riski):</strong> Dövri Full <em>Yoxdur</em> seçilib. CBT incremental zənciri qırılmadığı üçün GFS köhnə günlük/həftəlik/aylıq/illik nöqtələri silə bilməyəcək və fayllar yığılacaq. "
       + "<button type=\"button\" class=\"btn btn-secondary btn-sm\" style=\"margin-left:6px;padding:2px 8px;\" onclick=\"applyRecommendedDailySynthFull()\">Gündəlik Synthetic Full Seç</button>";
   } else if ((pfSel.value === "weekly_synthetic" || pfSel.value === "weekly_active") && kd > 0 && (schedType === "cdp" || (schedType === "interval" && intHours < 24))) {
     level = "warn";
@@ -1802,6 +1803,7 @@ async function openScheduleModal(existing = null) {
     $("sKeepDaily").value = String(existing.keepDaily ?? 7);
     $("sKeepWeekly").value = String(existing.keepWeekly ?? 4);
     $("sKeepMonthly").value = String(existing.keepMonthly ?? 6);
+    $("sKeepYearly").value = String(existing.keepYearly ?? 0);
     if ($("sPeriodicFull")) $("sPeriodicFull").value = existing.periodicFullMode || "";
     if ($("sPeriodicFullTime")) $("sPeriodicFullTime").value = existing.periodicFullTimeLocal || "20:00";
   } else {
@@ -1823,6 +1825,7 @@ async function openScheduleModal(existing = null) {
     $("sKeepDaily").value = "7";
     $("sKeepWeekly").value = "4";
     $("sKeepMonthly").value = "6";
+    $("sKeepYearly").value = "0";
     if ($("sPeriodicFull")) $("sPeriodicFull").value = "";
     if ($("sPeriodicFullTime")) $("sPeriodicFullTime").value = "20:00";
   }
@@ -2774,7 +2777,7 @@ $("sAgentScope").addEventListener("change", toggleScheduleSourceUI);
 $("sType").addEventListener("change", syncScheduleTimingUI);
 if ($("sPeriodicFull")) $("sPeriodicFull").addEventListener("change", syncScheduleTimingUI);
 $("sVmKey")?.addEventListener("change", updateScheduleValidationUI);
-["sMode", "sIntervalHours", "sKeepLast", "sKeepDaily", "sKeepWeekly", "sKeepMonthly"].forEach((id) => {
+["sMode", "sIntervalHours", "sKeepLast", "sKeepDaily", "sKeepWeekly", "sKeepMonthly", "sKeepYearly"].forEach((id) => {
   const el = $(id);
   if (el) el.addEventListener("input", updateScheduleValidationUI);
   if (el) el.addEventListener("change", updateScheduleValidationUI);
@@ -2830,6 +2833,7 @@ $("scheduleForm").addEventListener("submit", async (e) => {
       keepDaily: intOr($("sKeepDaily").value, 0),
       keepWeekly: intOr($("sKeepWeekly").value, 0),
       keepMonthly: intOr($("sKeepMonthly").value, 0),
+      keepYearly: intOr($("sKeepYearly").value, 0),
       periodicFullMode: $("sPeriodicFull")?.value || "",
       periodicFullTimeLocal: $("sPeriodicFullTime")?.value.trim() || "20:00",
       enabled: existing ? existing.enabled : true,

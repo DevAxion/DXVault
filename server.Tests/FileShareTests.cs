@@ -44,8 +44,10 @@ public sealed class FileShareTests : IDisposable
 
         var sched = db.CreateSchedule(new ScheduleCreateRequest(
             Name: "File Share: Finance", TargetId: agent.Id, VmMoRef: null, RepositoryId: repo.Id,
-            Mode: "fileshare", SourceKind: "agent", SourcePath: share.Id));
+            Mode: "fileshare", SourceKind: "agent", SourcePath: share.Id, KeepYearly: 3));
         Assert.Equal(share.ManifestKey, sched.VmMoRef);
+        Assert.Equal(3, sched.KeepYearly);
+        Assert.Equal(3, db.ListSchedules().Single().KeepYearly);
         Assert.Equal("fileshare", sched.Mode);
 
         var other = db.CreateGuestAgent(new GuestAgentCreateRequest("FS02", "https://10.0.0.6:8444", "tok"));

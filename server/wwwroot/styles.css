@@ -949,3 +949,5 @@ table.vm-compact th { font-size: 10.5px; }
 #fsBody td:first-child { max-width: 420px; overflow-wrap: anywhere; }
 .fs-versions a, .fs-crumbs a, .fs-tree a { color: var(--primary); text-decoration: none; cursor: pointer; font-weight: 600; }
 .fs-versions a:hover { text-decoration: underline; }
+.grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 900px) { .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

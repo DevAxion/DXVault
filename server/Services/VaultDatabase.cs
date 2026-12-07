@@ -392,6 +392,7 @@ public sealed partial class VaultDatabase
         EnsureColumn(conn, "backup_schedules", "periodic_full_mode", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(conn, "backup_schedules", "periodic_full_time_local", "TEXT NOT NULL DEFAULT '20:00'");
         EnsureColumn(conn, "backup_schedules", "last_full_utc", "TEXT");
+        EnsureColumn(conn, "backup_schedules", "keep_yearly", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(conn, "app_users", "role", "TEXT NOT NULL DEFAULT 'Admin'");
 
         // Any job left Running/Paused/Cancelling after a server restart is no longer alive.
@@ -1440,6 +1441,7 @@ public sealed partial class VaultDatabase
         cmd.Parameters.AddWithValue("$kd", Math.Max(0, req.KeepDaily));
         cmd.Parameters.AddWithValue("$kw", Math.Max(0, req.KeepWeekly));
         cmd.Parameters.AddWithValue("$km", Math.Max(0, req.KeepMonthly));
+        cmd.Parameters.AddWithValue("$ky", Math.Clamp(req.KeepYearly, 0, 100));
         cmd.Parameters.AddWithValue("$en", req.Enabled ? 1 : 0);
         cmd.Parameters.AddWithValue("$next", nextRun.ToString("O"));
         cmd.Parameters.AddWithValue("$skind", src.IsAgent ? "agent" : "vm");
@@ -1486,7 +1488,7 @@ public sealed partial class VaultDatabase
         {
             return "Ad, Mənbə (VM/Agent) və Repository vacibdir.";
         }
-        if (req.KeepLast <= 0 && req.KeepDaily <= 0 && req.KeepWeekly <= 0 && req.KeepMonthly <= 0)
+        if (req.KeepLast <= 0 && req.KeepDaily <= 0 && req.KeepWeekly <= 0 && req.KeepMonthly <= 0 && req.KeepYearly <= 0)
         {
             return "Retention üçün ən azı bir limit (Keep Last / Daily / Weekly / Monthly) 0-dan böyük olmalıdır.";
         }
@@ -1541,13 +1543,13 @@ public sealed partial class VaultDatabase
                 mode, quiesce, schedule_type, interval_hours, run_time_local,
                 keep_last, keep_daily, keep_weekly, keep_monthly, enabled, next_run_utc, created_utc,
                 source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport,
-                periodic_full_mode, periodic_full_time_local
+                periodic_full_mode, periodic_full_time_local, keep_yearly
             ) VALUES (
                 $id, $name, $tid, $tname, $vref, $vname, $rid, $rname,
                 $mode, $q, $stype, $ihours, $rtime,
                 $kl, $kd, $kw, $km, $en, $next, $created,
                 $skind, $spath, $usnap, $acs, $rpo, $trans,
-                $pfmode, $pftime
+                $pfmode, $pftime, $ky
             );
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -1594,7 +1596,8 @@ public sealed partial class VaultDatabase
                 rpo_seconds = $rpo,
                 transport = $trans,
                 periodic_full_mode = $pfmode,
-                periodic_full_time_local = $pftime
+                periodic_full_time_local = $pftime,
+                keep_yearly = $ky
             WHERE id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -1614,7 +1617,7 @@ public sealed partial class VaultDatabase
                    keep_last, keep_daily, keep_weekly, keep_monthly, enabled,
                    last_run_utc, next_run_utc, created_utc,
                    source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport,
-                   periodic_full_mode, periodic_full_time_local, last_full_utc
+                   periodic_full_mode, periodic_full_time_local, last_full_utc, keep_yearly
             FROM backup_schedules
             ORDER BY LOWER(name);
             """;
@@ -1634,7 +1637,7 @@ public sealed partial class VaultDatabase
                    keep_last, keep_daily, keep_weekly, keep_monthly, enabled,
                    last_run_utc, next_run_utc, created_utc,
                    source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport,
-                   periodic_full_mode, periodic_full_time_local, last_full_utc
+                   periodic_full_mode, periodic_full_time_local, last_full_utc, keep_yearly
             FROM backup_schedules WHERE id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -1791,7 +1794,8 @@ public sealed partial class VaultDatabase
         Transport: r.IsDBNull(26) ? "auto" : r.GetString(26),
         PeriodicFullMode: r.IsDBNull(27) ? "" : r.GetString(27),
         PeriodicFullTimeLocal: r.IsDBNull(28) ? "20:00" : r.GetString(28),
-        LastFullUtc: r.IsDBNull(29) ? null : r.GetString(29)
+        LastFullUtc: r.IsDBNull(29) ? null : r.GetString(29),
+        KeepYearly: r.IsDBNull(30) ? 0 : r.GetInt32(30)
     );
 
     // === In-Guest Agents ===

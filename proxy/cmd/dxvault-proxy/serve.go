@@ -275,6 +275,7 @@ type repoReq struct {
 	KeepDaily  int    `json:"keep_daily,omitempty"`
 	KeepWeekly int    `json:"keep_weekly,omitempty"`
 	KeepMonth  int    `json:"keep_monthly,omitempty"`
+	KeepYear   int    `json:"keep_yearly,omitempty"`
 }
 
 func (d *proxyDaemon) handleRepoInit(w http.ResponseWriter, r *http.Request) {
@@ -356,7 +357,7 @@ func (d *proxyDaemon) handleRepoRetention(w http.ResponseWriter, r *http.Request
 	defer rp.Close()
 
 	res, err := rp.ApplyRetention(repo.RetentionPolicy{
-		KeepLast: req.KeepLast, KeepDaily: req.KeepDaily, KeepWeekly: req.KeepWeekly, KeepMonthly: req.KeepMonth,
+		KeepLast: req.KeepLast, KeepDaily: req.KeepDaily, KeepWeekly: req.KeepWeekly, KeepMonthly: req.KeepMonth, KeepYearly: req.KeepYear,
 	}, req.VmMoRef, true)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())

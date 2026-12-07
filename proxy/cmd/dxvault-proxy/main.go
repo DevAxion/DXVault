@@ -127,7 +127,7 @@ Usage:
   dxvault-proxy resources     --endpoint <host> --user <u> [--json]
   dxvault-proxy delete-backup --repo <dir> --backup-id <id>
   dxvault-proxy lock-backup   --repo <dir> --backup-id <id> --days 14
-  dxvault-proxy retention     --repo <dir> --keep-last 3 --keep-daily 7 --keep-weekly 4 --keep-monthly 6
+  dxvault-proxy retention     --repo <dir> --keep-last 3 --keep-daily 7 --keep-weekly 4 --keep-monthly 6 [--keep-yearly 3]
   dxvault-proxy synth-full    --repo <dir> --backup-id <id> [--json]
   dxvault-proxy gc            --repo <dir>
   dxvault-proxy verify        --repo <dir> [--quick] [--json]
