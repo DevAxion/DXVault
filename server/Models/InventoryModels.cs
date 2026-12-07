@@ -322,7 +322,8 @@ public sealed record ScheduleCreateRequest(
     string Transport = "auto",
     string PeriodicFullMode = "",
     string PeriodicFullTimeLocal = "20:00",
-    int KeepYearly = 0
+    int KeepYearly = 0,
+    int KeepWithinDays = 0
 );
 
 public sealed record ScheduleDto(
@@ -356,7 +357,8 @@ public sealed record ScheduleDto(
     string PeriodicFullMode = "",
     string PeriodicFullTimeLocal = "20:00",
     string? LastFullUtc = null,
-    int KeepYearly = 0
+    int KeepYearly = 0,
+    int KeepWithinDays = 0
 );
 
 // === Direct ESXi Restore ===

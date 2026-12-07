@@ -1292,7 +1292,7 @@ function renderSchedules() {
         <td><div class="cell-title">${esc(s.vmName)}</div><div class="cell-sub" title="${esc(s.targetName)}">${esc(s.targetName)}</div></td>
         <td><div class="status-stack"><span class="nowrap">${esc(s.repositoryName)}</span> <span class="badge badge-muted">${esc(s.mode)}</span> ${transBadge} ${fullBadge} ${syncBadge}</div></td>
         <td><span class="nowrap">${schedDesc}</span></td>
-        <td><code>L:${s.keepLast} D:${s.keepDaily} W:${s.keepWeekly} M:${s.keepMonthly}${s.keepYearly ? ` Y:${s.keepYearly}` : ""}</code></td>
+        <td><code>L:${s.keepLast} D:${s.keepDaily} W:${s.keepWeekly} M:${s.keepMonthly}${s.keepYearly ? ` Y:${s.keepYearly}` : ""}${s.keepWithinDays ? ` Hamısı:${s.keepWithinDays}g` : ""}</code></td>
         <td><span class="nowrap" title="${esc(formatTimeFull(s.nextRunUtc))}">${formatTime(s.nextRunUtc)}</span></td>
         <td>${badge}</td>
         <td class="right"><div class="action-row">

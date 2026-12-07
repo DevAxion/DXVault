@@ -30,16 +30,16 @@ type ManifestFile struct {
 
 // FileShareStats summarises what changed in a file-share backup.
 type FileShareStats struct {
-	SourcePath   string `json:"source_path"`
-	Files        int    `json:"files"`
-	Dirs         int    `json:"dirs"`
-	TotalBytes   int64  `json:"total_bytes"`
-	NewFiles     int    `json:"new_files"`
-	ChangedFiles int    `json:"changed_files"`
-	Unchanged    int    `json:"unchanged_files"`
-	DeletedFiles int    `json:"deleted_files"`
-	ReadBytes    int64  `json:"read_bytes"`
-	Errors       int    `json:"errors,omitempty"`
+	SourcePath   string   `json:"source_path"`
+	Files        int      `json:"files"`
+	Dirs         int      `json:"dirs"`
+	TotalBytes   int64    `json:"total_bytes"`
+	NewFiles     int      `json:"new_files"`
+	ChangedFiles int      `json:"changed_files"`
+	Unchanged    int      `json:"unchanged_files"`
+	DeletedFiles int      `json:"deleted_files"`
+	ReadBytes    int64    `json:"read_bytes"`
+	Errors       int      `json:"errors,omitempty"`
 	Include      []string `json:"include,omitempty"`
 	Exclude      []string `json:"exclude,omitempty"`
 }

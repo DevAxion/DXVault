@@ -283,6 +283,7 @@
       keepWeekly: Number($("fsKeepWeekly").value) || 0,
       keepMonthly: Number($("fsKeepMonthly").value) || 0,
       keepYearly: Number($("fsKeepYearly").value) || 0,
+      keepWithinDays: Number($("fsKeepWithin").value) || 0,
       enabled: true,
       sourceKind: "agent",
       sourcePath: s.id,

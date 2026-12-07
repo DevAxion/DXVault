@@ -17,6 +17,9 @@ type RetentionPolicy struct {
 	KeepWeekly  int `json:"keep_weekly"`
 	KeepMonthly int `json:"keep_monthly"`
 	KeepYearly  int `json:"keep_yearly,omitempty"`
+	// KeepWithinDays keeps EVERY backup taken within N days of the newest
+	// backup (e.g. all hourly points for 60 days), on top of the GFS buckets.
+	KeepWithinDays int `json:"keep_within_days,omitempty"`
 }
 
 // RetentionResult summarizes expired manifests deleted and optional GC stats.
@@ -80,7 +83,7 @@ func (r *Repo) DeleteBackup(backupID string) error {
 // ApplyRetention deletes expired backup manifests according to policy while preserving incremental chains.
 // If vmMoRef is empty, retention is evaluated per VM across all VMs in the repository.
 func (r *Repo) ApplyRetention(policy RetentionPolicy, vmMoRef string, runGC bool) (RetentionResult, error) {
-	if policy.KeepLast <= 0 && policy.KeepDaily <= 0 && policy.KeepWeekly <= 0 && policy.KeepMonthly <= 0 && policy.KeepYearly <= 0 {
+	if policy.KeepLast <= 0 && policy.KeepDaily <= 0 && policy.KeepWeekly <= 0 && policy.KeepMonthly <= 0 && policy.KeepYearly <= 0 && policy.KeepWithinDays <= 0 {
 		policy.KeepLast = 1
 	}
 
@@ -390,6 +393,15 @@ func selectGFSKeptIDs(backups []BackupManifest, policy RetentionPolicy) []string
 	kept := make(map[string]bool)
 	for i := 0; i < len(sorted) && i < policy.KeepLast; i++ {
 		kept[sorted[i].BackupID] = true
+	}
+
+	if policy.KeepWithinDays > 0 && len(sorted) > 0 {
+		cutoff := sorted[0].CreatedUTC.Add(-time.Duration(policy.KeepWithinDays) * 24 * time.Hour)
+		for _, b := range sorted {
+			if !b.CreatedUTC.Before(cutoff) {
+				kept[b.BackupID] = true
+			}
+		}
 	}
 
 	dailyBuckets := make(map[string]bool)

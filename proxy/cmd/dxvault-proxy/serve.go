@@ -30,19 +30,19 @@ import (
 )
 
 type daemonJob struct {
-	ID             string               `json:"id"`
-	Status         string               `json:"status"`
-	Progress       progressPayload      `json:"progress"`
-	BackupType     string               `json:"backup_type,omitempty"`
-	Result         *backupJSONOutput    `json:"result,omitempty"`
-	ErrorMessage   string               `json:"error_message,omitempty"`
-	LogOutput      string               `json:"log_output,omitempty"`
-	StartedUTC     time.Time            `json:"started_utc"`
-	FinishedUTC    *time.Time           `json:"finished_utc,omitempty"`
-	stdinWriter    io.WriteCloser       `json:"-"`
-	cmd            *exec.Cmd            `json:"-"`
-	cancelReq      bool                 `json:"-"`
-	mu             sync.Mutex           `json:"-"`
+	ID           string            `json:"id"`
+	Status       string            `json:"status"`
+	Progress     progressPayload   `json:"progress"`
+	BackupType   string            `json:"backup_type,omitempty"`
+	Result       *backupJSONOutput `json:"result,omitempty"`
+	ErrorMessage string            `json:"error_message,omitempty"`
+	LogOutput    string            `json:"log_output,omitempty"`
+	StartedUTC   time.Time         `json:"started_utc"`
+	FinishedUTC  *time.Time        `json:"finished_utc,omitempty"`
+	stdinWriter  io.WriteCloser    `json:"-"`
+	cmd          *exec.Cmd         `json:"-"`
+	cancelReq    bool              `json:"-"`
+	mu           sync.Mutex        `json:"-"`
 }
 
 type backupJSONOutput struct {
@@ -276,6 +276,7 @@ type repoReq struct {
 	KeepWeekly int    `json:"keep_weekly,omitempty"`
 	KeepMonth  int    `json:"keep_monthly,omitempty"`
 	KeepYear   int    `json:"keep_yearly,omitempty"`
+	KeepWithin int    `json:"keep_within_days,omitempty"`
 }
 
 func (d *proxyDaemon) handleRepoInit(w http.ResponseWriter, r *http.Request) {
@@ -357,7 +358,7 @@ func (d *proxyDaemon) handleRepoRetention(w http.ResponseWriter, r *http.Request
 	defer rp.Close()
 
 	res, err := rp.ApplyRetention(repo.RetentionPolicy{
-		KeepLast: req.KeepLast, KeepDaily: req.KeepDaily, KeepWeekly: req.KeepWeekly, KeepMonthly: req.KeepMonth, KeepYearly: req.KeepYear,
+		KeepLast: req.KeepLast, KeepDaily: req.KeepDaily, KeepWeekly: req.KeepWeekly, KeepMonthly: req.KeepMonth, KeepYearly: req.KeepYear, KeepWithinDays: req.KeepWithin,
 	}, req.VmMoRef, true)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())

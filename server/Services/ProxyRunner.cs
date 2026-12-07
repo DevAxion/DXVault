@@ -53,7 +53,7 @@ public interface IProxyRunner
     Task DeleteBackupAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct);
     Task<ProxyDeleteBatchResult> DeleteBackupsAsync(string repoPath, string repoPassphrase, IReadOnlyList<string> backupIds, CancellationToken ct);
     Task<ProxyBackupResult> SynthesizeFullAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct);
-    Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct, int keepYearly = 0);
+    Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct, int keepYearly = 0, int keepWithinDays = 0);
     Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct);
     Task<ProxyVerifyResult> VerifyRepositoryAsync(string repoPath, string repoPassphrase, bool quick, CancellationToken ct);
     Task<List<string>> CleanupVmSnapshotsAsync(TargetSecretRecord target, string vmMoRef, CancellationToken ct);
@@ -409,7 +409,8 @@ public sealed partial class LocalCliProxyRunner : IProxyRunner
         int keepWeekly,
         int keepMonthly,
         CancellationToken ct,
-        int keepYearly = 0)
+        int keepYearly = 0,
+        int keepWithinDays = 0)
     {
         var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase };
         var args = new List<string>
@@ -421,6 +422,7 @@ public sealed partial class LocalCliProxyRunner : IProxyRunner
             "--keep-weekly", keepWeekly.ToString(),
             "--keep-monthly", keepMonthly.ToString(),
             "--keep-yearly", Math.Max(0, keepYearly).ToString(),
+            "--keep-within-days", Math.Max(0, keepWithinDays).ToString(),
             "--gc=true",
             "--json"
         };

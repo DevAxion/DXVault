@@ -44,7 +44,8 @@ public sealed class FileShareTests : IDisposable
 
         var sched = db.CreateSchedule(new ScheduleCreateRequest(
             Name: "File Share: Finance", TargetId: agent.Id, VmMoRef: null, RepositoryId: repo.Id,
-            Mode: "fileshare", SourceKind: "agent", SourcePath: share.Id, KeepYearly: 3));
+            Mode: "fileshare", SourceKind: "agent", SourcePath: share.Id, KeepYearly: 3, KeepWithinDays: 60));
+        Assert.Equal(60, db.GetScheduleById(sched.Id)!.KeepWithinDays);
         Assert.Equal(share.ManifestKey, sched.VmMoRef);
         Assert.Equal(3, sched.KeepYearly);
         Assert.Equal(3, db.ListSchedules().Single().KeepYearly);

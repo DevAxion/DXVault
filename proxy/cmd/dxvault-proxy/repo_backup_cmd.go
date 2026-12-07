@@ -932,6 +932,7 @@ func runRetention(args []string) error {
 	keepWeekly := fs.Int("keep-weekly", 4, "keep weekly backups")
 	keepMonthly := fs.Int("keep-monthly", 6, "keep monthly backups")
 	keepYearly := fs.Int("keep-yearly", 0, "keep yearly backups (newest backup of each year)")
+	keepWithin := fs.Int("keep-within-days", 0, "keep every backup taken within N days of the newest one")
 	runGC := fs.Bool("gc", true, "run GC after deleting expired backups")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
@@ -948,11 +949,12 @@ func runRetention(args []string) error {
 	defer r.Close()
 
 	res, err := r.ApplyRetention(repo.RetentionPolicy{
-		KeepLast:    *keepLast,
-		KeepDaily:   *keepDaily,
-		KeepWeekly:  *keepWeekly,
-		KeepMonthly: *keepMonthly,
-		KeepYearly:  *keepYearly,
+		KeepLast:       *keepLast,
+		KeepDaily:      *keepDaily,
+		KeepWeekly:     *keepWeekly,
+		KeepMonthly:    *keepMonthly,
+		KeepYearly:     *keepYearly,
+		KeepWithinDays: *keepWithin,
 	}, *vmMoRef, *runGC)
 	if err != nil {
 		return err

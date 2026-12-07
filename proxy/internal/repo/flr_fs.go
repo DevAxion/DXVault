@@ -591,11 +591,11 @@ type ntfsRecord struct {
 }
 
 type ntfsFS struct {
-	ra           io.ReaderAt
-	partSize     int64
-	clusBytes    int64
-	mftOffset    int64
-	recSize      int64
+	ra        io.ReaderAt
+	partSize  int64
+	clusBytes int64
+	mftOffset int64
+	recSize   int64
 }
 
 func openNTFS(ra io.ReaderAt, partSize int64) (*ntfsFS, error) {

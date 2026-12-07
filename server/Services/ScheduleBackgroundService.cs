@@ -186,7 +186,8 @@ public sealed class ScheduleBackgroundService : BackgroundService
             sched.KeepWeekly,
             sched.KeepMonthly,
             ct,
-            sched.KeepYearly);
+            sched.KeepYearly,
+            sched.KeepWithinDays);
 
         _logger.LogInformation(
             "Retention for schedule {Name} ({VmName}): deleted={Deleted}, reclaimed={Reclaimed}B",

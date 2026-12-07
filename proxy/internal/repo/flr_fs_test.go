@@ -14,7 +14,7 @@ func buildMinimalExt4Image(fileName, fileBody string) []byte {
 
 	// Superblock at offset 1024 (block 1)
 	sb := img[1024 : 1024+1024]
-	binary.LittleEndian.PutUint32(sb[0x00:0x04], 16)     // s_inodes_count
+	binary.LittleEndian.PutUint32(sb[0x00:0x04], 16) // s_inodes_count
 	binary.LittleEndian.PutUint32(sb[0x04:0x08], totalBlks)
 	binary.LittleEndian.PutUint32(sb[0x14:0x18], 1)      // s_first_data_block = 1 for 1K blocks
 	binary.LittleEndian.PutUint32(sb[0x18:0x1C], 0)      // s_log_block_size = 0 => 1024 B

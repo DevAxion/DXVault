@@ -1420,13 +1420,15 @@
           <label id="fsPlanTimeWrap"><span>Vaxt</span><input type="time" id="fsPlanTime" value="01:00" /></label>
           <label id="fsPlanIntWrap" class="hidden"><span>Interval (saat)</span><input type="number" id="fsPlanInterval" min="1" max="168" value="4" /></label>
         </div>
-        <div class="muted small">Dəyişən fayllar fayl kataloqu ilə tapılır (ölçü + dəyişmə tarixi); dəyişməyən fayl oxunmur. Saxlama (GFS):</div>
+        <div class="muted small">Dəyişən fayllar fayl kataloqu ilə tapılır (ölçü + dəyişmə tarixi); dəyişməyən fayl oxunmur. Hər backup tam bərpa nöqtəsidir (zəncir yoxdur).</div>
+        <label><span>Bütün backup-lar saxlansın (gün) — məs. 60 = 2 ay ərzində hər saatlıq/2 saatlıq nöqtənin hamısı qalır. 0 = söndürülüb</span><input type="number" id="fsKeepWithin" min="0" max="3660" value="0" /></label>
+        <div class="muted small">Bundan əlavə uzunmüddətli saxlama (GFS) — hər gün / həftə / ay / il üçün bir tam bərpa nöqtəsi:</div>
         <div class="grid-5">
           <label><span>Son N</span><input type="number" id="fsKeepLast" min="1" value="7" /></label>
-          <label><span>Günlük</span><input type="number" id="fsKeepDaily" min="0" value="14" /></label>
-          <label><span>Həftəlik</span><input type="number" id="fsKeepWeekly" min="0" value="8" /></label>
-          <label><span>Aylıq</span><input type="number" id="fsKeepMonthly" min="0" value="12" /></label>
-          <label><span>İllik</span><input type="number" id="fsKeepYearly" min="0" max="100" value="3" /></label>
+          <label><span>Günlük (gün sayı)</span><input type="number" id="fsKeepDaily" min="0" value="14" /></label>
+          <label><span>Həftəlik (həftə sayı)</span><input type="number" id="fsKeepWeekly" min="0" value="8" /></label>
+          <label><span>Aylıq (ay sayı)</span><input type="number" id="fsKeepMonthly" min="0" value="12" /></label>
+          <label><span>İllik (il sayı)</span><input type="number" id="fsKeepYearly" min="0" max="100" value="3" /></label>
         </div>
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" onclick="closeModal('fsPlanModal')">Ləğv et</button>
@@ -2152,7 +2154,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=30"></script>
-  <script src="/fileshare.js?v=29"></script>
+  <script src="/app.js?v=31"></script>
+  <script src="/fileshare.js?v=31"></script>
 </body>
 </html>

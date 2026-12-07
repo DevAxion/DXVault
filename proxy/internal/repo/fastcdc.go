@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	DefaultMinChunk = 256 * 1024       // 256 KiB
-	DefaultAvgChunk = 1024 * 1024      // 1 MiB
-	DefaultMaxChunk = 4 * 1024 * 1024  // 4 MiB
+	DefaultMinChunk = 256 * 1024      // 256 KiB
+	DefaultAvgChunk = 1024 * 1024     // 1 MiB
+	DefaultMaxChunk = 4 * 1024 * 1024 // 4 MiB
 )
 
 // gearTable holds deterministic 64-bit pseudo-random constants for FastCDC rolling hash.
