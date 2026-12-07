@@ -66,6 +66,10 @@ func main() {
 		err = runFLRExtract(os.Args[2:])
 	case "live-mount":
 		err = runLiveMount(os.Args[2:])
+	case "vpower-nfs":
+		err = runVPowerNFS(os.Args[2:])
+	case "esxi-live-mount":
+		err = runEsxiLiveMount(os.Args[2:])
 	case "deploy-agent":
 		err = runDeployAgent(os.Args[2:])
 	case "agent-backup":

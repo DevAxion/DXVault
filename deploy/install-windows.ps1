@@ -77,6 +77,8 @@ if ($Role -in @("Server", "All")) {
 
     $srvArgs = "--urls `"http://0.0.0.0:$ServerPort`" --DXVault:ProxyBinaryPath=`"$proxyDest\dxvault-proxy.exe`"$pfxArgs"
     New-NetFirewallRule -DisplayName "DXVault Web Console ($openPort)" -Direction Inbound -Protocol TCP -LocalPort $openPort -Action Allow -ErrorAction SilentlyContinue | Out-Null
+    New-NetFirewallRule -DisplayName "DXVault vPower NFS TCP (111,2049,20048)" -Direction Inbound -Protocol TCP -LocalPort @(111, 2049, 20048) -Action Allow -ErrorAction SilentlyContinue | Out-Null
+    New-NetFirewallRule -DisplayName "DXVault vPower NFS UDP (111,20048)" -Direction Inbound -Protocol UDP -LocalPort @(111, 20048) -Action Allow -ErrorAction SilentlyContinue | Out-Null
     Register-SystemBootTask "DXVault-Server" (Join-Path $srvDest "DXVault.Server.exe") $srvArgs $srvDest "DXVault Backup Control Plane Server"
     Write-Host "Konsol ünvanı: ${urlScheme}://$($env:COMPUTERNAME):$openPort" -ForegroundColor Cyan
 }

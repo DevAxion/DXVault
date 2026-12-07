@@ -660,7 +660,16 @@ public sealed record LiveMountStartRequest(
     string RepositoryId,
     string BackupId,
     int DiskIndex = 0,
-    bool ExposeLan = false
+    bool ExposeLan = false,
+    string Mode = "esxi", // "esxi" | "nbd"
+    string? TargetId = null,
+    string? HostName = null,
+    string? VmName = null,
+    string? NetworkName = null,
+    int NumCpus = 2,
+    long MemoryMb = 4096,
+    bool PowerOn = false,
+    string? NfsServerIp = null
 );
 
 public sealed record LiveMountDto(
@@ -675,7 +684,15 @@ public sealed record LiveMountDto(
     string? FileName = null,
     long SizeBytes = 0,
     bool ExposeLan = false,
-    int NbdPort = 0
+    int NbdPort = 0,
+    string Mode = "nbd",
+    string? TargetId = null,
+    string? TargetName = null,
+    string? HostName = null,
+    string? DatastoreName = null,
+    string? VmMoRef = null,
+    string? VmName = null,
+    bool PoweredOn = false
 );
 
 public sealed record AgentPitrArchiveRequest(

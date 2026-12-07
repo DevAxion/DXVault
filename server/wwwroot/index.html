@@ -383,16 +383,16 @@
 
         <div id="liveMountsCard" class="card hidden" style="margin-top: 16px;">
           <div class="card-head">
-            <h3>Aktiv Instant Live Mount Endpoint-ləri (NBD / HTTP Range)</h3>
-            <div class="r">Fayl çıxartmadan birbaşa disk axını</div>
+            <h3>Aktiv Instant Live Mount-lar (ESXi vPower NFS / NBD)</h3>
+            <div class="r">Disk köçürülmədən dərhal işləyən mount-lar — Dayandır sıxıldıqda ESXi-dən silinir</div>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Backup / Disk / Format</th>
-                  <th>HTTP Range / Endirmə</th>
-                  <th>NBD TCP Endpoint</th>
+                  <th>Backup / VM</th>
+                  <th>ESXi Host / Datastore &amp; Növ</th>
+                  <th>Endpoint / Detallar</th>
                   <th>Başlama</th>
                   <th class="right">Əməliyyat</th>
                 </tr>
@@ -1177,7 +1177,7 @@
   <div id="liveMountModal" class="modal-backdrop hidden">
     <div class="modal">
       <div class="modal-head">
-        <h2>Instant Live Mount (Disk Qoşma)</h2>
+        <h2>Instant Live Mount (Veeam vPower NFS / NBD)</h2>
         <button class="icon-btn" onclick="closeModal('liveMountModal')">&times;</button>
       </div>
       <form id="liveMountForm">
@@ -1185,23 +1185,76 @@
         <input type="hidden" id="lmBackupId" />
         <input type="hidden" id="lmVmName" />
         <div class="muted" id="lmInfo"></div>
-        <label>
-          <span>Restore Point (Tarix / Backup Nöqtəsi)</span>
-          <select id="lmBackupSelect"></select>
-        </label>
-        <label>
-          <span>Mount Ediləcək Disk</span>
-          <select id="lmDiskIndex"></select>
-        </label>
-        <label class="checkbox">
-          <input type="checkbox" id="lmExposeLan" />
-          <span>NBD portunu şəbəkəyə aç (<code>0.0.0.0</code>) — başqa KVM / Proxmox / Linux serverdən qoşulmaq üçün</span>
-        </label>
+        <div class="grid-2">
+          <label>
+            <span>Restore Point (Backup Nöqtəsi)</span>
+            <select id="lmBackupSelect"></select>
+          </label>
+          <label>
+            <span>Mount Rejimi</span>
+            <select id="lmMode">
+              <option value="esxi">ESXi-yə Instant VM Mount (vPower NFS)</option>
+              <option value="nbd">Linux NBD / HTTP Range (Manual)</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="lmEsxiWrap">
+          <div class="grid-2">
+            <label>
+              <span>Hədəf vCenter / ESXi</span>
+              <select id="lmTargetId"></select>
+            </label>
+            <label>
+              <span>Hədəf ESXi Host</span>
+              <select id="lmHost"></select>
+            </label>
+          </div>
+          <div class="grid-2">
+            <label>
+              <span>ESXi-də Müvəqqəti VM Adı</span>
+              <input type="text" id="lmVmNameInput" placeholder="VM-live" />
+            </label>
+            <label>
+              <span>Şəbəkə (Network)</span>
+              <select id="lmNetwork"></select>
+            </label>
+          </div>
+          <div class="grid-2">
+            <label>
+              <span>vCPU / RAM (MiB)</span>
+              <div class="grid-2">
+                <input type="number" id="lmCpus" value="2" min="1" max="64" />
+                <input type="number" id="lmMem" value="4096" min="256" step="256" />
+              </div>
+            </label>
+            <label>
+              <span>DXVault Server IP (NFS — İstəyə bağlı)</span>
+              <input type="text" id="lmNfsIp" placeholder="Avtomatik aşkarlanır" />
+            </label>
+          </div>
+          <label class="checkbox" style="margin-top:6px;">
+            <input type="checkbox" id="lmPowerOn" checked />
+            <span>Mount edildikdən sonra VM-i ESXi-də dərhal işə sal (Power On)</span>
+          </label>
+        </div>
+
+        <div id="lmNbdWrap" class="hidden">
+          <label>
+            <span>Mount Ediləcək Disk</span>
+            <select id="lmDiskIndex"></select>
+          </label>
+          <label class="checkbox" style="margin-top:6px;">
+            <input type="checkbox" id="lmExposeLan" />
+            <span>NBD portunu şəbəkəyə aç (<code>0.0.0.0</code>)</span>
+          </label>
+        </div>
+
         <div id="lmWarnBox" class="hidden" style="padding:10px 12px;border:1px solid var(--warn);border-radius:5px;background:var(--warn-bg);color:var(--warn-text);font-size:12px;"></div>
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary hidden" id="btnLmSwitchFlr">Fayllar (FLR) Aç</button>
           <button type="button" class="btn btn-secondary" onclick="closeModal('liveMountModal')">Ləğv et</button>
-          <button type="submit" class="btn btn-primary" id="btnStartLiveMount">Live Mount Başlat</button>
+          <button type="submit" class="btn btn-primary" id="btnStartLiveMount">ESXi-də Instant Mount Başlat</button>
         </div>
       </form>
     </div>
@@ -1906,6 +1959,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=22"></script>
+  <script src="/app.js?v=23"></script>
 </body>
 </html>

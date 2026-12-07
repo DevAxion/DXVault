@@ -73,10 +73,11 @@ HOST_IP="${HOST_IP:-127.0.0.1}"
 
 open_firewall_port() {
   local port="$1"
+  local proto="${2:-tcp}"
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow "${port}/tcp" >/dev/null 2>&1 || true
+    ufw allow "${port}/${proto}" >/dev/null 2>&1 || true
   elif command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld; then
-    firewall-cmd --permanent --add-port="${port}/tcp" >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port="${port}/${proto}" >/dev/null 2>&1 || true
     firewall-cmd --reload >/dev/null 2>&1 || true
   fi
 }
@@ -191,10 +192,16 @@ Environment=HOME=/root
 WantedBy=multi-user.target
 EOF
 
-  open_firewall_port "$SERVER_PORT"
+  open_firewall_port "$SERVER_PORT" tcp
   if [[ "$USE_TLS" == "1" ]]; then
-    open_firewall_port "$HTTPS_PORT"
+    open_firewall_port "$HTTPS_PORT" tcp
   fi
+  # vPower NFSv3 (ESXi Instant Live Mount: Portmap 111, NFS 2049, Mountd 20048)
+  open_firewall_port 111 tcp
+  open_firewall_port 111 udp
+  open_firewall_port 2049 tcp
+  open_firewall_port 20048 tcp
+  open_firewall_port 20048 udp
   systemctl daemon-reload
   systemctl enable dxvault-server.service
   systemctl restart dxvault-server.service

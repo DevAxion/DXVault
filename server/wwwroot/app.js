@@ -3250,10 +3250,34 @@ function renderLiveMounts() {
   const body = $("liveMountsBody");
   card.classList.toggle("hidden", state.liveMounts.length === 0);
   body.innerHTML = state.liveMounts.map((m) => {
-    const fullHttp = `${window.location.origin}${m.httpUrl}`;
-    const dlHttp = `${m.httpUrl}?download=1`;
     const fmt = m.diskFormat || "disk";
     const sizeTxt = m.sizeBytes ? ` · ${formatBytes(m.sizeBytes)}` : "";
+    if (m.mode === "esxi") {
+      const pwrBadge = m.poweredOn
+        ? `<span class="badge badge-ok">Powered On</span>`
+        : `<span class="badge badge-muted">Registered (Off)</span>`;
+      return `
+        <tr>
+          <td>
+            <div class="cell-title">${esc(m.vmName || m.backupId)} ${pwrBadge}</div>
+            <div class="cell-sub" style="max-width:none">Backup: <code>${esc(m.backupId)}</code> · ${esc(fmt)}${esc(sizeTxt)}</div>
+          </td>
+          <td>
+            <div class="cell-title"><span class="badge badge-ok">ESXi vPower NFS</span> ${esc(m.hostName || m.targetName || "-")}</div>
+            <div class="cell-sub" style="max-width:none">Datastore: <code>${esc(m.datastoreName || "-")}</code> · MoRef: <code>${esc(m.vmMoRef || "-")}</code></div>
+          </td>
+          <td>
+            <code>${esc(m.nbdUrl)}</code>
+            <div class="cell-sub" style="max-width:none">Bütün dəyişikliklər müvəqqəti CoW qatına yazılır; Dayandır ESXi-dən tam təmizləyir</div>
+          </td>
+          <td class="nowrap">${formatTime(m.startedUtc)}</td>
+          <td class="right"><button class="btn btn-danger btn-sm" onclick="stopLiveMount('${esc(m.mountId)}')">Dayandır &amp; ESXi-dən Sil</button></td>
+        </tr>
+      `;
+    }
+
+    const fullHttp = `${window.location.origin}${m.httpUrl}`;
+    const dlHttp = `${m.httpUrl}?download=1`;
     const scopeBadge = m.exposeLan
       ? `<span class="badge badge-warn">Şəbəkə (0.0.0.0)</span>`
       : `<span class="badge badge-muted">Lokal (127.0.0.1)</span>`;
@@ -3433,70 +3457,134 @@ $("btnFlrRestoreAgent")?.addEventListener("click", async () => {
   }
 });
 
-window.startLiveMount = (backupId) => {
+async function loadLiveMountTargetResources() {
+  const targetId = $("lmTargetId")?.value;
+  if (!targetId) return;
+  $("lmHost").innerHTML = `<option value="">Yüklənir...</option>`;
+  $("lmNetwork").innerHTML = `<option value="">Yüklənir...</option>`;
+  try {
+    const res = await api(`/api/targets/${targetId}/resources`);
+    const hosts = res.hosts || [];
+    $("lmHost").innerHTML = hosts.length > 0
+      ? (hosts.length > 1 ? `<option value="">Avtomatik (ilk qoşulu host)</option>` : "") +
+        hosts.map((h) => `<option value="${esc(h)}">${esc(h)}</option>`).join("")
+      : `<option value="">Avtomatik</option>`;
+    const nets = res.networks || [];
+    $("lmNetwork").innerHTML = `<option value="">(Şəbəkə əlavə etmə)</option>` +
+      nets.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  } catch (err) {
+    $("lmHost").innerHTML = `<option value="">Xəta</option>`;
+    showToast(err.message, "err");
+  }
+}
+
+function syncLiveMountUiState() {
+  const mode = $("lmMode")?.value || "esxi";
+  const fmt = $("liveMountModal").dataset.diskFormat || "disk";
+  const selId = $("lmBackupId").value;
+  const vmName = $("lmVmName").value;
+  $("lmEsxiWrap")?.classList.toggle("hidden", mode !== "esxi");
+  $("lmNbdWrap")?.classList.toggle("hidden", mode !== "nbd");
+  $("btnStartLiveMount").textContent = mode === "esxi" ? "ESXi-də Instant Mount Başlat" : "NBD / HTTP Mount Başlat";
+
+  const isArchive = fmt === "agent-tar" || fmt === "agent-system" || fmt === "proxmox-lxc" || fmt.startsWith("db-");
+  const isRaw = fmt === "raw-cbt" || fmt === "raw-ssh" || fmt === "agent-raw" || fmt === "aws-ebs-raw";
+  const warnEl = $("lmWarnBox");
+  const flrBtn = $("btnLmSwitchFlr");
+  const startBtn = $("btnStartLiveMount");
+
+  if (isArchive) {
+    warnEl.textContent = `Bu backup (${fmt}) blok disk deyil, fayl/arxiv formatındadır. Faylları çıxarmaq üçün 'Fayllar (FLR)' istifadə edin.`;
+    warnEl.classList.remove("hidden");
+    flrBtn.classList.remove("hidden");
+    flrBtn.onclick = () => { closeModal("liveMountModal"); openFlrModal(selId, vmName); };
+    startBtn.disabled = true;
+  } else if (mode === "esxi" && !isRaw) {
+    warnEl.textContent = `Qeyd: ESXi Instant vPower NFS Mount yalnız 'raw-cbt' / 'raw-ssh' blok backup-ları dəstəkləyir (seçilmiş backup: ${fmt}). Bu backup üçün 'ESXi-yə Restore' istifadə edin.`;
+    warnEl.classList.remove("hidden");
+    flrBtn.classList.add("hidden");
+    startBtn.disabled = true;
+  } else if (mode === "esxi" && $("lmTargetId").options.length === 0) {
+    warnEl.textContent = "ESXi Instant Mount üçün əvvəlcə VMware vCenter / ESXi target əlavə edin.";
+    warnEl.classList.remove("hidden");
+    flrBtn.classList.add("hidden");
+    startBtn.disabled = true;
+  } else {
+    warnEl.classList.add("hidden");
+    flrBtn.classList.add("hidden");
+    startBtn.disabled = false;
+  }
+}
+
+$("lmMode")?.addEventListener("change", syncLiveMountUiState);
+$("lmTargetId")?.addEventListener("change", loadLiveMountTargetResources);
+
+window.startLiveMount = async (backupId) => {
   const repositoryId = $("restoreRepoSelect").value;
   const b = state.repoBackups.find((x) => x.backup_id === backupId);
   const vmName = b?.vm_name || backupId;
   $("lmRepoId").value = repositoryId;
   $("lmVmName").value = vmName;
+  $("lmVmNameInput").value = `${vmName}-live`;
+
+  const vmwareTargets = state.targets.filter((t) => !["ProxmoxVE", "AzureRM", "AWS-EC2", "KVM-Libvirt", "Hyper-V"].includes(t.apiType));
+  $("lmTargetId").innerHTML = vmwareTargets.map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.endpoint)})</option>`).join("");
+  $("lmMode").value = vmwareTargets.length > 0 ? "esxi" : "nbd";
 
   const applySelection = (selId) => {
     const man = state.repoBackups.find((x) => x.backup_id === selId) || b;
     $("lmBackupId").value = selId;
     const fmt = man?.disk_format || "disk";
+    $("liveMountModal").dataset.diskFormat = fmt;
     $("lmInfo").textContent = `VM: ${vmName} · Format: ${fmt}`;
-
     const disks = man?.disks || [];
     $("lmDiskIndex").innerHTML = disks.length > 0
       ? disks.map((d, idx) => `<option value="${idx}">Disk #${idx} — ${esc(d.label || d.file_name || "Disk")} (${formatBytes(d.capacity_bytes || d.stream_bytes)})</option>`).join("")
       : `<option value="0">Disk #0</option>`;
-
-    const isArchive = fmt === "agent-tar" || fmt === "agent-system" || fmt === "proxmox-lxc" || fmt.startsWith("db-");
-    const warnEl = $("lmWarnBox");
-    const flrBtn = $("btnLmSwitchFlr");
-    const startBtn = $("btnStartLiveMount");
-    if (isArchive) {
-      warnEl.textContent = `Bu backup (${fmt}) blok disk deyil, fayl/arxiv formatındadır. Faylları çıxarmaq üçün 'Fayllar (FLR)' istifadə edin.`;
-      warnEl.classList.remove("hidden");
-      flrBtn.classList.remove("hidden");
-      flrBtn.onclick = () => { closeModal("liveMountModal"); openFlrModal(selId, vmName); };
-      startBtn.disabled = true;
-    } else if (fmt === "stream-vmdk" || fmt === "kvm-qcow2" || fmt === "hyperv-vhdx") {
-      warnEl.textContent = `Qeyd: Bu Full backup (${fmt}) konteyner formatındadır. Birbaşa Linux blok cihazı kimi qoşmaq üçün 'CBT Incremental' (raw-cbt) backup və ya qemu-nbd / HTTP endirmə istifadə edin.`;
-      warnEl.classList.remove("hidden");
-      flrBtn.classList.add("hidden");
-      startBtn.disabled = false;
-    } else {
-      warnEl.classList.add("hidden");
-      flrBtn.classList.add("hidden");
-      startBtn.disabled = false;
-    }
+    syncLiveMountUiState();
   };
 
   populateRestorePointSelect($("lmBackupSelect"), backupId, vmName, applySelection);
   applySelection($("lmBackupSelect").value || backupId);
   $("liveMountModal").classList.remove("hidden");
+  if (vmwareTargets.length > 0) {
+    await loadLiveMountTargetResources();
+  }
 };
 
 $("liveMountForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("btnStartLiveMount");
+  const mode = $("lmMode").value || "esxi";
   btn.disabled = true;
   try {
-    showToast("Instant Live Mount açılır (NBD + HTTP Range)...");
+    showToast(mode === "esxi"
+      ? "vPower NFS hazırlanır və ESXi-yə mount edilir..."
+      : "Instant Live Mount açılır (NBD + HTTP Range)...");
     const m = await api("/api/live-mounts/start", {
       method: "POST",
       body: JSON.stringify({
+        mode,
         repositoryId: $("lmRepoId").value,
         backupId: $("lmBackupId").value,
         diskIndex: parseInt($("lmDiskIndex").value, 10) || 0,
         exposeLan: $("lmExposeLan").checked,
+        targetId: $("lmTargetId").value || null,
+        hostName: $("lmHost").value || null,
+        vmName: $("lmVmNameInput").value.trim() || null,
+        networkName: $("lmNetwork").value || null,
+        numCpus: parseInt($("lmCpus").value, 10) || 2,
+        memoryMb: parseInt($("lmMem").value, 10) || 4096,
+        powerOn: $("lmPowerOn").checked,
+        nfsServerIp: $("lmNfsIp").value.trim() || null,
       }),
     });
     state.liveMounts = await api("/api/live-mounts");
     renderLiveMounts();
     closeModal("liveMountModal");
-    showToast(`Live Mount hazırdır: ${m.nbdUrl}`, "ok");
+    showToast(m.mode === "esxi"
+      ? `ESXi-yə Instant Mount edildi: ${m.vmName} (${m.datastoreName})`
+      : `Live Mount hazırdır: ${m.nbdUrl}`, "ok");
   } catch (err) {
     showToast(err.message, "err");
   } finally {
@@ -3506,10 +3594,11 @@ $("liveMountForm")?.addEventListener("submit", async (e) => {
 
 window.stopLiveMount = async (mountId) => {
   try {
+    showToast("Live Mount dayandırılır və ESXi-dən təmizlənir...");
     await api(`/api/live-mounts/${mountId}/stop`, { method: "POST" });
     state.liveMounts = await api("/api/live-mounts");
     renderLiveMounts();
-    showToast("Live Mount dayandırıldı.", "ok");
+    showToast("Live Mount dayandırıldı və təmizləndi.", "ok");
   } catch (err) {
     showToast(err.message, "err");
   }

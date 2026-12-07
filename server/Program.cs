@@ -1312,8 +1312,17 @@ api.MapPost("/live-mounts/start", async (LiveMountStartRequest req, HttpContext 
     if (repo is null) return Results.NotFound(new { error = "Repository tapılmadı." });
     try
     {
-        var dto = await mounts.StartMountAsync(repo, req.BackupId, req.DiskIndex, req.ExposeLan, httpCtx.Request.Host.Host, ct);
-        return Results.Ok(dto);
+        if (string.Equals(req.Mode, "esxi", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(req.TargetId))
+                return Results.BadRequest(new { error = "ESXi Instant Mount üçün Hədəf vCenter / ESXi seçin." });
+            var target = db.GetTargetSecret(req.TargetId);
+            if (target is null) return Results.NotFound(new { error = "Hədəf Hypervisor tapılmadı." });
+            var dto = await mounts.StartEsxiInstantMountAsync(repo, target, req, httpCtx.Request.Host.Host, ct);
+            return Results.Ok(dto);
+        }
+        var nbdDto = await mounts.StartMountAsync(repo, req.BackupId, req.DiskIndex, req.ExposeLan, httpCtx.Request.Host.Host, ct);
+        return Results.Ok(nbdDto);
     }
     catch (Exception ex)
     {
@@ -1328,8 +1337,19 @@ api.MapMethods("/live-mounts/{mountId}/stream/{*fileName}", new[] { "GET", "HEAD
     return Results.Empty;
 });
 
-api.MapPost("/live-mounts/{mountId}/stop", (string mountId, LiveMountManager mounts) =>
-    mounts.StopMount(mountId) ? Results.Ok(new { status = "stopped", mountId }) : Results.NotFound());
+api.MapPost("/live-mounts/{mountId}/stop", async (string mountId, LiveMountManager mounts, CancellationToken ct) =>
+{
+    try
+    {
+        return await mounts.StopMountAsync(mountId, ct)
+            ? Results.Ok(new { status = "stopped", mountId })
+            : Results.NotFound();
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
 
 api.MapGet("/repositories/{id}/backups/{backupId}/bmr-kit", async (string id, string backupId, VaultDatabase db, IProxyRunner proxy, CancellationToken ct) =>
 {
