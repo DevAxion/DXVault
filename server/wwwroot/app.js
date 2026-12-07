@@ -1276,11 +1276,20 @@ function renderSchedules() {
       ? `<span class="badge badge-muted">${esc(s.transport.toUpperCase())}</span>`
       : "";
     const syncBadge = s.autoCloudSync ? `<span class="badge badge-ok" title="Backup sonrası Bulud/Disk Sync">Auto-Sync</span>` : "";
+    const fullLabels = {
+      daily_synthetic: "Gündəlik Synth Full",
+      daily_active: "Gündəlik Active Full",
+      weekly_synthetic: "Həftəlik Synth Full",
+      weekly_active: "Həftəlik Active Full",
+    };
+    const fullBadge = s.periodicFullMode && fullLabels[s.periodicFullMode]
+      ? `<span class="badge badge-ok" title="Dövri tam backup (${esc(s.periodicFullTimeLocal || "20:00")})">${fullLabels[s.periodicFullMode]} ${esc(s.periodicFullTimeLocal || "20:00")}</span>`
+      : "";
     return `
       <tr>
         <td><div class="status-stack"><strong>${esc(s.name)}</strong> ${kindBadge}</div></td>
         <td><div class="cell-title">${esc(s.vmName)}</div><div class="cell-sub" title="${esc(s.targetName)}">${esc(s.targetName)}</div></td>
-        <td><div class="status-stack"><span class="nowrap">${esc(s.repositoryName)}</span> <span class="badge badge-muted">${esc(s.mode)}</span> ${transBadge} ${syncBadge}</div></td>
+        <td><div class="status-stack"><span class="nowrap">${esc(s.repositoryName)}</span> <span class="badge badge-muted">${esc(s.mode)}</span> ${transBadge} ${fullBadge} ${syncBadge}</div></td>
         <td><span class="nowrap">${schedDesc}</span></td>
         <td><code>L:${s.keepLast} D:${s.keepDaily} W:${s.keepWeekly} M:${s.keepMonthly}</code></td>
         <td><span class="nowrap" title="${esc(formatTimeFull(s.nextRunUtc))}">${formatTime(s.nextRunUtc)}</span></td>
@@ -1638,6 +1647,7 @@ function syncScheduleTimingUI() {
   $("sIntervalWrap").classList.toggle("hidden", typ !== "interval");
   $("sDailyWrap").classList.toggle("hidden", typ !== "daily");
   if ($("sCdpWrap")) $("sCdpWrap").classList.toggle("hidden", typ !== "cdp");
+  if ($("sPeriodicFullTimeWrap")) $("sPeriodicFullTimeWrap").classList.toggle("hidden", !($("sPeriodicFull")?.value));
   if (typ === "cdp" && !$("sEditId").value && $("sKeepLast").value === "3") {
     $("sKeepLast").value = "24";
   }
@@ -1693,6 +1703,8 @@ async function openScheduleModal(existing = null) {
     $("sKeepDaily").value = String(existing.keepDaily ?? 7);
     $("sKeepWeekly").value = String(existing.keepWeekly ?? 4);
     $("sKeepMonthly").value = String(existing.keepMonthly ?? 6);
+    if ($("sPeriodicFull")) $("sPeriodicFull").value = existing.periodicFullMode || "";
+    if ($("sPeriodicFullTime")) $("sPeriodicFullTime").value = existing.periodicFullTimeLocal || "20:00";
   } else {
     $("sEditId").value = "";
     $("scheduleModalTitle").textContent = "Yeni Backup Planı (Schedule & GFS Retention)";
@@ -1712,6 +1724,8 @@ async function openScheduleModal(existing = null) {
     $("sKeepDaily").value = "7";
     $("sKeepWeekly").value = "4";
     $("sKeepMonthly").value = "6";
+    if ($("sPeriodicFull")) $("sPeriodicFull").value = "";
+    if ($("sPeriodicFullTime")) $("sPeriodicFullTime").value = "20:00";
   }
 
   toggleScheduleSourceUI();
@@ -2658,6 +2672,7 @@ $("btnAddSchedule2").addEventListener("click", () => openScheduleModal(null));
 $("sSourceKind").addEventListener("change", toggleScheduleSourceUI);
 $("sAgentScope").addEventListener("change", toggleScheduleSourceUI);
 $("sType").addEventListener("change", syncScheduleTimingUI);
+if ($("sPeriodicFull")) $("sPeriodicFull").addEventListener("change", syncScheduleTimingUI);
 
 $("scheduleForm").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -2709,6 +2724,8 @@ $("scheduleForm").addEventListener("submit", async (e) => {
       keepDaily: intOr($("sKeepDaily").value, 0),
       keepWeekly: intOr($("sKeepWeekly").value, 0),
       keepMonthly: intOr($("sKeepMonthly").value, 0),
+      periodicFullMode: $("sPeriodicFull")?.value || "",
+      periodicFullTimeLocal: $("sPeriodicFullTime")?.value.trim() || "20:00",
       enabled: existing ? existing.enabled : true,
     };
     if (editId) {

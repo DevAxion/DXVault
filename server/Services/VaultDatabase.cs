@@ -377,6 +377,9 @@ public sealed class VaultDatabase
         EnsureColumn(conn, "backup_schedules", "auto_cloud_sync", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(conn, "backup_schedules", "rpo_seconds", "INTEGER NOT NULL DEFAULT 60");
         EnsureColumn(conn, "backup_schedules", "transport", "TEXT NOT NULL DEFAULT 'auto'");
+        EnsureColumn(conn, "backup_schedules", "periodic_full_mode", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(conn, "backup_schedules", "periodic_full_time_local", "TEXT NOT NULL DEFAULT '20:00'");
+        EnsureColumn(conn, "backup_schedules", "last_full_utc", "TEXT");
         EnsureColumn(conn, "app_users", "role", "TEXT NOT NULL DEFAULT 'Admin'");
 
         // Any job left Running/Paused/Cancelling after a server restart is no longer alive.
@@ -1426,6 +1429,28 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$acs", req.AutoCloudSync ? 1 : 0);
         cmd.Parameters.AddWithValue("$rpo", Math.Clamp(req.RpoSeconds, 15, 3600));
         cmd.Parameters.AddWithValue("$trans", transport);
+        cmd.Parameters.AddWithValue("$pfmode", NormalizePeriodicFullMode(req.PeriodicFullMode));
+        cmd.Parameters.AddWithValue("$pftime", NormalizeLocalTime(req.PeriodicFullTimeLocal, "20:00"));
+    }
+
+    public static string NormalizePeriodicFullMode(string? raw) => raw?.Trim().ToLowerInvariant() switch
+    {
+        "daily_synthetic" => "daily_synthetic",
+        "daily_active" => "daily_active",
+        "weekly_synthetic" => "weekly_synthetic",
+        "weekly_active" => "weekly_active",
+        _ => ""
+    };
+
+    public static string NormalizeLocalTime(string? raw, string fallback = "20:00")
+    {
+        if (!string.IsNullOrWhiteSpace(raw) && TimeSpan.TryParse(raw.Trim(), out var ts))
+        {
+            var h = Math.Clamp(ts.Hours, 0, 23);
+            var m = Math.Clamp(ts.Minutes, 0, 59);
+            return $"{h:D2}:{m:D2}";
+        }
+        return fallback;
     }
 
     public ScheduleDto CreateSchedule(ScheduleCreateRequest req)
@@ -1442,12 +1467,14 @@ public sealed class VaultDatabase
                 id, name, target_id, target_name, vm_moref, vm_name, repository_id, repository_name,
                 mode, quiesce, schedule_type, interval_hours, run_time_local,
                 keep_last, keep_daily, keep_weekly, keep_monthly, enabled, next_run_utc, created_utc,
-                source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport
+                source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport,
+                periodic_full_mode, periodic_full_time_local
             ) VALUES (
                 $id, $name, $tid, $tname, $vref, $vname, $rid, $rname,
                 $mode, $q, $stype, $ihours, $rtime,
                 $kl, $kd, $kw, $km, $en, $next, $created,
-                $skind, $spath, $usnap, $acs, $rpo, $trans
+                $skind, $spath, $usnap, $acs, $rpo, $trans,
+                $pfmode, $pftime
             );
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -1492,7 +1519,9 @@ public sealed class VaultDatabase
                 use_snapshot = $usnap,
                 auto_cloud_sync = $acs,
                 rpo_seconds = $rpo,
-                transport = $trans
+                transport = $trans,
+                periodic_full_mode = $pfmode,
+                periodic_full_time_local = $pftime
             WHERE id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -1511,7 +1540,8 @@ public sealed class VaultDatabase
                    mode, quiesce, schedule_type, interval_hours, run_time_local,
                    keep_last, keep_daily, keep_weekly, keep_monthly, enabled,
                    last_run_utc, next_run_utc, created_utc,
-                   source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport
+                   source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport,
+                   periodic_full_mode, periodic_full_time_local, last_full_utc
             FROM backup_schedules
             ORDER BY LOWER(name);
             """;
@@ -1530,7 +1560,8 @@ public sealed class VaultDatabase
                    mode, quiesce, schedule_type, interval_hours, run_time_local,
                    keep_last, keep_daily, keep_weekly, keep_monthly, enabled,
                    last_run_utc, next_run_utc, created_utc,
-                   source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport
+                   source_kind, source_path, use_snapshot, auto_cloud_sync, rpo_seconds, transport,
+                   periodic_full_mode, periodic_full_time_local, last_full_utc
             FROM backup_schedules WHERE id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -1573,6 +1604,64 @@ public sealed class VaultDatabase
         cmd.Parameters.AddWithValue("$last", utcNow.ToString("O"));
         cmd.Parameters.AddWithValue("$next", next.ToString("O"));
         cmd.ExecuteNonQuery();
+    }
+
+    public void MarkScheduleFullExecuted(string id, DateTime utcNow)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE backup_schedules SET last_full_utc = $lastFull WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$lastFull", utcNow.ToString("O"));
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// Returns true when the schedule's daily or weekly full cutoff has passed since the last full (or schedule creation).
+    /// </summary>
+    public static bool ShouldTriggerPeriodicFull(ScheduleDto s, DateTime utcNow, TimeZoneInfo? localZone = null)
+    {
+        var mode = NormalizePeriodicFullMode(s.PeriodicFullMode);
+        if (string.IsNullOrEmpty(mode)) return false;
+
+        var tz = localZone ?? TimeZoneInfo.Local;
+        var utc = DateTime.SpecifyKind(utcNow, DateTimeKind.Utc);
+        var localNow = TimeZoneInfo.ConvertTimeFromUtc(utc, tz);
+
+        int hh = 20, mm = 0;
+        if (TimeSpan.TryParse(NormalizeLocalTime(s.PeriodicFullTimeLocal, "20:00"), out var ts))
+        {
+            hh = ts.Hours;
+            mm = ts.Minutes;
+        }
+
+        DateTime cutoffLocal;
+        if (mode.StartsWith("weekly_", StringComparison.Ordinal))
+        {
+            // End-of-week Sunday at hh:mm local time
+            var sunday = localNow.Date.AddDays(-(int)localNow.DayOfWeek).AddHours(hh).AddMinutes(mm);
+            cutoffLocal = localNow >= sunday ? sunday : sunday.AddDays(-7);
+        }
+        else
+        {
+            var today = localNow.Date.AddHours(hh).AddMinutes(mm);
+            cutoffLocal = localNow >= today ? today : today.AddDays(-1);
+        }
+
+        var cutoffUtc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(cutoffLocal, DateTimeKind.Unspecified), tz);
+        DateTime baselineUtc = DateTime.MinValue;
+        if (!string.IsNullOrWhiteSpace(s.LastFullUtc)
+            && DateTime.TryParse(s.LastFullUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out var lf))
+        {
+            baselineUtc = lf.ToUniversalTime();
+        }
+        else if (!string.IsNullOrWhiteSpace(s.CreatedUtc)
+            && DateTime.TryParse(s.CreatedUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out var cr))
+        {
+            baselineUtc = cr.ToUniversalTime();
+        }
+
+        return baselineUtc < cutoffUtc;
     }
 
     public static DateTime ComputeNextRunUtc(string scheduleType, int intervalHours, string runTimeLocal, DateTime fromUtc, int rpoSeconds = 60)
@@ -1626,7 +1715,10 @@ public sealed class VaultDatabase
         UseSnapshot: r.GetInt64(23) == 1,
         AutoCloudSync: r.GetInt64(24) == 1,
         RpoSeconds: r.IsDBNull(25) ? 60 : r.GetInt32(25),
-        Transport: r.IsDBNull(26) ? "auto" : r.GetString(26)
+        Transport: r.IsDBNull(26) ? "auto" : r.GetString(26),
+        PeriodicFullMode: r.IsDBNull(27) ? "" : r.GetString(27),
+        PeriodicFullTimeLocal: r.IsDBNull(28) ? "20:00" : r.GetString(28),
+        LastFullUtc: r.IsDBNull(29) ? null : r.GetString(29)
     );
 
     // === In-Guest Agents ===

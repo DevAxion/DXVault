@@ -60,6 +60,7 @@ public sealed class BackupExecutionService
         var mode = req.Mode?.ToLowerInvariant() switch
         {
             "full" => "full",
+            "cbt-full" => "cbt-full",
             "ssh" => "ssh",
             "auto" => "auto",
             _ => "cbt"

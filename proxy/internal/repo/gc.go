@@ -411,7 +411,7 @@ func selectGFSKeptIDs(backups []BackupManifest, policy RetentionPolicy) []string
 	monthlyBuckets := make(map[string]bool)
 
 	for _, b := range sorted {
-		t := b.CreatedUTC.UTC()
+		t := b.CreatedUTC.Local()
 		dayKey := t.Format("2006-01-02")
 		if len(dailyBuckets) < policy.KeepDaily && !dailyBuckets[dayKey] {
 			dailyBuckets[dayKey] = true

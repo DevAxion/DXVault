@@ -305,7 +305,9 @@ public sealed record ScheduleCreateRequest(
     bool UseSnapshot = true,
     bool AutoCloudSync = false,
     int RpoSeconds = 60,
-    string Transport = "auto"
+    string Transport = "auto",
+    string PeriodicFullMode = "",
+    string PeriodicFullTimeLocal = "20:00"
 );
 
 public sealed record ScheduleDto(
@@ -335,7 +337,10 @@ public sealed record ScheduleDto(
     bool UseSnapshot = true,
     bool AutoCloudSync = false,
     int RpoSeconds = 60,
-    string Transport = "auto"
+    string Transport = "auto",
+    string PeriodicFullMode = "",
+    string PeriodicFullTimeLocal = "20:00",
+    string? LastFullUtc = null
 );
 
 // === Direct ESXi Restore ===

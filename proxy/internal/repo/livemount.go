@@ -263,7 +263,13 @@ func (v *VirtualDisk) readAtOffset(off int64) (data []byte, inChunkOff int, next
 		if err != nil {
 			return nil, 0, 0, false, err
 		}
-		return chunkBytes, int(rel - lay.chunkOffsets[idx]), 0, true, nil
+		inOff := int(rel - lay.chunkOffsets[idx])
+		// Do not read past nextBoundary, where a newer incremental layer shadows this base chunk.
+		if maxAvail := nextBoundary - off; maxAvail > 0 && int64(len(chunkBytes)-inOff) > maxAvail {
+			endIdx := inOff + int(maxAvail)
+			chunkBytes = chunkBytes[:endIdx:endIdx]
+		}
+		return chunkBytes, inOff, 0, true, nil
 	}
 	return nil, 0, nextBoundary, false, nil
 }

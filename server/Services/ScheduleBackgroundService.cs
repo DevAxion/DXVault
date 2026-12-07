@@ -67,8 +67,13 @@ public sealed class ScheduleBackgroundService : BackgroundService
         try
         {
             _db.MarkScheduleExecuted(sched, utcNow);
+            var periodicDue = VaultDatabase.ShouldTriggerPeriodicFull(sched, utcNow);
+            var isAgent = string.Equals(sched.SourceKind, "agent", StringComparison.OrdinalIgnoreCase);
+            var effectiveMode = (!isAgent && periodicDue && sched.PeriodicFullMode is "daily_active" or "weekly_active")
+                ? (string.Equals(sched.Mode, "full", StringComparison.OrdinalIgnoreCase) ? "full" : "cbt-full")
+                : sched.Mode;
 
-            BackupJobDto job = string.Equals(sched.SourceKind, "agent", StringComparison.OrdinalIgnoreCase)
+            BackupJobDto job = isAgent
                 ? await _agents.StartBackupAsync(sched.TargetId, new AgentBackupStartRequest(
                     Scope: sched.Mode,
                     SourcePath: sched.SourcePath,
@@ -80,11 +85,11 @@ public sealed class ScheduleBackgroundService : BackgroundService
                     VmMoRef: sched.VmMoRef,
                     RepositoryId: sched.RepositoryId,
                     Quiesce: sched.Quiesce,
-                    Mode: sched.Mode,
+                    Mode: effectiveMode,
                     Transport: sched.Transport
                 ));
 
-            // Watch job completion in background, then apply GFS retention + GC + optional Auto Cloud Sync.
+            // Watch job completion in background, then create optional Synthetic Full, apply GFS retention + GC + optional Auto Cloud Sync.
             _ = Task.Run(async () =>
             {
                 try
@@ -96,6 +101,17 @@ public sealed class ScheduleBackgroundService : BackgroundService
                         if (current is null) return;
                         if (current.Status is "Succeeded")
                         {
+                            if (periodicDue && sched.PeriodicFullMode is "daily_active" or "weekly_active")
+                            {
+                                _db.MarkScheduleFullExecuted(sched.Id, DateTime.UtcNow);
+                            }
+                            else if (periodicDue
+                                && sched.PeriodicFullMode is "daily_synthetic" or "weekly_synthetic"
+                                && !string.IsNullOrWhiteSpace(current.BackupId))
+                            {
+                                await RunScheduleSyntheticFullAsync(sched, current.BackupId, CancellationToken.None);
+                            }
+
                             await ApplyScheduleRetentionAsync(sched, current.VmMoRef, CancellationToken.None);
                             if (sched.AutoCloudSync)
                             {
@@ -124,6 +140,30 @@ public sealed class ScheduleBackgroundService : BackgroundService
         {
             _inFlightSchedules.TryRemove(sched.Id, out _);
             throw;
+        }
+    }
+
+    private async Task RunScheduleSyntheticFullAsync(ScheduleDto sched, string sourceBackupId, CancellationToken ct)
+    {
+        var repo = _db.GetRepositorySecret(sched.RepositoryId);
+        if (repo is null) return;
+
+        try
+        {
+            await using var repoLock = await _repoLocks.AcquireAsync(repo.Path, ct);
+            var res = await _proxy.SynthesizeFullAsync(repo.Path, repo.PlainPassphrase, sourceBackupId, ct);
+            _db.MarkScheduleFullExecuted(sched.Id, DateTime.UtcNow);
+            _logger.LogInformation(
+                "Synthetic Full created for schedule {Name} ({VmName}): source={Source}, synth={SynthId}, unique={Unique}B",
+                sched.Name,
+                sched.VmName,
+                sourceBackupId,
+                res.Manifest.BackupId,
+                res.Stats.UniqueChunks);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Synthetic Full creation failed for schedule {Name} (source={BackupId})", sched.Name, sourceBackupId);
         }
     }
 

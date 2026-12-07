@@ -496,6 +496,72 @@ public sealed class VaultDatabaseAndSecurityTests : IDisposable
         Assert.False(SanStorageService.IsAllowedDevicePath("/dev/sda;rm -rf /"));
     }
 
+    [Fact]
+    public void Schedule_PersistsPeriodicFullSettings_AndEvaluatesLocalCutoffs()
+    {
+        var db = CreateTempDb();
+        var repo = db.CreateRepository("MainRepo", Path.Combine(_tempDir, "repo"), "secret-pass-123");
+        var target = db.CreateTarget(new TargetCreateRequest("vCenter", "https://vc.local", "admin", "pw", true));
+        db.SaveTargetSyncSuccess(target.Id, new ProxyInventoryReport(
+            "vCenter", "7.0", "vCenter",
+            new ProxyDriverCapabilities(true, true, ["nbd"]),
+            [],
+            [new ProxyVmInfo("vm-42", "APP01", null, null, "poweredOn", true, false, "windows2019srv_64Guest", 4, 8192, 64, [])]));
+
+        var sched = db.CreateSchedule(new ScheduleCreateRequest(
+            Name: "Every4h+DailySynth",
+            TargetId: target.Id,
+            VmMoRef: "vm-42",
+            RepositoryId: repo.Id,
+            Mode: "cbt",
+            ScheduleType: "interval",
+            IntervalHours: 4,
+            KeepLast: 3,
+            KeepDaily: 7,
+            KeepWeekly: 4,
+            KeepMonthly: 6,
+            PeriodicFullMode: "daily_synthetic",
+            PeriodicFullTimeLocal: "20:00"
+        ));
+
+        Assert.Equal("daily_synthetic", sched.PeriodicFullMode);
+        Assert.Equal("20:00", sched.PeriodicFullTimeLocal);
+        Assert.Null(sched.LastFullUtc);
+
+        // Evaluate daily cutoff at 20:00 UTC using deterministic UTC timezone
+        var created = new DateTime(2026, 12, 7, 14, 0, 0, DateTimeKind.Utc);
+        var s = sched with { CreatedUtc = created.ToString("O") };
+        Assert.False(VaultDatabase.ShouldTriggerPeriodicFull(s, new DateTime(2026, 12, 7, 18, 0, 0, DateTimeKind.Utc), TimeZoneInfo.Utc));
+        Assert.True(VaultDatabase.ShouldTriggerPeriodicFull(s, new DateTime(2026, 12, 7, 20, 5, 0, DateTimeKind.Utc), TimeZoneInfo.Utc));
+
+        var fullRanAt = new DateTime(2026, 12, 7, 20, 6, 0, DateTimeKind.Utc);
+        db.MarkScheduleFullExecuted(sched.Id, fullRanAt);
+        var reloaded = db.GetScheduleById(sched.Id)!;
+        Assert.NotNull(reloaded.LastFullUtc);
+
+        Assert.False(VaultDatabase.ShouldTriggerPeriodicFull(reloaded, new DateTime(2026, 12, 7, 23, 59, 0, DateTimeKind.Utc), TimeZoneInfo.Utc));
+        Assert.False(VaultDatabase.ShouldTriggerPeriodicFull(reloaded, new DateTime(2026, 12, 8, 19, 59, 0, DateTimeKind.Utc), TimeZoneInfo.Utc));
+        Assert.True(VaultDatabase.ShouldTriggerPeriodicFull(reloaded, new DateTime(2026, 12, 8, 20, 1, 0, DateTimeKind.Utc), TimeZoneInfo.Utc));
+
+        // Weekly cutoff (Sunday 20:00 UTC): 2026-12-06 is Sunday, 2026-12-13 is next Sunday
+        var updated = db.UpdateSchedule(sched.Id, new ScheduleCreateRequest(
+            Name: "Every4h+WeeklySynth",
+            TargetId: target.Id,
+            VmMoRef: "vm-42",
+            RepositoryId: repo.Id,
+            Mode: "cbt",
+            ScheduleType: "interval",
+            IntervalHours: 4,
+            PeriodicFullMode: "weekly_synthetic",
+            PeriodicFullTimeLocal: "20:00"
+        ))!;
+        Assert.Equal("weekly_synthetic", updated.PeriodicFullMode);
+        Assert.NotNull(updated.LastFullUtc); // UpdateSchedule preserves last_full_utc
+
+        Assert.False(VaultDatabase.ShouldTriggerPeriodicFull(updated, new DateTime(2026, 12, 11, 21, 0, 0, DateTimeKind.Utc), TimeZoneInfo.Utc));
+        Assert.True(VaultDatabase.ShouldTriggerPeriodicFull(updated, new DateTime(2026, 12, 13, 20, 5, 0, DateTimeKind.Utc), TimeZoneInfo.Utc));
+    }
+
     private static string ComputeCurrentTotp(string base32)
     {
         const string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

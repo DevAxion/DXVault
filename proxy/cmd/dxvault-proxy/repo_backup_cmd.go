@@ -291,7 +291,8 @@ func runBackup(args []string) error {
 		return printBackupOutput(manifest, stats, *asJSON)
 	}
 
-	useCBT := strings.EqualFold(*mode, "cbt") || strings.EqualFold(*mode, "auto")
+	forceFullCBT := strings.EqualFold(*mode, "cbt-full")
+	useCBT := strings.EqualFold(*mode, "cbt") || strings.EqualFold(*mode, "auto") || forceFullCBT
 	if useCBT && vmInfo.HasSnapshot {
 		fmt.Fprintf(os.Stderr, "  VM has pre-existing user snapshots; using full stream-vmdk mode.\n")
 		useCBT = false
@@ -307,7 +308,11 @@ func runBackup(args []string) error {
 			if changed {
 				fmt.Fprintf(os.Stderr, "  CBT enabled on %s.\n", vmInfo.Name)
 			}
-			prevCBT, _ = r.FindLatestCBTBackup(vmInfo.MoRef)
+			if !forceFullCBT {
+				prevCBT, _ = r.FindLatestCBTBackup(vmInfo.MoRef)
+			} else {
+				fmt.Fprintf(os.Stderr, "  Mode cbt-full requested: forcing standalone CBT Full backup.\n")
+			}
 		}
 	}
 
@@ -946,6 +951,32 @@ func runRetention(args []string) error {
 			formatBytes(res.GC.BytesReclaimed), res.GC.DeadChunksRemoved)
 	}
 	return nil
+}
+
+func runSynthFull(args []string) error {
+	fs := flag.NewFlagSet("synth-full", flag.ContinueOnError)
+	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
+	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
+	backupID := fs.String("backup-id", "", "source incremental backup id to synthesize into a standalone full")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*repoPath) == "" || strings.TrimSpace(*passphrase) == "" || strings.TrimSpace(*backupID) == "" {
+		return errors.New("--repo, --passphrase, and --backup-id are required")
+	}
+
+	r, err := repo.Open(*repoPath, *passphrase)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	manifest, stats, err := r.CreateSyntheticFull(*backupID)
+	if err != nil {
+		return err
+	}
+	return printBackupOutput(manifest, stats, *asJSON)
 }
 
 func runGC(args []string) error {

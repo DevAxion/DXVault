@@ -51,6 +51,7 @@ public interface IProxyRunner
         int? diskIndex = null,
         IReadOnlyList<string>? selectedPaths = null);
     Task DeleteBackupAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct);
+    Task<ProxyBackupResult> SynthesizeFullAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct);
     Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct);
     Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct);
     Task<ProxyVerifyResult> VerifyRepositoryAsync(string repoPath, string repoPassphrase, bool quick, CancellationToken ct);
@@ -379,6 +380,15 @@ public sealed class LocalCliProxyRunner : IProxyRunner
         var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase };
         var args = new[] { "delete-backup", "--repo", repoPath, "--backup-id", backupId, "--gc=true", "--json" };
         await RunProxyAsync(args, env, TimeSpan.FromMinutes(10), ct);
+    }
+
+    public async Task<ProxyBackupResult> SynthesizeFullAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase };
+        var args = new[] { "synth-full", "--repo", repoPath, "--backup-id", backupId, "--json" };
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(60), ct);
+        return JsonSerializer.Deserialize<ProxyBackupResult>(stdout)
+            ?? throw new InvalidOperationException("Failed to parse synth-full JSON response.");
     }
 
     public async Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(

@@ -84,6 +84,7 @@ func runServe(args []string) error {
 		mux.HandleFunc("/v1/repo/backups", d.auth(d.handleRepoBackups))
 		mux.HandleFunc("/v1/repo/delete-backup", d.auth(d.handleRepoDeleteBackup))
 		mux.HandleFunc("/v1/repo/retention", d.auth(d.handleRepoRetention))
+		mux.HandleFunc("/v1/repo/synth-full", d.auth(d.handleRepoSynthFull))
 		mux.HandleFunc("/v1/repo/gc", d.auth(d.handleRepoGC))
 		mux.HandleFunc("/v1/repo/flr-list", d.auth(d.handleRepoFLRList))
 		mux.HandleFunc("/v1/repo/flr-extract", d.auth(d.handleRepoFLRExtract))
@@ -361,6 +362,27 @@ func (d *proxyDaemon) handleRepoRetention(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (d *proxyDaemon) handleRepoSynthFull(w http.ResponseWriter, r *http.Request) {
+	var req repoReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rp, err := repo.Open(req.RepoPath, req.Passphrase)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer rp.Close()
+
+	manifest, stats, err := rp.CreateSyntheticFull(req.BackupID)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, backupJSONOutput{Manifest: manifest, Stats: stats})
 }
 
 func (d *proxyDaemon) handleRepoGC(w http.ResponseWriter, r *http.Request) {
