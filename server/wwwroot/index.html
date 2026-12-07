@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DXVault — VM Backup Control Plane</title>
   <script>document.documentElement.dataset.theme=localStorage.getItem("dxvault_theme")||"dark";</script>
-  <link rel="stylesheet" href="/styles.css?v=18" />
+  <link rel="stylesheet" href="/styles.css?v=19" />
 </head>
 <body>
   <div class="shell">
@@ -13,8 +13,8 @@
       <div class="brand">
         <div class="brand-badge">DX</div>
         <div>
-          <div class="brand-name">DXVault</div>
-          <div class="brand-sub">VM Backup Console</div>
+          <div class="brand-name">DXVault <span class="brand-live" aria-hidden="true"></span></div>
+          <div class="brand-sub">Backup Control Plane</div>
         </div>
       </div>
 
@@ -67,10 +67,38 @@
       <!-- TAB: OVERVIEW -->
       <section id="tab-overview" class="tab-panel">
         <div class="kpi-grid">
-          <div class="kpi-card"><div class="kpi-label">Qorunan iş yükləri</div><div class="kpi-val" id="ovProtected">0</div><div class="kpi-sub" id="ovProtectedSub">—</div><svg class="spark" id="ovProtectedSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
-          <div class="kpi-card"><div class="kpi-label">Uğur faizi (7 gün)</div><div class="kpi-val" id="ovSuccess">—</div><div class="kpi-sub" id="ovSuccessSub">—</div><svg class="spark" id="ovSuccessSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
-          <div class="kpi-card"><div class="kpi-label">Saxlanan data (30 gün)</div><div class="kpi-val" id="ovStored">0 B</div><div class="kpi-sub" id="ovStoredSub">—</div><svg class="spark" id="ovStoredSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
-          <div class="kpi-card"><div class="kpi-label">Son uğurlu backup</div><div class="kpi-val" id="ovLast">—</div><div class="kpi-sub" id="ovLastSub">—</div><svg class="spark" id="ovLastSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+          <div class="kpi-card" data-kpi="primary">
+            <div class="kpi-top">
+              <div class="kpi-label">Qorunan iş yükləri</div>
+              <div class="kpi-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></div>
+            </div>
+            <div class="kpi-val" id="ovProtected">0</div>
+            <div class="kpi-foot"><div class="kpi-sub" id="ovProtectedSub">—</div><svg class="spark" id="ovProtectedSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+          </div>
+          <div class="kpi-card" data-kpi="ok">
+            <div class="kpi-top">
+              <div class="kpi-label">Uğur faizi (7 gün)</div>
+              <div class="kpi-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></div>
+            </div>
+            <div class="kpi-val" id="ovSuccess">—</div>
+            <div class="kpi-foot"><div class="kpi-sub" id="ovSuccessSub">—</div><svg class="spark" id="ovSuccessSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+          </div>
+          <div class="kpi-card" data-kpi="warn">
+            <div class="kpi-top">
+              <div class="kpi-label">Saxlanan data (30 gün)</div>
+              <div class="kpi-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></div>
+            </div>
+            <div class="kpi-val" id="ovStored">0 B</div>
+            <div class="kpi-foot"><div class="kpi-sub" id="ovStoredSub">—</div><svg class="spark" id="ovStoredSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+          </div>
+          <div class="kpi-card" data-kpi="cyan">
+            <div class="kpi-top">
+              <div class="kpi-label">Son uğurlu backup</div>
+              <div class="kpi-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></div>
+            </div>
+            <div class="kpi-val" id="ovLast">—</div>
+            <div class="kpi-foot"><div class="kpi-sub" id="ovLastSub">—</div><svg class="spark" id="ovLastSpark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+          </div>
         </div>
         <div class="ov-grid">
           <div class="card">
@@ -1746,7 +1774,13 @@
   <div id="loginOverlay" class="modal-backdrop hidden">
     <div class="modal">
       <div class="modal-head">
-        <h2>DXVault — Təhlükəsiz Giriş</h2>
+        <div class="auth-brand">
+          <div class="brand-badge">DX</div>
+          <div>
+            <h2>DXVault — Təhlükəsiz Giriş</h2>
+            <small>Enterprise Backup Control Plane</small>
+          </div>
+        </div>
       </div>
       <form id="loginForm">
         <label>
@@ -1773,7 +1807,13 @@
   <div id="setupOverlay" class="modal-backdrop hidden">
     <div class="modal">
       <div class="modal-head">
-        <h2>DXVault — İlk quraşdırma</h2>
+        <div class="auth-brand">
+          <div class="brand-badge">DX</div>
+          <div>
+            <h2>DXVault — İlk quraşdırma</h2>
+            <small>Admin hesabı və Təhlükəsizlik siyasəti</small>
+          </div>
+        </div>
       </div>
       <form id="setupForm">
         <p class="muted" style="font-size:13px;">Konsoldan istifadə etmək üçün əvvəlcə admin hesabı yaradın. Admin yaradılana qədər API bağlıdır.</p>
