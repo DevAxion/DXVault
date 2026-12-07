@@ -1497,6 +1497,78 @@ window.toggleRestorePoints = (encodedKey) => {
   renderRepoBackups();
 };
 
+window._selBackups = window._selBackups || new Set();
+
+function updateBackupSelectionUI() {
+  const sel = window._selBackups;
+  const ids = new Set(state.repoBackups.map((b) => b.backup_id));
+  for (const id of [...sel]) if (!ids.has(id)) sel.delete(id);
+  const btn = $("btnDeleteSelectedBackups");
+  btn.classList.toggle("hidden", sel.size === 0);
+  btn.textContent = `Seçilənləri sil (${sel.size})`;
+  const all = $("selAllBackups");
+  all.checked = sel.size > 0 && sel.size === ids.size;
+  all.indeterminate = sel.size > 0 && sel.size < ids.size;
+  document.querySelectorAll("#repoBackupsBody input[data-group]").forEach((c) => {
+    const pts = state.repoBackups.filter((b) => backupGroupKey(b) === decodeURIComponent(c.dataset.group));
+    const n = pts.filter((p) => sel.has(p.backup_id)).length;
+    c.checked = n > 0 && n === pts.length;
+    c.indeterminate = n > 0 && n < pts.length;
+  });
+  document.querySelectorAll("#repoBackupsBody input[data-bid]").forEach((c) => (c.checked = sel.has(c.dataset.bid)));
+}
+
+window.toggleBackupSel = (id, on) => {
+  on ? window._selBackups.add(id) : window._selBackups.delete(id);
+  updateBackupSelectionUI();
+};
+window.toggleBackupGroupSel = (encKey, on) => {
+  const key = decodeURIComponent(encKey);
+  state.repoBackups.filter((b) => backupGroupKey(b) === key).forEach((b) => (on ? window._selBackups.add(b.backup_id) : window._selBackups.delete(b.backup_id)));
+  updateBackupSelectionUI();
+};
+window.toggleAllBackups = (on) => {
+  if (on) state.repoBackups.forEach((b) => window._selBackups.add(b.backup_id));
+  else window._selBackups.clear();
+  updateBackupSelectionUI();
+};
+
+window.deleteSelectedBackups = async () => {
+  const repoId = $("restoreRepoSelect").value;
+  const ids = [...window._selBackups];
+  if (!ids.length) return;
+  const chosen = state.repoBackups.filter((b) => window._selBackups.has(b.backup_id));
+  const vms = [...new Set(chosen.map((b) => b.vm_name))];
+  const locked = chosen.filter((b) => b.locked_until_utc && new Date(b.locked_until_utc) > new Date()).length;
+  const msg = `${ids.length} backup silinsin? (${vms.slice(0, 4).join(", ")}${vms.length > 4 ? ` və daha ${vms.length - 4} VM` : ""})\n\n`
+    + `Zəncir tam seçilibsə incremental-lar əvvəl silinir. Seçilməmiş incremental-ı olan Full backup qorunur.`
+    + (locked ? `\n${locked} backup immutable kilidlidir — onlar silinməyəcək.` : "")
+    + `\nSonda bir dəfə GC işləyəcək. Bu geri qaytarılmır.`;
+  if (!confirm(msg)) return;
+  const btn = $("btnDeleteSelectedBackups");
+  btn.disabled = true;
+  btn.textContent = "Silinir…";
+  try {
+    const res = await api(`/api/repositories/${repoId}/backups/delete`, { method: "POST", body: JSON.stringify({ backupIds: ids }) });
+    const del = res.deleted_ids || res.deletedIds || [];
+    const failed = res.failed || [];
+    del.forEach((id) => window._selBackups.delete(id));
+    await loadRepoBackups();
+    const gc = res.gc ? `, ${formatBytes(res.gc.bytes_reclaimed)} yer boşaldı` : "";
+    if (failed.length) {
+      showToast(`${del.length} backup silindi${gc}. ${failed.length} silinmədi: ${failed[0].error}${failed.length > 1 ? " …" : ""}`, "err");
+      console.warn("Silinməyən backup-lar", failed);
+    } else {
+      showToast(`${del.length} backup silindi${gc}.`, "ok");
+    }
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+    updateBackupSelectionUI();
+  }
+};
+
 function renderRepoBackups() {
   const body = $("repoBackupsBody");
   $("repoBackupsEmpty").classList.toggle("hidden", state.repoBackups.length > 0);
@@ -1523,8 +1595,12 @@ function renderRepoBackups() {
     const encKey = encodeURIComponent(g.key);
     const pointBtn = `<button type="button" class="badge badge-ok" style="cursor:pointer;border:0;margin-left:6px;" onclick="toggleRestorePoints('${encKey}')" title="Bütün restore point-ləri göstər/gizlət">${g.points.length} Restore Point ${expanded ? "▴" : "▾"}</button>`;
 
+    const groupBox = g.points.length > 1
+      ? `<input type="checkbox" data-group="${encKey}" title="Bu VM-in bütün ${g.points.length} restore point-ini seç" onchange="toggleBackupGroupSel('${encKey}', this.checked)" />`
+      : `<input type="checkbox" data-bid="${esc(b.backup_id)}" onchange="toggleBackupSel(this.dataset.bid, this.checked)" />`;
     let rowsHtml = `
       <tr>
+        <td>${groupBox}</td>
         <td><div class="status-stack"><code>${esc(b.backup_id)}</code>${badges}</div></td>
         <td>
           <div class="cell-title">${esc(b.vm_name)}</div>
@@ -1545,6 +1621,7 @@ function renderRepoBackups() {
         const info = buildBackupBadgesAndActions(pt);
         return `
           <tr style="background: rgba(148, 163, 184, 0.06);">
+            <td style="padding-left: 14px;"><input type="checkbox" data-bid="${esc(pt.backup_id)}" onchange="toggleBackupSel(this.dataset.bid, this.checked)" /></td>
             <td style="padding-left: 20px;"><div class="status-stack"><span class="muted">#${idx + 1}</span><code>${esc(pt.backup_id)}</code>${info.badges}</div></td>
             <td class="muted">${idx === 0 ? "Ən son nöqtə" : "Əvvəlki nöqtə"}</td>
             <td><span class="nowrap" title="${esc(formatTimeFull(pt.created_utc))}">${formatTime(pt.created_utc)}</span></td>
@@ -1557,6 +1634,7 @@ function renderRepoBackups() {
     }
     return rowsHtml;
   }).join("");
+  updateBackupSelectionUI();
 }
 
 function populateTargetFilter() {

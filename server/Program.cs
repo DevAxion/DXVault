@@ -661,6 +661,37 @@ api.MapDelete("/repositories/{id}/backups/{backupId}", async (string id, string 
     }
 });
 
+api.MapPost("/repositories/{id}/backups/delete", async (string id, DeleteBackupsRequest req, HttpContext ctx, VaultDatabase db, IProxyRunner proxy, RepositoryLockService repoLocks, CancellationToken ct) =>
+{
+    var ids = (req.BackupIds ?? []).Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct().ToList();
+    if (ids.Count == 0) return Results.BadRequest(new { error = "Silinəcək backup seçilməyib." });
+    if (ids.Count > 1000 || ids.Any(x => x.Length > 80 || x.Contains(',')))
+        return Results.BadRequest(new { error = "Backup ID siyahısı yanlışdır." });
+    if (!IsDestructiveConfirmed(ctx, db, sessionProtector))
+    {
+        db.RecordSecurityEvent("WARN", "DESTRUCTIVE_BLOCKED", $"{ids.Count} backup-ın toplu silinməsi bloklandı (2FA tələb olunur).");
+        return Results.Json(new { error = $"{ids.Count} backup silinəcək. Təsdiq üçün 2FA / Şifrə daxil edin.", requireConfirm = true }, statusCode: 403);
+    }
+    var secret = db.GetRepositorySecret(id);
+    if (secret is null) return Results.NotFound(new { error = "Repository tapılmadı." });
+    try
+    {
+        await using var repoLock = await repoLocks.AcquireAsync(secret.Path, ct);
+        var res = await proxy.DeleteBackupsAsync(secret.Path, secret.PlainPassphrase, ids, ct);
+        var deleted = res.DeletedIds ?? [];
+        var failed = res.Failed ?? [];
+        if (deleted.Count > 0)
+            db.RecordSecurityEvent("WARN", "BACKUP_BULK_DELETE", $"Repository '{secret.Name}': {deleted.Count} backup silindi.\n{string.Join("\n", deleted)}");
+        if (failed.Any(f => f.Error.Contains("immutable", StringComparison.OrdinalIgnoreCase) || f.Error.Contains("locked", StringComparison.OrdinalIgnoreCase)))
+            db.RecordSecurityEvent("WARN", "IMMUTABLE_BLOCKED", $"Toplu silmədə kilidlənmiş backup-lar qorundu: {string.Join(", ", failed.Select(f => f.BackupId))}");
+        return Results.Ok(res);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
 api.MapPost("/repositories/{id}/backups/{backupId}/lock", async (string id, string backupId, LockBackupRequest? req, VaultDatabase db, IProxyRunner proxy, RepositoryLockService repoLocks, CancellationToken ct) =>
 {
     var secret = db.GetRepositorySecret(id);

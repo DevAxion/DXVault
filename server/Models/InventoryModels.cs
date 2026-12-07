@@ -929,3 +929,16 @@ public sealed record FileShareRestoreRequest(
     bool DeleteNew = false,
     bool DryRun = false
 );
+
+public sealed record ProxyDeleteFailure(
+    [property: JsonPropertyName("backup_id")] string BackupId,
+    [property: JsonPropertyName("error")] string Error
+);
+
+public sealed record ProxyDeleteBatchResult(
+    [property: JsonPropertyName("deleted_ids")] List<string>? DeletedIds,
+    [property: JsonPropertyName("failed")] List<ProxyDeleteFailure>? Failed,
+    [property: JsonPropertyName("gc")] ProxyGcStats? Gc
+);
+
+public sealed record DeleteBackupsRequest(List<string> BackupIds);

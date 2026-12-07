@@ -51,6 +51,7 @@ public interface IProxyRunner
         int? diskIndex = null,
         IReadOnlyList<string>? selectedPaths = null);
     Task DeleteBackupAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct);
+    Task<ProxyDeleteBatchResult> DeleteBackupsAsync(string repoPath, string repoPassphrase, IReadOnlyList<string> backupIds, CancellationToken ct);
     Task<ProxyBackupResult> SynthesizeFullAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct);
     Task<ProxyRetentionResult> ApplyRetentionAndGCAsync(string repoPath, string repoPassphrase, string? vmMoRef, int keepLast, int keepDaily, int keepWeekly, int keepMonthly, CancellationToken ct, int keepYearly = 0);
     Task<ProxyGcStats> RunGCAsync(string repoPath, string repoPassphrase, CancellationToken ct);
@@ -380,6 +381,14 @@ public sealed partial class LocalCliProxyRunner : IProxyRunner
         var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase };
         var args = new[] { "delete-backup", "--repo", repoPath, "--backup-id", backupId, "--gc=true", "--json" };
         await RunProxyAsync(args, env, TimeSpan.FromMinutes(10), ct);
+    }
+
+    public async Task<ProxyDeleteBatchResult> DeleteBackupsAsync(string repoPath, string repoPassphrase, IReadOnlyList<string> backupIds, CancellationToken ct)
+    {
+        var env = new Dictionary<string, string> { ["DXVAULT_REPO_PASSPHRASE"] = repoPassphrase };
+        var args = new[] { "delete-backup", "--repo", repoPath, "--backup-ids", string.Join(",", backupIds), "--gc=true", "--json" };
+        var (stdout, _) = await RunProxyAsync(args, env, TimeSpan.FromMinutes(30), ct);
+        return JsonSerializer.Deserialize<ProxyDeleteBatchResult>(stdout) ?? new ProxyDeleteBatchResult(null, null, null);
     }
 
     public async Task<ProxyBackupResult> SynthesizeFullAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct)

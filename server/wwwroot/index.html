@@ -359,6 +359,7 @@
         <div class="toolbar" style="align-items: center;">
           <h3 class="section-title" style="margin: 0; margin-right: auto;">Repository-dəki Mövcud Backuplar (Restore) <span class="badge badge-muted" id="repoPointCount" style="margin-left:6px;">0 Restore Point</span></h3>
           <select id="restoreRepoSelect"></select>
+          <button class="btn btn-danger btn-sm hidden" id="btnDeleteSelectedBackups" onclick="deleteSelectedBackups()">Seçilənləri sil</button>
           <button class="btn btn-secondary btn-sm" id="btnLoadRepoBackups">Yenilə</button>
         </div>
         <div class="card">
@@ -366,6 +367,7 @@
             <table>
               <thead>
                 <tr>
+                  <th style="width:28px"><input type="checkbox" id="selAllBackups" title="Hamısını seç" onchange="toggleAllBackups(this.checked)" /></th>
                   <th>Son Backup ID</th>
                   <th>VM / Restore Point</th>
                   <th>Son Tarix</th>
@@ -2150,7 +2152,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=29"></script>
+  <script src="/app.js?v=30"></script>
   <script src="/fileshare.js?v=29"></script>
 </body>
 </html>

@@ -431,3 +431,45 @@ func selectGFSKeptIDs(backups []BackupManifest, policy RetentionPolicy) []string
 	}
 	return out
 }
+
+// DeleteFailure explains why one backup of a batch could not be deleted.
+type DeleteFailure struct {
+	BackupID string `json:"backup_id"`
+	Error    string `json:"error"`
+}
+
+// DeleteBackups deletes several backups in one pass. Children are removed before their parents, so a whole
+// incremental chain can be selected at once; a backup whose dependants are NOT selected is kept and reported.
+func (r *Repo) DeleteBackups(ids []string) (deleted []string, failed []DeleteFailure, err error) {
+	all, err := r.ListBackups()
+	if err != nil {
+		return nil, nil, err
+	}
+	byID := make(map[string]BackupManifest, len(all))
+	for _, m := range all {
+		byID[m.BackupID] = m
+	}
+	var order []BackupManifest
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if m, ok := byID[id]; ok {
+			order = append(order, m)
+		} else {
+			failed = append(failed, DeleteFailure{id, "tapılmadı"})
+		}
+	}
+	// Newest first: incrementals are always newer than their parents.
+	sort.Slice(order, func(i, j int) bool { return order[i].CreatedUTC.After(order[j].CreatedUTC) })
+	for _, m := range order {
+		if e := r.DeleteBackup(m.BackupID); e != nil {
+			failed = append(failed, DeleteFailure{m.BackupID, e.Error()})
+			continue
+		}
+		deleted = append(deleted, m.BackupID)
+	}
+	return deleted, failed, nil
+}

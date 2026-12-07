@@ -305,6 +305,9 @@ public sealed class RoutingProxyRunner(
     public Task DeleteBackupAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct) =>
         local.DeleteBackupAsync(repoPath, repoPassphrase, backupId, ct);
 
+    public Task<ProxyDeleteBatchResult> DeleteBackupsAsync(string repoPath, string repoPassphrase, IReadOnlyList<string> backupIds, CancellationToken ct) =>
+        local.DeleteBackupsAsync(repoPath, repoPassphrase, backupIds, ct);
+
     public Task<ProxyBackupResult> SynthesizeFullAsync(string repoPath, string repoPassphrase, string backupId, CancellationToken ct) =>
         local.SynthesizeFullAsync(repoPath, repoPassphrase, backupId, ct);
 

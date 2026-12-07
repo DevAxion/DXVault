@@ -866,13 +866,18 @@ func runDeleteBackup(args []string) error {
 	repoPath := fs.String("repo", os.Getenv("DXVAULT_REPO"), "repository directory path")
 	passphrase := fs.String("passphrase", os.Getenv("DXVAULT_REPO_PASSPHRASE"), "repository encryption passphrase")
 	backupID := fs.String("backup-id", "", "backup ID to delete")
+	backupIDs := fs.String("backup-ids", "", "comma separated backup IDs to delete in one pass (chains: children first)")
 	runGC := fs.Bool("gc", true, "run garbage collection after deletion")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if strings.TrimSpace(*repoPath) == "" || strings.TrimSpace(*passphrase) == "" || strings.TrimSpace(*backupID) == "" {
-		return errors.New("--repo, --passphrase and --backup-id are required")
+	ids := splitList(*backupIDs)
+	if strings.TrimSpace(*backupID) != "" {
+		ids = append(ids, strings.TrimSpace(*backupID))
+	}
+	if strings.TrimSpace(*repoPath) == "" || strings.TrimSpace(*passphrase) == "" || len(ids) == 0 {
+		return errors.New("--repo, --passphrase and --backup-id/--backup-ids are required")
 	}
 
 	r, err := repo.Open(*repoPath, *passphrase)
@@ -881,25 +886,35 @@ func runDeleteBackup(args []string) error {
 	}
 	defer r.Close()
 
-	if err := r.DeleteBackup(*backupID); err != nil {
+	deleted, failed, err := r.DeleteBackups(ids)
+	if err != nil {
 		return err
 	}
+	// Single-ID calls keep the old contract: fail when nothing was deleted.
+	if len(ids) == 1 && len(failed) == 1 {
+		return errors.New(failed[0].Error)
+	}
 	var gcStats *repo.GCStats
-	if *runGC {
+	if *runGC && len(deleted) > 0 {
 		s, err := r.GC()
 		if err != nil {
 			return err
 		}
 		gcStats = &s
 	}
-
 	if *asJSON {
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"deleted": *backupID,
-			"gc":      gcStats,
-		})
+		out := map[string]any{"deleted_ids": deleted, "failed": failed, "gc": gcStats}
+		if len(ids) == 1 {
+			out["deleted"] = ids[0]
+		}
+		return json.NewEncoder(os.Stdout).Encode(out)
 	}
-	fmt.Printf("Deleted backup %s\n", *backupID)
+	for _, id := range deleted {
+		fmt.Printf("Deleted backup %s\n", id)
+	}
+	for _, f := range failed {
+		fmt.Printf("NOT deleted %s: %s\n", f.BackupID, f.Error)
+	}
 	if gcStats != nil {
 		fmt.Printf("GC reclaimed %s (%d dead chunks, %d packs deleted, %d repacked)\n",
 			formatBytes(gcStats.BytesReclaimed), gcStats.DeadChunksRemoved, gcStats.PacksDeleted, gcStats.PacksRepacked)
