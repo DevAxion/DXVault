@@ -132,8 +132,12 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 
 	poweredOn := false
 	if spec.PowerOn {
-		d.waitVmReadyForPowerOn(ctx, vmRef)
-		if err := powerOnWithStateRetry(ctx, vm); err != nil {
+		diag, _ := d.waitVmReadyForPowerOn(ctx, vmRef)
+		if pErr := powerOnWithStateRetry(ctx, vm); pErr != nil {
+			diagAfter := d.describeVMState(ctx, vmRef, ds.Reference(), host.Reference())
+			if diagAfter == "" {
+				diagAfter = diag
+			}
 			for i := 0; i < 3; i++ {
 				if uErr := vm.Unregister(ctx); uErr == nil || isNotFoundErr(uErr) {
 					break
@@ -141,7 +145,7 @@ func (d *Driver) MountInstantNFS(ctx context.Context, spec InstantMountSpec) (In
 				time.Sleep(time.Second)
 			}
 			_ = dsSys.Remove(ctx, ds)
-			return InstantMountResult{}, fmt.Errorf("PowerOn instant VM (%s hostunda): %w", hostName, err)
+			return InstantMountResult{}, fmt.Errorf("PowerOn instant VM (%s hostunda): %w [%s]", hostName, pErr, diagAfter)
 		}
 		poweredOn = true
 	}
@@ -219,22 +223,51 @@ func (d *Driver) UnmountInstantNFS(ctx context.Context, hostName, datastoreName,
 	return nil
 }
 
-func (d *Driver) waitVmReadyForPowerOn(ctx context.Context, vmRef types.ManagedObjectReference) {
-	deadline := time.Now().Add(15 * time.Second)
+func (d *Driver) waitVmReadyForPowerOn(ctx context.Context, vmRef types.ManagedObjectReference) (string, bool) {
+	deadline := time.Now().Add(20 * time.Second)
+	var lastDiag string
 	for time.Now().Before(deadline) {
 		var vmMO mo.VirtualMachine
-		if err := d.client.RetrieveOne(ctx, vmRef, []string{"runtime.connectionState", "runtime.powerState"}, &vmMO); err == nil {
+		if err := d.client.RetrieveOne(ctx, vmRef, []string{"runtime.connectionState", "runtime.powerState", "runtime.question", "disabledMethod", "configStatus"}, &vmMO); err == nil {
+			powerOnDisabled := false
+			for _, m := range vmMO.DisabledMethod {
+				if m == "PowerOnVM_Task" {
+					powerOnDisabled = true
+					break
+				}
+			}
+			lastDiag = fmt.Sprintf("conn=%s power=%s cfgStatus=%s disabled=%v",
+				vmMO.Runtime.ConnectionState, vmMO.Runtime.PowerState, vmMO.ConfigStatus, vmMO.DisabledMethod)
 			if vmMO.Runtime.ConnectionState == types.VirtualMachineConnectionStateConnected &&
-				vmMO.Runtime.PowerState == types.VirtualMachinePowerStatePoweredOff {
-				return
+				vmMO.Runtime.PowerState == types.VirtualMachinePowerStatePoweredOff &&
+				!powerOnDisabled &&
+				vmMO.Runtime.Question == nil {
+				return lastDiag, true
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return lastDiag, false
 		case <-time.After(1 * time.Second):
 		}
 	}
+	return lastDiag, false
+}
+
+func (d *Driver) describeVMState(ctx context.Context, vmRef, dsRef, hostRef types.ManagedObjectReference) string {
+	var vmMO mo.VirtualMachine
+	_ = d.client.RetrieveOne(ctx, vmRef, []string{"runtime.connectionState", "runtime.powerState", "runtime.question", "disabledMethod", "configStatus", "config.files.vmPathName"}, &vmMO)
+	var dsMO mo.Datastore
+	_ = d.client.RetrieveOne(ctx, dsRef, []string{"summary.accessible", "summary.maintenanceMode"}, &dsMO)
+	var hostMO mo.HostSystem
+	_ = d.client.RetrieveOne(ctx, hostRef, []string{"runtime.connectionState", "runtime.inMaintenanceMode", "runtime.powerState"}, &hostMO)
+	qTxt := ""
+	if vmMO.Runtime.Question != nil {
+		qTxt = vmMO.Runtime.Question.Text
+	}
+	return fmt.Sprintf("vmConn=%s vmPower=%s cfg=%s disabled=%v question=%q dsAccessible=%v hostConn=%s hostMaint=%v hostPower=%s",
+		vmMO.Runtime.ConnectionState, vmMO.Runtime.PowerState, vmMO.ConfigStatus, vmMO.DisabledMethod, qTxt,
+		dsMO.Summary.Accessible, hostMO.Runtime.ConnectionState, hostMO.Runtime.InMaintenanceMode, hostMO.Runtime.PowerState)
 }
 
 func (d *Driver) resolveHostAndPool(ctx context.Context, preferredHost string) (*object.HostSystem, string, *object.ResourcePool, error) {
