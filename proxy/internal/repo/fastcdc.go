@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"io"
+	"sync"
 )
 
 const (
@@ -32,6 +33,7 @@ type Chunker struct {
 	maxSize int
 	maskS   uint64
 	maskL   uint64
+	bufs    sync.Pool
 }
 
 // NewChunker creates a FastCDC chunker with the specified bounds.
@@ -54,19 +56,25 @@ func NewChunker(minSize, avgSize, maxSize int) *Chunker {
 	maskS := (uint64(1) << (bits + 1)) - 1
 	maskL := (uint64(1) << max(bits-1, 1)) - 1
 
-	return &Chunker{
+	c := &Chunker{
 		minSize: minSize,
 		avgSize: avgSize,
 		maxSize: maxSize,
 		maskS:   maskS,
 		maskL:   maskL,
 	}
+	c.bufs.New = func() any { b := make([]byte, c.maxSize); return &b }
+	return c
 }
 
 // Split reads from r and invokes fn for each chunk slice.
 // The slice passed to fn is reused across calls, so fn must copy or consume it before returning.
 func (c *Chunker) Split(r io.Reader, fn func(chunk []byte) error) error {
-	buf := make([]byte, c.maxSize)
+	// Buffers are pooled: file-share backups call Split once per file, and a fresh
+	// max-size buffer per small file kept the garbage collector busy.
+	bp := c.bufs.Get().(*[]byte)
+	defer c.bufs.Put(bp)
+	buf := *bp
 	filled := 0
 
 	for {

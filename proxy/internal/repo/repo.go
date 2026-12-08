@@ -232,6 +232,9 @@ type BackupSession struct {
 	rawUniqueBytes int64
 	entropySum     float64
 	closed         bool
+
+	pendingSet map[string]struct{} // new chunks of this session (O(1) dedup; was a linear scan)
+	pipe       *sealPipe           // parallel compress+encrypt, ordered pack writes
 }
 
 // BeginBackup starts a new backup session for a VM.
@@ -327,26 +330,19 @@ func (s *BackupSession) ingestChunk(chunk []byte) (ManifestChunkRef, error) {
 	_, exists := s.repo.index[hashHex]
 	s.repo.mu.Unlock()
 	if !exists {
-		for _, p := range s.pendingIdx {
-			if p.Hash == hashHex {
-				exists = true
-				break
-			}
-		}
+		_, exists = s.pendingSet[hashHex]
 	}
 
 	if exists {
 		s.stats.DedupedChunks++
 	} else {
-		// Sample up to 64 KiB for fast Shannon entropy estimation.
-		sample := chunk
-		if len(sample) > 64*1024 {
-			sample = sample[:64*1024]
+		if s.pendingSet == nil {
+			s.pendingSet = make(map[string]struct{})
 		}
-		s.entropySum += shannonEntropy(sample)
+		s.pendingSet[hashHex] = struct{}{}
 		s.rawUniqueBytes += int64(len(chunk))
-
-		if err := s.writeNewChunk(hashHex, chunk); err != nil {
+		// Entropy sample, zstd and AES-GCM run on the seal workers; writes stay in order.
+		if err := s.submitChunk(hashHex, chunk); err != nil {
 			return ManifestChunkRef{}, err
 		}
 		s.stats.UniqueChunks++
@@ -395,49 +391,6 @@ func (s *BackupSession) WriteDisk(key int32, label, fileName string, capacityByt
 	return disk, nil
 }
 
-func (s *BackupSession) writeNewChunk(hashHex string, raw []byte) error {
-	if s.packFile == nil || s.packOffset >= s.repo.cfg.PackTargetBytes {
-		if err := s.rotatePack(); err != nil {
-			return err
-		}
-	}
-
-	payload := raw
-	compressed := false
-	comp := s.repo.encoder.EncodeAll(raw, nil)
-	if len(comp) < len(raw) {
-		payload = comp
-		compressed = true
-	}
-
-	nonce := randomBytes(s.repo.aead.NonceSize())
-	aad := []byte(s.repo.cfg.RepoID + ":" + hashHex)
-	sealed := s.repo.aead.Seal(nil, nonce, payload, aad)
-
-	// Pack record layout: [nonce (12B)][ciphertext+tag]
-	offset := s.packOffset
-	if _, err := s.packFile.Write(nonce); err != nil {
-		return err
-	}
-	if _, err := s.packFile.Write(sealed); err != nil {
-		return err
-	}
-
-	recordLen := int64(len(nonce) + len(sealed))
-	s.packOffset += recordLen
-	s.stats.StoredBytes += recordLen
-
-	s.pendingIdx = append(s.pendingIdx, ChunkIndexEntry{
-		Hash:       hashHex,
-		PackID:     s.packID,
-		Offset:     offset,
-		StoredLen:  len(sealed),
-		RawLen:     len(raw),
-		Compressed: compressed,
-	})
-	return nil
-}
-
 func (s *BackupSession) rotatePack() error {
 	if err := s.flushCurrentPack(); err != nil {
 		return err
@@ -480,6 +433,16 @@ func (s *BackupSession) Commit() (BackupManifest, BackupStats, error) {
 	}
 	defer func() { s.closed = true }()
 
+	if err := s.drainSealPipe(); err != nil {
+		if s.packFile != nil {
+			_ = s.packFile.Close()
+			s.packFile = nil
+		}
+		if s.packTmp != "" {
+			_ = os.Remove(s.packTmp)
+		}
+		return BackupManifest{}, BackupStats{}, err
+	}
 	if err := s.flushCurrentPack(); err != nil {
 		return BackupManifest{}, BackupStats{}, err
 	}
@@ -556,6 +519,7 @@ func (s *BackupSession) Abort() {
 		return
 	}
 	s.closed = true
+	_ = s.drainSealPipe()
 	if s.packFile != nil {
 		_ = s.packFile.Close()
 		s.packFile = nil
