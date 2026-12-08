@@ -86,9 +86,11 @@ public sealed partial class VaultDatabase
     }
 
     private const string SelectFileShare = """
-        SELECT s.id, s.name, s.agent_id, COALESCE(a.name, '(silinmiş agent)'), s.path, s.include_masks, s.exclude_masks,
-               s.use_vss, s.backup_acl, s.created_utc, a.hostname
-        FROM file_shares s LEFT JOIN guest_agents a ON a.id = s.agent_id
+        SELECT s.id, s.name, s.agent_id, COALESCE(a.name, 'SMB: ' || n.name, '(silinmiş mənbə)'), s.path, s.include_masks, s.exclude_masks,
+               s.use_vss, s.backup_acl, s.created_utc, COALESCE(a.hostname, n.host)
+        FROM file_shares s
+        LEFT JOIN guest_agents a ON a.id = s.agent_id
+        LEFT JOIN nas_mounts n ON 'nas:' || n.id = s.agent_id
         """;
 
     private static FileShareDto ReadFileShare(SqliteDataReader r) => new(

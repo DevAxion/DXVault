@@ -1387,7 +1387,7 @@
       <div class="modal-head"><h2 id="fsAddTitle">File Share əlavə et</h2><button class="icon-btn" onclick="closeModal('fsAddModal')">&times;</button></div>
       <form id="fsAddForm">
         <div class="grid-2">
-          <label><span>Fayl serveri (agent)</span><select id="fsAgent" required></select></label>
+          <label><span>Mənbə: fayl serveri (agent) və ya SMB/NFS mount</span><select id="fsAgent" required></select></label>
           <label><span>Ad</span><input type="text" id="fsName" placeholder="FS01-Finance" /></label>
         </div>
         <div class="fs-field">
@@ -1399,7 +1399,8 @@
           <label><span>Daxil et (maska, boş = hamısı)</span><input type="text" id="fsInclude" placeholder="*.docx; *.xlsx; *.pdf" /></label>
           <label><span>Çıxar (maska)</span><input type="text" id="fsExclude" value="~$*; *.tmp; Thumbs.db; *.lock" /></label>
         </div>
-        <label class="checkbox"><input type="checkbox" id="fsVss" checked /><span><b>VSS snapshot istifadə et</b> — açıq Excel/Word faylları da düzgün götürülür</span></label>
+        <div id="fsSmbNote" class="muted small hidden">Agentsiz rejim: paylaşım DXVault serverinə mount olunub və birbaşa oxunur. VSS yoxdur — açıq (kilidli) fayllar ötürülə bilər. NTFS icazələri SMB üzərindən tam gəlmir.</div>
+        <label class="checkbox"><input type="checkbox" id="fsVss" checked /><span><b>VSS snapshot istifadə et</b> — açıq Excel/Word faylları da düzgün götürülür (yalnız agent ilə)</span></label>
         <label class="checkbox"><input type="checkbox" id="fsAcl" checked /><span><b>NTFS icazələrini (ACL) və atributları saxla</b> — restore zamanı geri qaytarılır</span></label>
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" onclick="closeModal('fsAddModal')">Ləğv et</button>
@@ -2158,6 +2159,6 @@
   </div>
 
   <script src="/app.js?v=33"></script>
-  <script src="/fileshare.js?v=31"></script>
+  <script src="/fileshare.js?v=32"></script>
 </body>
 </html>

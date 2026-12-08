@@ -65,6 +65,36 @@ public sealed class FileShareTests : IDisposable
         Assert.Empty(db.ListFileShares());
     }
 
+    [Fact]
+    public void Smb_share_uses_nas_mount_as_agentless_source()
+    {
+        var db = Db();
+        var repo = db.CreateRepository("Main", Path.Combine(_dir, "repo"), "pass-1234567890");
+        var mountPath = Path.Combine(_dir, "mnt", "fs01");
+        var nas = db.CreateNasMount(new NasMountCreateRequest("FS01", "smb", "10.0.0.5", "milla", "u", "p"), mountPath, "m1");
+
+        var src = db.GetGuestAgentSecret("nas:" + nas.Id);
+        Assert.NotNull(src);
+        Assert.Equal(mountPath, src!.LocalRoot);
+        Assert.Equal("SMB: FS01", src.Name);
+        Assert.Null(db.GetGuestAgentSecret("nas:missing"));
+
+        var share = db.CreateFileShare(new FileShareCreateRequest("FS01-milla", "nas:" + nas.Id, Path.Combine(mountPath, "milla"), UseVss: false));
+        Assert.True(share.IsSmb);
+        Assert.Equal("SMB: FS01", share.AgentName);
+
+        var sched = db.CreateSchedule(new ScheduleCreateRequest(
+            Name: "File Share: milla", TargetId: "nas:" + nas.Id, VmMoRef: null, RepositoryId: repo.Id,
+            Mode: "fileshare", SourceKind: "agent", SourcePath: share.Id, ScheduleType: "interval", IntervalHours: 1));
+        Assert.Equal(share.ManifestKey, sched.VmMoRef);
+        Assert.Equal("nas:" + nas.Id, sched.TargetId);
+
+        // A NAS mount cannot be used for non-file-share agent plans.
+        Assert.ThrowsAny<Exception>(() => db.CreateSchedule(new ScheduleCreateRequest(
+            Name: "bad", TargetId: "nas:" + nas.Id, VmMoRef: null, RepositoryId: repo.Id,
+            Mode: "path", SourceKind: "agent", SourcePath: "/x")));
+    }
+
     [Theory]
     [InlineData("files", "keepboth", false, false, false)]
     [InlineData("files", "overwrite", false, false, true)]

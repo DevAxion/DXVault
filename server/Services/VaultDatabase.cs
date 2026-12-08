@@ -29,7 +29,9 @@ public sealed record GuestAgentSecretRecord(
     string Name,
     string BaseUrl,
     string PlainToken,
-    bool InsecureTls
+    bool InsecureTls,
+    // Agentless file share source: a managed NAS (SMB/NFS) mount read directly on this host.
+    string? LocalRoot = null
 );
 
 public sealed record NasMountSecretRecord(
@@ -1393,6 +1395,17 @@ public sealed partial class VaultDatabase
         var repo = GetRepositorySecret(req.RepositoryId) ?? throw new InvalidOperationException("Repository tapılmadı.");
         var isAgent = string.Equals(req.SourceKind, "agent", StringComparison.OrdinalIgnoreCase);
 
+        if (isAgent && IsNasSource(req.TargetId))
+        {
+            // Agentless (SMB/NFS) file share: only file share plans can use a NAS mount as source.
+            if (!string.Equals(req.Mode, "fileshare", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("NAS mənbəyi yalnız File Share planı üçündür.");
+            var nas = GetGuestAgentSecret(req.TargetId!) ?? throw new InvalidOperationException("NAS mount tapılmadı.");
+            var share = GetFileShare(req.SourcePath ?? "") ?? throw new InvalidOperationException("File share tapılmadı.");
+            if (share.AgentId != req.TargetId) throw new InvalidOperationException("File share başqa mənbəyə aiddir.");
+            return new ResolvedScheduleSource(repo, req.TargetId!, nas.Name, share.ManifestKey, $"{share.Name} ({share.Path})", "fileshare", true);
+        }
+
         if (isAgent)
         {
             var agent = GetGuestAgentById(req.TargetId) ?? throw new InvalidOperationException("In-Guest Agent tapılmadı.");
@@ -1874,8 +1887,17 @@ public sealed partial class VaultDatabase
         return r.Read() ? ReadGuestAgentDto(r) : null;
     }
 
+    public const string NasSourcePrefix = "nas:";
+
+    public static bool IsNasSource(string? id) => id?.StartsWith(NasSourcePrefix, StringComparison.Ordinal) == true;
+
     public GuestAgentSecretRecord? GetGuestAgentSecret(string id)
     {
+        if (IsNasSource(id))
+        {
+            var nas = GetNasMountById(id[NasSourcePrefix.Length..]);
+            return nas is null ? null : new GuestAgentSecretRecord(id, $"SMB: {nas.Name}", "", "", false, nas.MountPath);
+        }
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT id, name, base_url, protected_token, insecure_tls FROM guest_agents WHERE id = $id;";

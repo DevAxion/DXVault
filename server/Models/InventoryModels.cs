@@ -906,6 +906,9 @@ public sealed record FileShareDto(
 {
     /// <summary>Repository manifests of this share are grouped under this key (VMMoRef).</summary>
     public string ManifestKey => "fs-" + Id;
+
+    /// <summary>Agentless share read from a managed NAS (SMB/NFS) mount instead of an in-guest agent.</summary>
+    public bool IsSmb => AgentId.StartsWith("nas:", StringComparison.Ordinal);
 }
 
 public sealed record FileShareCreateRequest(

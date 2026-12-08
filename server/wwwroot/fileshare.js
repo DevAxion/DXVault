@@ -56,7 +56,8 @@
     $("fsEmpty").classList.toggle("hidden", fs.shares.length > 0);
     body.innerHTML = fs.shares
       .map((s) => {
-        const agent = (state.agents || []).find((a) => a.id === s.agentId);
+        const nas = isNas(s.agentId) ? nasById(s.agentId) : null;
+        const agent = nas ? { status: nas.status === "Mounted" ? "Online" : "Offline" } : (state.agents || []).find((a) => a.id === s.agentId);
         const online = agent?.status === "Online";
         const pts = fs.points[s.id];
         const last = pts?.[0];
@@ -68,7 +69,7 @@
           .join(" · ");
         return `<tr>
           <td><b>${esc(s.path)}</b><div class="small muted">${esc(s.name)}${masks ? " · " + esc(masks) : ""}</div></td>
-          <td>${esc(s.agentName)} ${agent ? `<span class="badge ${online ? "badge-ok" : "badge-err"}">${online ? "onlayn" : "oflayn"}</span>` : ""}</td>
+          <td>${esc(s.agentName)} ${agent ? `<span class="badge ${online ? "badge-ok" : "badge-err"}">${nas ? (online ? "mounted" : "mount yoxdur") : online ? "onlayn" : "oflayn"}</span>` : ""}</td>
           <td class="mono">${st ? `${formatBytes(st.total_bytes)} · ${fmtCount(st.files)}` : pts ? "—" : "…"}</td>
           <td>${last ? formatTime(last.createdUtc) : j ? formatTime(j.startedUtc) : "—"}${pts?.length ? `<div class="small muted">${pts.length} restore nöqtəsi</div>` : ""}</td>
           <td class="mono">${st ? `${fmtCount(changedOf(st))} fayl · ${formatBytes(st.read_bytes)}` : "—"}</td>
@@ -125,11 +126,31 @@
 
   // ---------- add / edit ----------
 
+  // Agentless sources: managed NAS (SMB/NFS) mounts, addressed as "nas:<mountId>".
+  const isNas = (id) => String(id || "").startsWith("nas:");
+  const nasById = (id) => (state.nasMounts || []).find((n) => "nas:" + n.id === id);
+  const nasLabel = (n) => (n.protocol === "nfs" ? `${n.host}:${n.sharePath}` : "\\\\" + n.host + "\\" + String(n.sharePath || "").replaceAll("/", "\\"));
+
   function fillAgentSelect(sel, selected) {
-    sel.innerHTML = (state.agents || [])
+    const agents = (state.agents || [])
       .map((a) => `<option value="${a.id}" ${a.id === selected ? "selected" : ""}>${esc(a.name)}${a.hostname ? " — " + esc(a.hostname) : ""} · ${a.status === "Online" ? "onlayn" : "oflayn"}</option>`)
       .join("");
+    const nas = (state.nasMounts || [])
+      .map((n) => `<option value="nas:${n.id}" ${"nas:" + n.id === selected ? "selected" : ""}>${esc(n.name)} — ${esc(nasLabel(n))} · ${n.status === "Mounted" ? "mounted" : esc(n.status)}</option>`)
+      .join("");
+    sel.innerHTML =
+      (agents ? `<optgroup label="Agent ilə (VSS, ACL)">${agents}</optgroup>` : "") +
+      (nas ? `<optgroup label="Agentsiz — SMB/NFS (Repository-lər → NAS mount)">${nas}</optgroup>` : "");
   }
+
+  function syncSourceKind() {
+    const smb = isNas($("fsAgent").value);
+    $("fsVss").disabled = smb;
+    if (smb) $("fsVss").checked = false;
+    $("fsManualPath").placeholder = smb ? "alt qovluq, məs. milla (boş = bütün paylaşım)" : "və ya əl ilə: D:\\Shares\\Finance";
+    $("fsSmbNote").classList.toggle("hidden", !smb);
+  }
+  $("fsAgent").addEventListener("change", syncSourceKind);
 
   function openAdd(share) {
     fs.editId = share?.id || null;
@@ -141,6 +162,7 @@
     $("fsInclude").value = share?.include?.replaceAll("\n", "; ") || "";
     $("fsExclude").value = share ? share.exclude?.replaceAll("\n", "; ") || "" : "~$*; *.tmp; Thumbs.db; *.lock";
     $("fsVss").checked = share ? share.useVss : true;
+    syncSourceKind();
     $("fsAcl").checked = share ? share.backupAcl : true;
     $("fsShareList").innerHTML = `<div class="muted small">${share ? "Yolu aşağıda dəyişə bilərsiniz." : 'Agent seçib "Paylaşımları tap" sıxın və ya yolu aşağıda yazın.'}</div>`;
     $("btnFsDiscover").classList.toggle("hidden", !!share);
@@ -148,7 +170,8 @@
   }
   window.fsOpenEdit = (id) => openAdd(shareById(id));
   $("btnAddFileShare").addEventListener("click", () => {
-    if (!(state.agents || []).length) return showToast("Əvvəlcə 'Agentlər' bölməsində fayl serverinin agentini əlavə edin.", "err");
+    if (!(state.agents || []).length && !(state.nasMounts || []).length)
+      return showToast("Əvvəlcə fayl serverinə agent qoşun və ya 'Repository-lər' bölməsində SMB/NFS NAS mount əlavə edin.", "err");
     openAdd(null);
   });
 
@@ -189,12 +212,17 @@
     const picked = [...document.querySelectorAll(".fs-disc:checked")].map((c) => ({ path: c.value, share: c.dataset.name }));
     const manual = $("fsManualPath").value.trim();
     if (manual && !picked.some((p) => p.path.toLowerCase() === manual.toLowerCase())) picked.push({ path: manual, share: "" });
+    const smb = isNas(agentId);
+    if (!picked.length && smb) picked.push({ path: "", share: "" }); // whole SMB share
     if (!picked.length) return showToast("Ən azı bir qovluq seçin və ya yol yazın.", "err");
-    const host = fs.discoverHost || agent?.hostname || agent?.name || "FS";
+    const nas = smb ? nasById(agentId) : null;
+    const host = nas?.name || fs.discoverHost || agent?.hostname || agent?.name || "FS";
     const nameFor = (p) =>
       picked.length === 1 && $("fsName").value.trim()
         ? $("fsName").value.trim()
-        : `${host}-${p.share || p.path.split(/[\\/]/).filter(Boolean).pop() || "share"}`;
+        : smb && !p.path
+          ? host
+          : `${host}-${p.share || p.path.split(/[\\/]/).filter(Boolean).pop() || "share"}`;
     try {
       if (fs.editId) {
         await api(`/api/fileshares/${fs.editId}`, { method: "PUT", body: JSON.stringify({ ...base, name: nameFor(picked[0]), path: picked[0].path }) });

@@ -35,10 +35,14 @@ func agentFlags(fs *flag.FlagSet) (*string, *string, *bool) {
 	u := fs.String("agent-url", os.Getenv("DXVAULT_AGENT_URL"), "agent base URL")
 	t := fs.String("agent-token", os.Getenv("DXVAULT_AGENT_TOKEN"), "agent bearer token")
 	i := fs.Bool("insecure", envBool("DXVAULT_INSECURE"), "skip agent TLS verification")
+	localRootFlag = fs.String("local-root", os.Getenv("DXVAULT_LOCAL_ROOT"), "agentless: serve the share from this mounted SMB/NFS folder instead of an agent")
 	return u, t, i
 }
 
 func newAgentConn(u, t string, insecure bool) (*agentConn, error) {
+	if localRootFlag != nil && strings.TrimSpace(*localRootFlag) != "" {
+		return startLocalShareAgent(*localRootFlag)
+	}
 	u = strings.TrimRight(strings.TrimSpace(u), "/")
 	t = strings.TrimSpace(t)
 	if u == "" || t == "" {

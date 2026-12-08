@@ -134,7 +134,7 @@ public sealed class FileShareService(
         var target = string.IsNullOrWhiteSpace(req.Root) ? share.Path : req.Root!.Trim();
         var job = db.CreateRestoreJob(
             targetId: $"agent:{agent.Id}",
-            targetName: $"Agent: {agent.Name}",
+            targetName: agent.LocalRoot is null ? $"Agent: {agent.Name}" : agent.Name,
             vmName: $"{share.Name}: {modeLabel} → {target}",
             repoId: repo.Id,
             repoName: repo.Name,

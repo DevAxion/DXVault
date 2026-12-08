@@ -27,6 +27,13 @@ public sealed partial class LocalCliProxyRunner
 
     private static void AddAgent(ProcessStartInfo psi, GuestAgentSecretRecord agent)
     {
+        if (!string.IsNullOrWhiteSpace(agent.LocalRoot))
+        {
+            // Agentless SMB/NFS share: the proxy reads the mounted folder itself, confined to the mount.
+            psi.ArgumentList.Add("--local-root");
+            psi.ArgumentList.Add(agent.LocalRoot);
+            return;
+        }
         psi.ArgumentList.Add("--agent-url");
         psi.ArgumentList.Add(agent.BaseUrl);
         if (agent.InsecureTls) psi.ArgumentList.Add("--insecure");
@@ -55,7 +62,7 @@ public sealed partial class LocalCliProxyRunner
             "--path", share.Path,
             "--share-key", share.Id,
             "--name", $"{share.Name} ({share.AgentName})",
-            $"--snapshot={(share.UseVss ? "true" : "false")}",
+            $"--snapshot={(share.UseVss && agent.LocalRoot is null ? "true" : "false")}",
             $"--acl={(share.BackupAcl ? "true" : "false")}",
             "--json");
         if (!string.IsNullOrWhiteSpace(share.Include)) AddArgs(psi, "--include", share.Include.Replace('\n', ','));

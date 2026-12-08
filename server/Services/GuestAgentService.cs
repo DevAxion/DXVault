@@ -87,7 +87,7 @@ public sealed class GuestAgentService
 
         var job = _db.CreateBackupJob(
             targetId: $"agent:{agent.Id}",
-            targetName: $"Agent: {agent.Name}",
+            targetName: agent.LocalRoot is null ? $"Agent: {agent.Name}" : agent.Name,
             vmMoRef: jobKey,
             vmName: share is null ? $"{agent.Name} ({labelPath})" : $"{share.Name} ({agent.Name}: {labelPath})",
             repoId: repo.Id,
@@ -202,7 +202,7 @@ public sealed class GuestAgentService
         var selLabel = req.Paths is { Count: > 0 } ? $" ({req.Paths.Count} fayl/qovluq)" : "";
         var job = _db.CreateRestoreJob(
             targetId: $"agent:{agent.Id}",
-            targetName: $"Agent: {agent.Name}",
+            targetName: agent.LocalRoot is null ? $"Agent: {agent.Name}" : agent.Name,
             vmName: $"{agent.Name}{selLabel} → {req.OutDir}",
             repoId: repo.Id,
             repoName: repo.Name,

@@ -1029,18 +1029,34 @@ api.MapGet("/agents/{id}/shares", async (string id, FileShareService fs, Cancell
     catch (Exception ex) { return Results.BadRequest(new { error = ex.Message }); }
 });
 
-static string? ValidateFileShare(FileShareCreateRequest req, VaultDatabase db)
+static string? ValidateFileShare(ref FileShareCreateRequest req, VaultDatabase db)
 {
-    if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.Path) || string.IsNullOrWhiteSpace(req.AgentId))
-        return "Ad, agent və yol vacibdir.";
+    if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.AgentId))
+        return "Ad və mənbə (agent və ya NAS) vacibdir.";
+    if ((req.Path ?? "").Trim().Length > 1024 || (req.Path ?? "").Contains('\0')) return "Yol yanlışdır.";
+    if (VaultDatabase.IsNasSource(req.AgentId))
+    {
+        // Agentless: Path is a sub folder of the mounted SMB/NFS share ("" = the whole share).
+        var nas = db.GetNasMountById(req.AgentId[VaultDatabase.NasSourcePrefix.Length..]);
+        if (nas is null) return "NAS mount tapılmadı.";
+        var sub = (req.Path ?? "").Trim().Replace('\\', '/').Trim('/');
+        var mountRoot = nas.MountPath.TrimEnd('/', '\\');
+        if (sub.StartsWith(mountRoot.Replace('\\', '/').Trim('/'), StringComparison.OrdinalIgnoreCase))
+            sub = sub[mountRoot.Replace('\\', '/').Trim('/').Length..].Trim('/');
+        if (sub.Split('/').Any(p => p is ".." or "."))
+            return "Alt qovluqda '..' ola bilməz.";
+        var full = sub.Length == 0 ? nas.MountPath : Path.Combine(nas.MountPath, sub.Replace('/', Path.DirectorySeparatorChar));
+        req = req with { Path = full, UseVss = false };
+        return null;
+    }
+    if (string.IsNullOrWhiteSpace(req.Path)) return "Yol vacibdir.";
     if (db.GetGuestAgentById(req.AgentId) is null) return "Agent tapılmadı.";
-    if (req.Path.Trim().Length > 1024 || req.Path.Contains('\0')) return "Yol yanlışdır.";
     return null;
 }
 
 api.MapPost("/fileshares", (FileShareCreateRequest req, VaultDatabase db) =>
 {
-    if (ValidateFileShare(req, db) is { } err) return Results.BadRequest(new { error = err });
+    if (ValidateFileShare(ref req, db) is { } err) return Results.BadRequest(new { error = err });
     var created = db.CreateFileShare(req);
     db.RecordSecurityEvent("INFO", "FILESHARE_ADDED", $"File share əlavə edildi: {created.Name} ({created.AgentName}: {created.Path})");
     return Results.Created($"/api/fileshares/{created.Id}", created);
@@ -1048,7 +1064,7 @@ api.MapPost("/fileshares", (FileShareCreateRequest req, VaultDatabase db) =>
 
 api.MapPut("/fileshares/{id}", (string id, FileShareCreateRequest req, VaultDatabase db) =>
 {
-    if (ValidateFileShare(req, db) is { } err) return Results.BadRequest(new { error = err });
+    if (ValidateFileShare(ref req, db) is { } err) return Results.BadRequest(new { error = err });
     var updated = db.UpdateFileShare(id, req);
     return updated is null ? Results.NotFound() : Results.Ok(updated);
 });
