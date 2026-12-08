@@ -140,7 +140,9 @@
       .join("");
     sel.innerHTML =
       (agents ? `<optgroup label="Agent ilə (VSS, ACL)">${agents}</optgroup>` : "") +
-      (nas ? `<optgroup label="Agentsiz — SMB/NFS (Repository-lər → NAS mount)">${nas}</optgroup>` : "");
+      `<optgroup label="Agentsiz — SMB/NFS (Repository-lər → NAS mount)">${
+        nas || `<option value="" disabled>NAS mount yoxdur — əvvəlcə 'Repository-lər' bölməsində SMB/NFS paylaşımını mount edin</option>`
+      }</optgroup>`;
   }
 
   function syncSourceKind() {
