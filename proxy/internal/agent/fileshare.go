@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -184,6 +185,8 @@ type FileShareStreamOptions struct {
 	Masks FileMasks
 	Known map[string]KnownFile
 	ACL   bool
+	// Workers read files ahead in parallel (0 = default).
+	Workers int
 }
 
 // StreamFileShare writes a tar of root. Files whose size and mtime match Known are sent as header-only
@@ -193,56 +196,179 @@ func StreamFileShare(ctrl *Controller, root string, opt FileShareStreamOptions, 
 		ctrl = NewController(context.Background())
 		defer ctrl.Cancel()
 	}
-	tw := tar.NewWriter(w)
-	err := walkShare(ctrl.ctx, root, opt.Masks, func(rel, abs string, info os.FileInfo) error {
-		if err := ctrl.waitIfPaused(); err != nil {
-			return err
-		}
-		hdr := &tar.Header{
-			Name:       rel,
-			ModTime:    info.ModTime(),
-			Mode:       int64(info.Mode().Perm()),
-			Format:     tar.FormatPAX,
-			PAXRecords: map[string]string{PaxMTime: strconv.FormatInt(info.ModTime().UnixNano(), 10)},
-		}
-		if attrs := fileAttributes(abs); attrs != 0 {
-			hdr.PAXRecords[PaxAttrs] = strconv.FormatUint(uint64(attrs), 10)
-		}
-		if opt.ACL {
-			if sddl := readACL(abs); sddl != "" {
-				hdr.PAXRecords[PaxACL] = sddl
+	ctx, cancel := context.WithCancel(ctrl.ctx)
+
+	workers := opt.Workers
+	if workers <= 0 {
+		workers = defaultReadWorkers
+	}
+
+	// Read-ahead pipeline: the walker queues entries in tar order; workers prepare them in parallel
+	// (attributes, ACL and — for small files — the content); the writer below emits them strictly in
+	// order. Per-file latency (antivirus, ACL lookup, SMB round trips) then overlaps instead of adding up.
+	// Memory stays bounded: at most readAheadItems entries wait, each holding at most smallFileMax bytes.
+	ordered := make(chan *shareItem, readAheadItems)
+	work := make(chan *shareItem, readAheadItems)
+	walkErr := make(chan error, 1)
+	go func() {
+		defer close(ordered)
+		defer close(work)
+		walkErr <- walkShare(ctx, root, opt.Masks, func(rel, abs string, info os.FileInfo) error {
+			it := &shareItem{rel: rel, abs: abs, info: info, done: make(chan struct{})}
+			select {
+			case ordered <- it:
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-		}
-		if info.IsDir() {
-			hdr.Typeflag = tar.TypeDir
-			hdr.Name = rel + "/"
-			return tw.WriteHeader(hdr)
-		}
-		hdr.Typeflag = tar.TypeReg
-		if k, ok := opt.Known[rel]; ok && k.Size == info.Size() && k.MTimeNs == info.ModTime().UnixNano() {
-			hdr.PAXRecords[PaxSame] = "1"
-			hdr.PAXRecords[PaxSize] = strconv.FormatInt(info.Size(), 10)
-			return tw.WriteHeader(hdr)
-		}
-		f, err := os.Open(abs)
-		if err != nil {
-			hdr.PAXRecords[PaxErr] = err.Error()
-			return tw.WriteHeader(hdr)
-		}
-		defer f.Close()
-		hdr.Size = info.Size()
-		if err := tw.WriteHeader(hdr); err != nil {
+			select {
+			case work <- it:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return nil
+		})
+	}()
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for it := range work {
+				it.prepare(opt)
+				close(it.done)
+			}
+		}()
+	}
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	tw := tar.NewWriter(w)
+	for it := range ordered {
+		if err := ctrl.waitIfPaused(); err != nil {
+			cancel()
 			return err
 		}
-		if _, err := io.CopyN(tw, f, info.Size()); err != nil {
-			return fmt.Errorf("%s: %w", rel, err)
+		select {
+		case <-it.done:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		return nil
-	})
-	if err != nil {
+		if err := it.write(tw); err != nil {
+			cancel()
+			return err
+		}
+	}
+	if err := <-walkErr; err != nil {
 		return err
 	}
 	return tw.Close()
+}
+
+const (
+	defaultReadWorkers = 8
+	readAheadItems     = 64
+	smallFileMax       = 1 << 20 // files up to 1 MiB are read ahead in full; larger ones stream in order
+)
+
+type shareItem struct {
+	rel, abs string
+	info     os.FileInfo
+	done     chan struct{}
+
+	hdr   *tar.Header
+	data  []byte // content of a small changed file, read ahead
+	large bool   // changed file streamed by the writer itself
+}
+
+// prepare runs on a worker: builds the tar header and reads small changed files.
+func (it *shareItem) prepare(opt FileShareStreamOptions) {
+	info := it.info
+	hdr := &tar.Header{
+		Name:       it.rel,
+		ModTime:    info.ModTime(),
+		Mode:       int64(info.Mode().Perm()),
+		Format:     tar.FormatPAX,
+		PAXRecords: map[string]string{PaxMTime: strconv.FormatInt(info.ModTime().UnixNano(), 10)},
+	}
+	it.hdr = hdr
+	if attrs := fileAttributes(it.abs); attrs != 0 {
+		hdr.PAXRecords[PaxAttrs] = strconv.FormatUint(uint64(attrs), 10)
+	}
+	if opt.ACL {
+		if sddl := readACL(it.abs); sddl != "" {
+			hdr.PAXRecords[PaxACL] = sddl
+		}
+	}
+	if info.IsDir() {
+		hdr.Typeflag = tar.TypeDir
+		hdr.Name = it.rel + "/"
+		return
+	}
+	hdr.Typeflag = tar.TypeReg
+	if k, ok := opt.Known[it.rel]; ok && k.Size == info.Size() && k.MTimeNs == info.ModTime().UnixNano() {
+		hdr.PAXRecords[PaxSame] = "1"
+		hdr.PAXRecords[PaxSize] = strconv.FormatInt(info.Size(), 10)
+		return
+	}
+	if info.Size() > smallFileMax {
+		it.large = true
+		return
+	}
+	data, err := readSmallFile(it.abs, info.Size())
+	if err != nil {
+		hdr.PAXRecords[PaxErr] = err.Error()
+		return
+	}
+	it.data = data
+	hdr.Size = int64(len(data))
+}
+
+// readSmallFile reads at most size bytes, so a file growing while it is read cannot break the tar entry.
+func readSmallFile(p string, size int64) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, size)
+	n, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
+// write runs on the writer goroutine, in tar order.
+func (it *shareItem) write(tw *tar.Writer) error {
+	hdr := it.hdr
+	if !it.large {
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if len(it.data) > 0 {
+			if _, err := tw.Write(it.data); err != nil {
+				return err
+			}
+		}
+		it.data = nil
+		return nil
+	}
+	f, err := os.Open(it.abs)
+	if err != nil {
+		hdr.PAXRecords[PaxErr] = err.Error()
+		return tw.WriteHeader(hdr)
+	}
+	defer f.Close()
+	hdr.Size = it.info.Size()
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(tw, f, hdr.Size); err != nil {
+		return fmt.Errorf("%s: %w", it.rel, err)
+	}
+	return nil
 }
 
 // Conflict policies for file restore.
